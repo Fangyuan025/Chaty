@@ -147,6 +147,14 @@ foreach(patch IN LISTS CHATY_AUDIOCPP_PATCHES)
     list(APPEND CHATY_PATCH_PARTS "${part}")
 endforeach()
 list(REMOVE_DUPLICATES CHATY_PATCH_PARTS)
+# Parts for code audio.cpp has since taken out, with the model it ran: their
+# lines go in wherever that code still is, and the part is left out once every
+# file it changes is gone. A file that only moved still stops the build, so a
+# part is named here only when upstream removed what it ran:
+#   stable-audio-foundation-rf-dit — Stable Audio's Foundation runtime (Open
+#     1.0 checkpoints), removed in audio.cpp #1432 (254d363); the studio runs
+#     Stable Audio 3, whose runtime is stable-audio-rf-dit's.
+set(CHATY_PATCH_PARTS_UNTIL_REMOVED stable-audio-foundation-rf-dit)
 foreach(part IN LISTS CHATY_PATCH_PARTS)
     set(part_done FALSE)
     set(part_why "")
@@ -183,6 +191,13 @@ foreach(part IN LISTS CHATY_PATCH_PARTS)
             endif()
         endforeach()
         if (missing)
+            list(LENGTH missing n_missing)
+            list(LENGTH targets n_targets)
+            if (part IN_LIST CHATY_PATCH_PARTS_UNTIL_REMOVED AND n_missing EQUAL n_targets)
+                set(part_done TRUE)
+                message(STATUS "chaty-audio: left out ${part} — the code it changes is not in this audio.cpp")
+                continue()
+            endif()
             string(APPEND part_why "  ${patch_name}: not in this audio.cpp: ${missing}\n")
             continue()
         endif()

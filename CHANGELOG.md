@@ -424,10 +424,12 @@
 - **Engine updates carry what upstream has not merged yet** onto upstream's
   newest — the Inkling fix and the Metal kernels above — until upstream has
   it. A fix that no longer applies holds that update back rather than ship
-  llama.cpp without it; a speed-up that no longer applies is left out, and so
-  is an architecture, whose models then open with the engine Chaty came with
-  while every other model stays on the update. A model the update did not know
-  used to set the update aside for all of them.
+  llama.cpp without it; a speed-up that no longer applies or no longer
+  compiles there is left out, and so is an architecture, whose models then
+  open with the engine Chaty came with while every other model stays on the
+  update. A model the update did not know used to set the update aside for all
+  of them. Music engine updates go on arriving when audio.cpp drops a model
+  the studio does not offer (Stable Audio Open 1.0).
 
 ### New architectures
 

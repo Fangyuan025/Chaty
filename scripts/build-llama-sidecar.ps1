@@ -12,20 +12,79 @@ $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location (Join-Path $root "src-tauri")
 
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+
+function Test-Optional($c) {
+  (git -C $script:sub log -1 --format="%(trailers:key=Chaty-Carry,valueonly)" $c | Out-String).Trim() -eq "optional"
+}
+# Carry the pin's commits onto $base, leaving out the ones in $leave. Each is
+# cherry-picked with -x, so a carried commit names the one it came from.
+function Invoke-Carry($leave) {
+  git -C $script:sub checkout --quiet --detach $script:base
+  if ($LASTEXITCODE -ne 0) { throw "llama.cpp $env:CHATY_LLAMA_REV not found" }
+  $carried = @(git -C $script:sub rev-list --reverse --no-merges "$($script:upstream)..$($script:carryTip)")
+  foreach ($c in $carried) {
+    if (-not $c) { continue }
+    $what = (git -C $script:sub log -1 --format="%h %s" $c).Trim()
+    if ($leave -contains $c) { Write-Host "llama.cpp: left out $what — does not compile, optional"; continue }
+    $patch = Join-Path $script:tmp ("carry-" + $c.Substring(0, 12) + ".patch")
+    git -C $script:sub diff --output=$patch "$c^" $c
+    git -C $script:sub apply --reverse --check $patch 2>$null
+    if ($LASTEXITCODE -eq 0) { Write-Host "llama.cpp: $what — upstream has it"; continue }
+    git -C $script:sub -c user.name=chaty -c user.email=chaty@localhost cherry-pick -x $c | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+      if (-not (Test-Optional $c)) { throw "$what does not apply to llama.cpp $env:CHATY_LLAMA_REV" }
+      git -C $script:sub cherry-pick --abort
+      Write-Host "llama.cpp: left out $what — does not apply, optional"
+      continue
+    }
+    Write-Host "llama.cpp: carried $what"
+  }
+}
+# The carried commits the compiler stopped in, from a failed build's log: the
+# one that wrote the line an error is on, or — for an error on upstream's own
+# line — every carried commit that changed that file. Returned as the commits
+# they were carried from, a required one as "required:<commit>".
+function Get-Culprits($log) {
+  $re = 'llama\.cpp/([^ :()]+\.(?:c|cc|cpp|h|hpp|m|mm|cu|cuh|comp))(?::(\d+):\d+: (?:fatal )?error|\((\d+)\) ?: (?:fatal )?error)'
+  $hits = @{}
+  foreach ($line in Get-Content $log) {
+    foreach ($m in [regex]::Matches(($line -replace '\\', '/'), $re)) {
+      $l = if ($m.Groups[2].Success) { $m.Groups[2].Value } else { $m.Groups[3].Value }
+      $hits["$($m.Groups[1].Value) $l"] = $true
+    }
+  }
+  $commits = @{}
+  foreach ($hit in $hits.Keys) {
+    $f, $l = $hit -split ' '
+    # Blamed on $base (the boundary) when the line is upstream's.
+    $n = ((git -C $script:sub blame --porcelain -L "$l,$l" "$($script:base)..HEAD" -- $f 2>$null | Select-Object -First 1) -split ' ')[0]
+    if (-not $n -or $n -eq $script:base) {
+      foreach ($c in @(git -C $script:sub rev-list "$($script:base)..HEAD" -- $f)) { if ($c) { $commits[$c] = $true } }
+    } else { $commits[$n] = $true }
+  }
+  foreach ($n in $commits.Keys) {
+    $o = git -C $script:sub log -1 --format=%B $n | ForEach-Object { if ($_ -match '^\(cherry picked from commit ([0-9a-f]+)\)$') { $Matches[1] } }
+    if (-not $o) { continue }
+    if (Test-Optional $o) { $o } else { "required:$o" }
+  }
+}
+
 $cargoArgs = @("build", "--release", "--bin", "chaty-llama")
+$script:base = $null
 if ($env:CHATY_LLAMA_REV) {
   $url = "https://github.com/Fangyuan025/llama-cpp-rs"
   $pin = (Select-String -Path Cargo.toml -Pattern '^llama-cpp-2 = .*rev = "([0-9a-f]+)"').Matches[0].Groups[1].Value
   if (-not $pin) { throw "no llama-cpp-rs revision in Cargo.toml" }
   # Short: llama.cpp's tree nests deep enough to hit MAX_PATH.
-  $base = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
-  $src = Join-Path $base ("lrs-" + $pin.Substring(0, 8) + "-" + $env:CHATY_LLAMA_REV.Substring(0, 8))
+  $script:tmp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
+  $src = Join-Path $script:tmp ("lrs-" + $pin.Substring(0, 8) + "-" + $env:CHATY_LLAMA_REV.Substring(0, 8))
+  $script:sub = "$src\llama-cpp-sys-2\llama.cpp"
   if (-not (Test-Path (Join-Path $src ".git"))) {
     git clone --filter=blob:none $url $src
     if ($LASTEXITCODE -ne 0) { throw "clone failed" }
     git -C $src checkout --quiet $pin
     git -C $src submodule update --init --filter=blob:none llama-cpp-sys-2/llama.cpp
-    $sub = "$src\llama-cpp-sys-2\llama.cpp"
     # The pinned llama.cpp can be upstream plus a fix upstream has not merged
     # yet (on our fork of it). Those commits are carried onto the newer
     # upstream: one upstream already has is skipped, and one that no longer
@@ -33,32 +92,15 @@ if ($env:CHATY_LLAMA_REV) {
     # bundled engine that has it. A commit marked `Chaty-Carry: optional` (a
     # speed-up, or an architecture upstream does not have yet, whose models then
     # fall back to the bundled engine — never a fix of results) is left out
-    # instead.
-    $carryTip = (git -C $sub rev-parse HEAD).Trim()
-    git -C $sub fetch --quiet https://github.com/ggml-org/llama.cpp master
+    # instead, and so is one that applies but no longer compiles (below).
+    $script:carryTip = (git -C $script:sub rev-parse HEAD).Trim()
+    git -C $script:sub fetch --quiet https://github.com/ggml-org/llama.cpp master
     if ($LASTEXITCODE -ne 0) { throw "upstream llama.cpp not reachable" }
-    $upstream = (git -C $sub rev-parse FETCH_HEAD).Trim()
-    git -C $sub fetch --quiet origin $env:CHATY_LLAMA_REV
-    git -C $sub checkout --quiet FETCH_HEAD
+    $script:upstream = (git -C $script:sub rev-parse FETCH_HEAD).Trim()
+    git -C $script:sub fetch --quiet origin $env:CHATY_LLAMA_REV
     if ($LASTEXITCODE -ne 0) { throw "llama.cpp $env:CHATY_LLAMA_REV not found" }
-    $carried = @(git -C $sub rev-list --reverse --no-merges "$upstream..$carryTip")
-    foreach ($c in $carried) {
-      if (-not $c) { continue }
-      $what = (git -C $sub log -1 --format="%h %s" $c).Trim()
-      $patch = Join-Path $base ("carry-" + $c.Substring(0, 12) + ".patch")
-      git -C $sub diff --output=$patch "$c^" $c
-      git -C $sub apply --reverse --check $patch 2>$null
-      if ($LASTEXITCODE -eq 0) { Write-Host "llama.cpp: $what — upstream has it"; continue }
-      git -C $sub -c user.name=chaty -c user.email=chaty@localhost cherry-pick $c | Out-Null
-      if ($LASTEXITCODE -ne 0) {
-        $carry = (git -C $sub log -1 --format="%(trailers:key=Chaty-Carry,valueonly)" $c | Out-String).Trim()
-        if ($carry -ne "optional") { throw "$what does not apply to llama.cpp $env:CHATY_LLAMA_REV" }
-        git -C $sub cherry-pick --abort
-        Write-Host "llama.cpp: left out $what — does not apply, optional"
-        continue
-      }
-      Write-Host "llama.cpp: carried $what"
-    }
+    $script:base = (git -C $script:sub rev-parse FETCH_HEAD).Trim()
+    Invoke-Carry @()
   }
   $fwd = $src -replace '\\', '/'
   Write-Host "chaty-llama: bindings $pin, llama.cpp $env:CHATY_LLAMA_REV"
@@ -66,7 +108,23 @@ if ($env:CHATY_LLAMA_REV) {
                   "--config", "patch.`"$url`".llama-cpp-sys-2.path=`"$fwd/llama-cpp-sys-2`"")
 }
 
-cargo @cargoArgs
-if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+# An optional commit can apply and still not compile on the newer upstream
+# (upstream changed a function it calls): it is left out and the build runs
+# again, until it builds or what stops it is not an optional commit's.
+New-Item -ItemType Directory -Force -Path $target | Out-Null
+$log = Join-Path $target "chaty-llama-build.log"
+$leave = @()
+while ($true) {
+  # cargo's progress is on stderr: as text, not as PowerShell errors.
+  $ErrorActionPreference = "Continue"
+  & cargo @cargoArgs 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = "Stop"
+  if ($code -eq 0) { break }
+  if (-not $script:base) { throw "cargo build failed" }
+  $found = @(Get-Culprits $log | Where-Object { $_ -and $_ -notlike "required:*" })
+  if ($found.Count -eq 0) { throw "llama.cpp $env:CHATY_LLAMA_REV does not compile with the commits carried onto it" }
+  $leave += $found
+  Invoke-Carry $leave
+}
 Write-Host "built: $target\release\chaty-llama.exe"

@@ -11,17 +11,66 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/src-tauri"
 
+optional() {
+  [[ "$(git -C "$SUB" log -1 --format='%(trailers:key=Chaty-Carry,valueonly)' "$1" | tr -d '[:space:]')" == optional ]]
+}
+# Carry the pin's commits onto $BASE, leaving out the ones named in $1. Each is
+# cherry-picked with -x, so a carried commit names the one it came from.
+carry() {
+  local leave=" $1 " C what
+  git -C "$SUB" checkout --quiet --detach "$BASE"
+  for C in $(git -C "$SUB" rev-list --reverse --no-merges "$UPSTREAM..$CARRY_TIP"); do
+    what=$(git -C "$SUB" log -1 --format='%h %s' "$C")
+    if [[ "$leave" == *" $C "* ]]; then
+      echo "llama.cpp: left out $what — does not compile, optional"
+    elif git -C "$SUB" diff "$C^" "$C" | git -C "$SUB" apply --reverse --check - 2>/dev/null; then
+      echo "llama.cpp: $what — upstream has it"
+    elif git -C "$SUB" -c user.name=chaty -c user.email=chaty@localhost cherry-pick -x "$C" >/dev/null; then
+      echo "llama.cpp: carried $what"
+    elif optional "$C"; then
+      git -C "$SUB" cherry-pick --abort
+      echo "llama.cpp: left out $what — does not apply, optional"
+    else
+      echo "error: $what does not apply to llama.cpp $CHATY_LLAMA_REV" >&2
+      exit 1
+    fi
+  done
+}
+# The carried commits the compiler stopped in, from a failed build's log: the
+# one that wrote the line an error is on, or — for an error on upstream's own
+# line — every carried commit that changed that file. Printed as the commits
+# they were carried from, a required one as `required:<commit>`.
+culprits() {
+  local f l n o
+  tr '\\' '/' < "$1" \
+    | grep -oE 'llama\.cpp/[^ :()]+\.(c|cc|cpp|h|hpp|m|mm|cu|cuh|comp)(:[0-9]+:[0-9]+: (fatal )?error|\([0-9]+\) ?: (fatal )?error)' \
+    | sed -E 's#^llama\.cpp/##; s#[:(]([0-9]+)[):].*# \1#' | sort -u \
+    | while read -r f l; do
+        # Blamed on $BASE (the boundary) when the line is upstream's.
+        n=$(git -C "$SUB" blame --porcelain -L "$l,$l" "$BASE..HEAD" -- "$f" 2>/dev/null | head -1 | cut -d' ' -f1)
+        if [[ -z "$n" || "$n" == "$BASE" ]]; then
+          git -C "$SUB" rev-list "$BASE..HEAD" -- "$f"
+        else
+          echo "$n"
+        fi
+      done | sort -u | while read -r n; do
+        o=$(git -C "$SUB" log -1 --format=%B "$n" | sed -n 's/^(cherry picked from commit \([0-9a-f]*\))$/\1/p')
+        [[ -n "$o" ]] || continue
+        if optional "$o"; then echo "$o"; else echo "required:$o"; fi
+      done
+}
+
 ARGS=(--release --bin chaty-llama)
 if [[ -n "${CHATY_LLAMA_REV:-}" ]]; then
   URL=https://github.com/Fangyuan025/llama-cpp-rs
   PIN=$(sed -n 's/^llama-cpp-2 = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml | head -1)
   [[ -n "$PIN" ]] || { echo "error: no llama-cpp-rs revision in Cargo.toml" >&2; exit 1; }
   SRC="$ROOT/src-tauri/target/llama-rs-$PIN-${CHATY_LLAMA_REV:0:12}"
+  SUB="$SRC/llama-cpp-sys-2/llama.cpp"
   if [[ ! -d "$SRC/.git" ]]; then
     git clone --filter=blob:none "$URL" "$SRC"
     git -C "$SRC" checkout --quiet "$PIN"
     git -C "$SRC" submodule update --init --filter=blob:none llama-cpp-sys-2/llama.cpp
-    SUB="$SRC/llama-cpp-sys-2/llama.cpp"
     # The pinned llama.cpp can be upstream plus a fix upstream has not merged
     # yet (on our fork of it). Those commits are carried onto the newer
     # upstream: one upstream already has is skipped, and one that no longer
@@ -29,25 +78,13 @@ if [[ -n "${CHATY_LLAMA_REV:-}" ]]; then
     # bundled engine that has it. A commit marked `Chaty-Carry: optional` (a
     # speed-up, or an architecture upstream does not have yet, whose models then
     # fall back to the bundled engine — never a fix of results) is left out
-    # instead.
+    # instead, and so is one that applies but no longer compiles (below).
     CARRY_TIP=$(git -C "$SUB" rev-parse HEAD)
     git -C "$SUB" fetch --quiet https://github.com/ggml-org/llama.cpp master
     UPSTREAM=$(git -C "$SUB" rev-parse FETCH_HEAD)
     git -C "$SUB" fetch --quiet origin "$CHATY_LLAMA_REV"
-    git -C "$SUB" checkout --quiet FETCH_HEAD
-    for C in $(git -C "$SUB" rev-list --reverse --no-merges "$UPSTREAM..$CARRY_TIP"); do
-      if git -C "$SUB" diff "$C^" "$C" | git -C "$SUB" apply --reverse --check - 2>/dev/null; then
-        echo "llama.cpp: $(git -C "$SUB" log -1 --format='%h %s' "$C") — upstream has it"
-      elif git -C "$SUB" -c user.name=chaty -c user.email=chaty@localhost cherry-pick "$C" >/dev/null; then
-        echo "llama.cpp: carried $(git -C "$SUB" log -1 --format='%h %s' "$C")"
-      elif [[ "$(git -C "$SUB" log -1 --format='%(trailers:key=Chaty-Carry,valueonly)' "$C" | tr -d '[:space:]')" == optional ]]; then
-        git -C "$SUB" cherry-pick --abort
-        echo "llama.cpp: left out $(git -C "$SUB" log -1 --format='%h %s' "$C") — does not apply, optional"
-      else
-        echo "error: $(git -C "$SUB" log -1 --format='%h %s' "$C") does not apply to llama.cpp $CHATY_LLAMA_REV" >&2
-        exit 1
-      fi
-    done
+    BASE=$(git -C "$SUB" rev-parse FETCH_HEAD)
+    carry ""
   fi
   echo "chaty-llama: bindings $PIN, llama.cpp $(git -C "$SRC/llama-cpp-sys-2/llama.cpp" rev-parse HEAD)"
   ARGS+=(--config "patch.\"$URL\".llama-cpp-2.path=\"$SRC/llama-cpp-2\""
@@ -59,7 +96,22 @@ if [[ -n "${CHATY_LLAMA_REV:-}" ]]; then
   trap 'cp "$SRC.Cargo.lock" "$ROOT/src-tauri/Cargo.lock"' EXIT
 fi
 
-cargo build "${ARGS[@]}"
+# An optional commit can apply and still not compile on the newer upstream
+# (upstream changed a function it calls): it is left out and the build runs
+# again, until it builds or what stops it is not an optional commit's.
+LOG="${CARGO_TARGET_DIR:-$ROOT/src-tauri/target}/chaty-llama-build.log"
+mkdir -p "$(dirname "$LOG")"
+LEAVE=""
+until cargo build "${ARGS[@]}" 2>&1 | tee "$LOG"; do
+  [[ -n "${CHATY_LLAMA_REV:-}" && -n "${BASE:-}" ]] || exit 1
+  FOUND=$(culprits "$LOG" | grep -v '^required:' || true)
+  if [[ -z "$FOUND" ]]; then
+    echo "error: llama.cpp $CHATY_LLAMA_REV does not compile with the commits carried onto it" >&2
+    exit 1
+  fi
+  LEAVE="$LEAVE $(echo $FOUND)"
+  carry "$LEAVE"
+done
 BIN="${CARGO_TARGET_DIR:-$ROOT/src-tauri/target}/release/chaty-llama"
 "$ROOT/scripts/llama-standalone.sh" "$BIN"
 echo "built: $BIN"
