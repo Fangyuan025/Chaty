@@ -505,6 +505,10 @@ pub(crate) fn quant_label_of(stem: &str) -> String {
             || ((t.starts_with('Q') || t.starts_with("IQ"))
                 && t.chars().nth(if t.starts_with("IQ") { 2 } else { 1 })
                     .is_some_and(|c| c.is_ascii_digit()))
+            // Ternary types: llama.cpp's TQ1_0/TQ2_0, PrismML's PQ2_0/PTQ1_0.
+            || ["TQ", "PQ", "PTQ"].iter().any(|p| {
+                t.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+            })
     };
     // scan '-'/'.'/'_'-separated tokens from the END; join trailing qualifier
     // parts split by '_' ("Q4_K_M" survives because we split on '-'/'.' only)
@@ -595,24 +599,94 @@ fn music_quants(tree: &[(String, u64)], root: &str, fam: Option<&crate::musicgen
         };
         out.push(QuantOption { label, size: *size, files: vec![path.clone()], extra });
     }
+    // Checkpoints side by side in one folder share their quant labels —
+    // Magenta RealTime 2's small and base, each in F16 and Q8_0: told apart
+    // by the word before the quantization (`magenta-rt2-small-q8_0`).
+    let labels: Vec<String> = out.iter().map(|q| q.label.clone()).collect();
+    for q in &mut out {
+        if labels.iter().filter(|l| **l == q.label).count() < 2 {
+            continue;
+        }
+        let file = q.files[0].rsplit('/').next().unwrap_or(&q.files[0]).to_lowercase();
+        let stem = file.trim_end_matches(".gguf");
+        let quant = q.label.to_lowercase();
+        if let Some(head) = stem.strip_suffix(&quant).map(|h| h.trim_end_matches(['-', '_', '.'])) {
+            if let Some(variant) = head.rsplit(['-', '_', '.']).next().filter(|v| !v.is_empty()) {
+                q.label = format!("{variant} · {}", q.label);
+            }
+        }
+    }
     out.sort_by_key(|q| q.size);
     out
 }
 
+/// A GGUF that rides beside the model rather than being one: a separate MTP
+/// head (unsloth's `MTP/mtp-…`) or a speculative drafter (`dspark-…`,
+/// DFlash). The engine reads a model's own prediction layers, never these;
+/// grouped with the model by their quant label, a Q8_0 drafter was offered
+/// as the "Q8_0" build, and a head downloaded beside the Q8_0 model sorted
+/// first and was taken for the model.
+fn is_auxiliary_gguf(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let file = lower.rsplit('/').next().unwrap_or(&lower);
+    lower.split('/').rev().skip(1).any(|dir| dir == "mtp")
+        || ["mtp-", "dspark-", "dflash", "draft-", "drafter-"].iter().any(|p| file.starts_with(p))
+}
+
+/// Quantizations only a fork of llama.cpp reads: PrismML's PQ2_0 and PTQ1_0
+/// (Ternary Bonsai), which the engine here refuses as unknown types. Offered,
+/// they were gigabytes downloaded for a model that never loads.
+fn engine_reads_quant(label: &str) -> bool {
+    !(label.starts_with("PQ") || label.starts_with("PTQ"))
+}
+
 /// Group a GGUF repo's tree into quant options (multi-part shards summed,
-/// mmproj excluded), sorted smallest → largest.
+/// mmproj excluded), sorted smallest → largest. A file with a
+/// multi-token-prediction head (`…-Q2_0-mtp.gguf`) is an option of its own —
+/// grouped with the file without one, the two were downloaded together as if
+/// they were shards of one model.
 fn gguf_quants(tree: &[(String, u64)]) -> Vec<QuantOption> {
-    use std::collections::BTreeMap;
-    let mut groups: BTreeMap<String, QuantOption> = BTreeMap::new();
+    use std::collections::{BTreeMap, BTreeSet};
+    // (label, variant shown, variant compared, path, size)
+    let mut files: Vec<(String, String, String, String, u64)> = Vec::new();
     for (path, size) in tree {
         let lower = path.to_lowercase();
-        if !lower.ends_with(".gguf") || lower.contains("mmproj") {
+        if !lower.ends_with(".gguf") || lower.contains("mmproj") || is_auxiliary_gguf(path) {
             continue;
         }
         let file = path.rsplit('/').next().unwrap_or(path);
         let stem = &file[..file.len() - 5];
         let (stem, _multi) = strip_multipart(stem);
-        let label = quant_label_of(stem);
+        let mut label = quant_label_of(stem);
+        if !engine_reads_quant(&label) || is_convrot(stem) {
+            continue;
+        }
+        let lower_stem = stem.to_ascii_lowercase();
+        let mut base = stem;
+        for tail in ["-mtp", "_mtp", ".mtp"] {
+            if lower_stem.ends_with(tail) {
+                label.push_str("-MTP");
+                base = &stem[..stem.len() - tail.len()];
+                break;
+            }
+        }
+        let variant = variant_of(base);
+        files.push((label, variant.clone(), variant.to_ascii_lowercase(), path.clone(), *size));
+    }
+    // Two models side by side in one repo (FIBO 2.0's dev and edit-turbo,
+    // each in Q4_K_M …) are two choices, not the shards of one: where one
+    // quantization covers files of more than one variant, each is named.
+    let mut variants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (label, _, key, _, _) in &files {
+        variants.entry(label.clone()).or_default().insert(key.clone());
+    }
+    let mut groups: BTreeMap<String, QuantOption> = BTreeMap::new();
+    for (label, shown, _, path, size) in files {
+        let label = if variants.get(&label).is_some_and(|v| v.len() > 1) && !shown.is_empty() {
+            format!("{shown} · {label}")
+        } else {
+            label
+        };
         let e = groups.entry(label.clone()).or_insert_with(|| QuantOption {
             label,
             size: 0,
@@ -620,7 +694,7 @@ fn gguf_quants(tree: &[(String, u64)]) -> Vec<QuantOption> {
             extra: 0,
         });
         e.size += size;
-        e.files.push(path.clone());
+        e.files.push(path);
     }
     let mut out: Vec<QuantOption> = groups.into_values().collect();
     for q in &mut out {
@@ -628,6 +702,38 @@ fn gguf_quants(tree: &[(String, u64)]) -> Vec<QuantOption> {
     }
     out.sort_by_key(|q| q.size);
     out
+}
+
+/// A ConvRot GGUF ("fibo2-dev_Q8_CR"): a rotated layout only ComfyUI's
+/// gguf-reboot loader reads, not a ggml type.
+fn is_convrot(stem: &str) -> bool {
+    let l = stem.to_ascii_lowercase();
+    l.strip_suffix("_cr").and_then(|h| h.rsplit(['_', '-', '.']).next()).is_some_and(|t| quant_label_of(t) != "DEFAULT")
+}
+
+/// What a GGUF's name says besides its quantization: "fibo2-dev" of
+/// "fibo2-dev-Q4_K_M", "model-imat" of "model-Q4_K_M-imat".
+fn variant_of(stem: &str) -> String {
+    // Each '-'/'.'-separated token and where it starts.
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    for (i, c) in stem.char_indices() {
+        if c == '-' || c == '.' {
+            tokens.push((start, i));
+            start = i + 1;
+        }
+    }
+    tokens.push((start, stem.len()));
+    let Some(&(a, b)) = tokens.iter().rev().find(|(a, b)| quant_label_of(&stem[*a..*b]) != "DEFAULT") else {
+        return stem.to_string();
+    };
+    let sep = |c: char| c == '-' || c == '.' || c == '_';
+    let (head, tail) = (stem[..a].trim_end_matches(sep), stem[b..].trim_start_matches(sep));
+    match (head.is_empty(), tail.is_empty()) {
+        (_, true) => head.to_string(),
+        (true, false) => tail.to_string(),
+        (false, false) => format!("{head}-{tail}"),
+    }
 }
 
 /// Best mmproj in a GGUF repo (F16 > BF16 > Q8 > rest, then smallest) —
@@ -2030,6 +2136,80 @@ mod tests {
         assert!(q[1].files[0].ends_with("00001-of-00002.gguf"));
         // best mmproj picked
         assert_eq!(best_mmproj(&tree).unwrap().0, "mmproj-F16.gguf");
+
+        // Ternary Bonsai 2.5: its fork-only types are not offered, and the
+        // file with an MTP head is not a shard of the one without.
+        assert_eq!(quant_label_of("Ternary-Bonsai-2.5-27B-PQ2_0"), "PQ2_0");
+        assert_eq!(quant_label_of("Ternary-Bonsai-2.5-27B-PTQ1_0-mtp"), "PTQ1_0");
+        assert_eq!(quant_label_of("model-TQ1_0"), "TQ1_0");
+        let bonsai: Vec<(String, u64)> = [
+            ("Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf", 7492u64),
+            ("Ternary-Bonsai-2.5-27B-PQ2_0.gguf", 7253),
+            ("Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf", 6232),
+            ("Ternary-Bonsai-2.5-27B-PTQ1_0.gguf", 5993),
+            ("Ternary-Bonsai-2.5-27B-Q2_0-mtp.gguf", 7912),
+            ("Ternary-Bonsai-2.5-27B-Q2_0.gguf", 7673),
+            ("Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf", 629),
+        ]
+        .iter()
+        .map(|(p, s)| (p.to_string(), *s))
+        .collect();
+        let q = gguf_quants(&bonsai);
+        let labels: Vec<&str> = q.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Q2_0", "Q2_0-MTP"]);
+        assert!(q.iter().all(|o| o.files.len() == 1), "{:?}", q.iter().map(|o| &o.files).collect::<Vec<_>>());
+
+        // Two models in one repo, each in the same quantizations, are offered
+        // apart rather than downloaded together (molbal/fibo-2.0-GGUF).
+        let fibo: Vec<(String, u64)> = [
+            ("fibo2-dev-Q4_K_M.gguf", 5544u64),
+            ("fibo2-dev-Q8_0.gguf", 8910),
+            ("fibo2-dev_Q8_CR.gguf", 8410),
+            ("fibo2-edit-turbo-Q4_K_M.gguf", 5544),
+            ("fibo2-edit-turbo-Q8_0.gguf", 8910),
+        ]
+        .iter()
+        .map(|(p, s)| (p.to_string(), *s))
+        .collect();
+        let q = gguf_quants(&fibo);
+        let labels: Vec<&str> = q.iter().map(|o| o.label.as_str()).collect();
+        assert!(labels.contains(&"fibo2-dev · Q4_K_M") && labels.contains(&"fibo2-edit-turbo · Q8_0"), "{labels:?}");
+        assert!(q.iter().all(|o| o.files.len() == 1), "{:?}", q.iter().map(|o| &o.files).collect::<Vec<_>>());
+        assert!(q.iter().all(|o| !o.files[0].contains("_CR")), "{labels:?}");
+        // One model's files keep their plain labels, shards and all.
+        assert_eq!(variant_of("Qwen3.5-9B-UD-Q4_K_XL"), "Qwen3.5-9B-UD");
+        assert_eq!(variant_of("model-Q4_K_M-imat"), "model-imat");
+
+        // Music checkpoints side by side keep apart by their variant.
+        let magenta: Vec<(String, u64)> = [
+            ("magenta-rt2-base-f16.gguf", 5885u64),
+            ("magenta-rt2-base-q8_0.gguf", 3665),
+            ("magenta-rt2-small-f16.gguf", 1529),
+            ("magenta-rt2-small-q8_0.gguf", 1326),
+        ]
+        .iter()
+        .map(|(p, s)| (p.to_string(), *s))
+        .collect();
+        let q = music_quants(&magenta, "", crate::musicgen::family::by_id("magenta_realtime_2"));
+        assert_eq!(
+            q.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+            ["small · Q8_0", "small · F16", "base · Q8_0", "base · F16"]
+        );
+
+        // A separate MTP head and a drafter are not builds of the model.
+        let aux: Vec<(String, u64)> = [
+            ("MTP/mtp-gemma-4-26B-A4B-it-Q8_0.gguf", 46u64),
+            ("gemma-4-26B-A4B-it-Q8_0.gguf", 2686),
+            ("gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 1695),
+            ("dspark-Inkling-2-Mini-Q8_0.gguf", 50),
+            ("dspark-Inkling-2-Mini-Q8_0_Old.gguf", 40),
+        ]
+        .iter()
+        .map(|(p, s)| (p.to_string(), *s))
+        .collect();
+        let q = gguf_quants(&aux);
+        assert_eq!(q.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Q4_K_M", "Q8_0"]);
+        assert_eq!(q[1].files, ["gemma-4-26B-A4B-it-Q8_0.gguf"]);
     }
 
     /// Downloading over a model that is already installed must not be able to
@@ -2841,6 +3021,7 @@ mod store_e2e {
             ("city96/FLUX.1-dev-gguf", "flux1-dev-Q2_K.gguf", "flux-dev"),
             ("unsloth/FLUX.2-klein-9B-GGUF", "flux-2-klein-9b-Q3_K_M.gguf", "flux2-klein-9b"),
             ("off-grid-ai/dreamshaper-xl-v2-turbo-GGUF", "dreamshaper-xl-v2-turbo-Q4_K.gguf", "sdxl"),
+            ("molbal/fibo-2.0-GGUF", "fibo2-dev-Q4_K_M.gguf", "fibo2-dev"),
         ];
         let mut bad = Vec::new();
         for (repo, file, want) in cases {
