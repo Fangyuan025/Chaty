@@ -485,7 +485,7 @@
   thinking on read the whole conversation again. And an empty vision
   configuration no longer makes a text model a model with pictures, loaded
   with a warning that its processor is missing.
-- **The bundled llama.cpp moves to upstream 690b87d**, where the Inkling fix
+- **The bundled llama.cpp moves to upstream 918fe46**, where the Inkling fix
   is merged. Engine updates carry these architectures onto upstream's newest
   until upstream has them, and leave one out when it no longer applies — its
   models then run on the bundled engine.
