@@ -1,187 +1,70 @@
-import { useEffect, useState } from "react";
-import { etaSeconds, fmtTime, type EtaSample } from "../lib/eta";
+import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import { platform } from "@tauri-apps/plugin-os";
 import { useI18n } from "../lib/i18n";
 import { hfErrorText } from "../lib/hfError";
+import { fmtTime } from "../lib/eta";
 import {
-  cancelDownload,
-  downloadModel,
-  DOWNLOAD_CANCELLED,
   getHardwareInfo,
-  isMmprojFile,
-  listHfGgufs,
+  hfModelDetail,
+  listModels,
   modelFolderFor,
-  pickMmproj,
-  type DownloadProgress,
-  type HfFile,
+  type HardwareInfo,
+  type ModelEntry,
 } from "../lib/ipc";
+import { dlCancel, onDownloadDone, useDownloads, type DlTask } from "../lib/downloads";
+import { runStoreDownload } from "../lib/storeDownload";
+import {
+  buildsThatFit,
+  defaultBuild,
+  plan,
+  runGb,
+  type Build,
+  type Cap,
+  type SetupKind,
+  type SetupModel,
+} from "../lib/setupCatalog";
 import { Icon } from "./Icon";
-import { dlBegin, dlCancelled, dlDone, dlFailed, dlFile, dlProgress } from "../lib/downloads";
+import { Select } from "./Select";
 
-/** One hardware-fitted recommendation (a model family at a size + quant). */
-interface Pick {
-  family: string;
-  label: string;
-  quant: string;
-  approxGb: number;
-  /** Candidate HF repos, tried in order until one lists GGUFs. */
-  repos: string[];
-  blurbZh: string;
-  blurbEn: string;
-  /** The repos ship an mmproj — the download pairs it and the model sees images. */
-  vision?: boolean;
-}
-
-/**
- * Chaty's own fine-tune — offered in every tier (small + specialised for the
- * on-device web-design workflow, with baked-in Chaty identity and grounding).
- */
-const CHATY_PICK: Pick = {
-  family: "Chaty",
-  label: "Chaty Design 4B",
-  quant: "Q4_K_M",
-  approxGb: 2.7,
-  repos: ["stevenpr/chaty-qwen3.5-4b-design-GGUF"],
-  blurbZh:
-    "Chaty 专属微调（基于 Qwen3.5-4B）：单文件网页设计更强、输出更精简，并内置 Chaty 身份与引用规范，轻量设备也跑得动。",
-  blurbEn:
-    "Chaty's own fine-tune (Qwen3.5-4B): stronger, leaner single-file web design, with built-in Chaty identity & grounded citations — runs on light machines.",
+/** What a capability is called and drawn with on a card. */
+const CAPS: Record<Cap, { key: string; icon: string }> = {
+  code: { key: "suCapCode", icon: "code" },
+  vision: { key: "suCapVision", icon: "eye" },
+  think: { key: "suCapThink", icon: "sparkle" },
+  zh: { key: "suCapZh", icon: "chat" },
+  multi: { key: "suCapMulti", icon: "globe" },
+  long: { key: "suCapLong", icon: "page" },
+  fast: { key: "suCapFast", icon: "bolt" },
+  design: { key: "suCapDesign", icon: "pencil" },
+  draw: { key: "suCapDraw", icon: "image" },
+  edit: { key: "suCapEdit", icon: "pencil" },
+  sing: { key: "suCapSing", icon: "mic" },
+  instrumental: { key: "suCapInstrumental", icon: "music" },
 };
 
-/**
- * Curated picks per memory budget. Sizes are the Q4_K_M weights; the budget
- * additionally needs room for the KV cache, so tiers are conservative.
- * Every tier also offers the Chaty fine-tune as a specialised option.
- */
-function recommend(budgetGb: number): Pick[] {
-  if (budgetGb >= 30) {
-    return [
-      {
-        family: "Qwen3.6",
-        label: "Qwen3.6 35B-A3B",
-        vision: true,
-        quant: "Q4_K_M",
-        approxGb: 21,
-        // Single-file Q4_K_M builds with a vision encoder beside them (the
-        // download takes one file per quant; split builds are skipped).
-        repos: ["unsloth/Qwen3.6-35B-A3B-GGUF", "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF"],
-        blurbZh: "旗舰级 MoE：35B 总参数、每次只激活 3B，速度快、能力强，本机内存足以全 GPU 运行。",
-        blurbEn: "Flagship MoE: 35B total / 3B active — fast and capable, fits fully on your GPU memory.",
-      },
-      {
-        family: "Gemma 4",
-        label: "Gemma 4 26B-A4B",
-        vision: true,
-        quant: "Q4_K_M",
-        approxGb: 16,
-        repos: [
-          "unsloth/gemma-4-26B-A4B-it-GGUF",
-          "unsloth/gemma-4-26b-a4b-it-GGUF",
-          "bartowski/google_gemma-4-26B-A4B-it-GGUF",
-        ],
-        blurbZh: "Google 最新 MoE：综合素质均衡，思考模式表现好，多语言能力突出。",
-        blurbEn: "Google's latest MoE: balanced quality, strong thinking mode and multilingual skills.",
-      },
-      CHATY_PICK,
-    ];
+/** The store's task for a build: the same id a "Get" in the store gives it,
+ *  so a download started here shows there and the other way round. */
+const taskIdOf = (b: Build) => `store:${b.repo}:${b.format === "mlx" ? "mlx" : b.quant}`;
+
+/** The installed copy of a build, when there is one. */
+function installedPath(b: Build, models: ModelEntry[]): string | null {
+  if (b.format === "mlx") {
+    const tail = `/${b.repo.split("/").pop()}`;
+    return models.find((e) => e.format === "mlx" && e.path.replace(/[/\\]+$/, "").endsWith(tail))?.path ?? null;
   }
-  if (budgetGb >= 12) {
-    return [
-      {
-        family: "Qwen3.5",
-        label: "Qwen3.5 9B",
-        vision: true,
-        quant: "Q5_K_M",
-        approxGb: 6.5,
-        repos: ["unsloth/Qwen3.5-9B-GGUF", "Qwen/Qwen3.5-9B-GGUF"],
-        blurbZh: "9B 稠密模型的高保真量化：日常对话与代码能力俱佳，仍留有充足上下文内存。",
-        blurbEn: "Dense 9B at a high-fidelity quant — great chat & code, with memory to spare for context.",
-      },
-      {
-        family: "Gemma 4",
-        label: "Gemma 4 E4B",
-        vision: true,
-        quant: "Q5_K_M",
-        approxGb: 6,
-        repos: ["unsloth/gemma-4-E4B-it-GGUF", "bartowski/google_gemma-4-E4B-it-GGUF"],
-        blurbZh: "MatFormer 架构的高效 8B：有效 4B 计算量，速度与质量的甜点位。",
-        blurbEn: "Efficient MatFormer 8B (≈4B effective compute) — a sweet spot of speed and quality.",
-      },
-      CHATY_PICK,
-    ];
-  }
-  if (budgetGb >= 7) {
-    return [
-      {
-        family: "Qwen3.5",
-        label: "Qwen3.5 9B",
-        vision: true,
-        quant: "Q4_K_M",
-        approxGb: 5.5,
-        repos: ["unsloth/Qwen3.5-9B-GGUF", "Qwen/Qwen3.5-9B-GGUF"],
-        blurbZh: "9B 的标准量化：能力与内存占用的均衡之选。",
-        blurbEn: "Standard quant of the dense 9B — balanced quality vs memory.",
-      },
-      {
-        family: "Gemma 4",
-        label: "Gemma 4 E4B",
-        vision: true,
-        quant: "Q4_K_M",
-        approxGb: 5,
-        repos: ["unsloth/gemma-4-E4B-it-GGUF", "bartowski/google_gemma-4-E4B-it-GGUF"],
-        blurbZh: "高效 8B（有效 4B），在这档内存上运行流畅。",
-        blurbEn: "Efficient 8B (≈4B effective) that runs comfortably in this memory class.",
-      },
-      CHATY_PICK,
-    ];
-  }
-  return [
-    {
-      family: "Qwen3.5",
-      label: "Qwen3.5 4B",
-        vision: true,
-      quant: "Q4_K_M",
-      approxGb: 2.7,
-      repos: ["unsloth/Qwen3.5-4B-GGUF", "Qwen/Qwen3.5-4B-GGUF"],
-      blurbZh: "小而能打的 4B：轻量设备的最佳起点。",
-      blurbEn: "Small but capable 4B — the best starting point for lighter machines.",
-    },
-    {
-      family: "Gemma 4",
-      label: "Gemma 4 E2B",
-        vision: true,
-      quant: "Q4_K_M",
-      approxGb: 3,
-      repos: ["unsloth/gemma-4-E2B-it-GGUF", "bartowski/google_gemma-4-E2B-it-GGUF"],
-      blurbZh: "Gemma 4 最小档：响应快、占用低。",
-      blurbEn: "The smallest Gemma 4 — quick responses, low footprint.",
-    },
-    CHATY_PICK,
-  ];
+  const folder = `/${modelFolderFor(b.repo)}/`;
+  // "small · Q8_0": the variant and the quantization both in the file's name.
+  const parts = b.quant.split(" · ").map((x) => x.toUpperCase());
+  return (
+    models.find((e) => {
+      const p = e.path.replace(/\\/g, "/");
+      return e.format !== "mlx" && p.includes(folder) && parts.every((x) => p.toUpperCase().includes(x));
+    })?.path ?? null
+  );
 }
 
-/** Preference order when matching a quant inside a repo's file list. */
-const QUANT_FALLBACK = ["Q4_K_M", "Q4_K_S", "Q5_K_M", "Q4_0", "Q8_0"];
-
-type CardState =
-  | { kind: "idle" }
-  | { kind: "resolving" }
-  | { kind: "downloading"; pct: number; file: string; eta: number | null }
-  | { kind: "done"; path: string }
-  | { kind: "error"; message: string };
-
-// The cards' state lives outside the dialog. A download started here keeps
-// running in the backend when the dialog closes; kept inside the component its
-// progress went with the dialog, so reopening showed a fresh Download button —
-// the download looked stopped, and a second click fetched it again (issue #18).
-let cardStore: Record<string, CardState> = {};
-const cardListeners = new Set<(s: Record<string, CardState>) => void>();
-function setCardEverywhere(key: string, s: CardState) {
-  cardStore = { ...cardStore, [key]: s };
-  for (const listener of cardListeners) listener(cardStore);
-}
-// Per-card download samples for the time-remaining estimate (keyed by label).
-const etaStores: { current: Record<string, EtaSample[]> } = { current: {} };
+const gb = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
 export function SetupModal({
   onClose,
@@ -189,204 +72,211 @@ export function SetupModal({
   onOpenStore,
 }: {
   onClose: () => void;
-  /** Load the freshly downloaded model (path) and close. */
+  /** Load a downloaded model (path) and close. */
   onLoad: (path: string) => void;
   /** Close and open the model store (community models beyond the picks). */
   onOpenStore: () => void;
 }) {
   const { t, lang } = useI18n();
-  const [budgetGb, setBudgetGb] = useState<number | null>(null);
-  const [hwLine, setHwLine] = useState("");
-  const [states, setStates] = useState<Record<string, CardState>>(cardStore);
+  const [hw, setHw] = useState<HardwareInfo | null>(null);
+  const [mac, setMac] = useState(false);
+  const [kind, setKind] = useState<SetupKind>("chat");
+  const [installed, setInstalled] = useState<ModelEntry[]>([]);
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [preparing, setPreparing] = useState<Record<string, boolean>>({});
+  const [showAll, setShowAll] = useState(false);
+  const downloads = useDownloads();
+
   useEffect(() => {
-    cardListeners.add(setStates);
-    setStates(cardStore);
-    return () => {
-      cardListeners.delete(setStates);
-    };
+    getHardwareInfo().then(setHw).catch(() => setHw(null));
+    try {
+      setMac(platform() === "macos");
+    } catch {
+      setMac(false);
+    }
+    const refresh = () => void listModels().then(setInstalled).catch(() => {});
+    refresh();
+    return onDownloadDone(refresh);
   }, []);
 
-  useEffect(() => {
-    getHardwareInfo()
-      .then((hw) => {
-        // Unified memory (macOS) reports the Metal working set as "VRAM";
-        // discrete GPUs report real VRAM; CPU-only machines get half the RAM.
-        const gb = (hw.gpu?.vramMb ?? hw.ramMb / 2) / 1024;
-        setBudgetGb(gb);
-        setHwLine(
-          `${hw.gpu?.name ?? hw.cpu} · ${(hw.ramMb / 1024).toFixed(0)} GB RAM · ${t(
-            "setupBudget",
-          )} ${gb.toFixed(0)} GB`,
-        );
-      })
-      .catch(() => setBudgetGb(8));
-  }, [t]);
+  // Unified memory (macOS) reports the GPU's working set; a discrete GPU its
+  // VRAM; a machine without one half its RAM.
+  const budget = hw ? (hw.gpu?.vramMb ?? hw.ramMb / 2) / 1024 : null;
+  const memLine = useMemo(() => {
+    if (!hw) return "";
+    const ram = Math.round(hw.ramMb / 1024);
+    const mem = mac
+      ? t("suUnified").replace("{n}", String(ram))
+      : hw.gpu && hw.gpu.kind === "discrete"
+        ? `${t("suVram").replace("{n}", String(Math.round(hw.gpu.vramMb / 1024)))} · ${t("suRam").replace("{n}", String(ram))}`
+        : t("suRam").replace("{n}", String(ram));
+    return `${hw.gpu?.name ?? hw.cpu} · ${mem}`;
+  }, [hw, mac, t]);
 
-  const setCard = setCardEverywhere;
+  const p = budget === null ? null : plan(kind, budget, mac);
+  const rest = p ? (showAll ? p.more : p.more.slice(0, 5)) : [];
 
-  async function download(p: Pick) {
-    const taskId = `setup:${p.label}`;
-    setCard(p.label, { kind: "resolving" });
+  const buildOf = (m: SetupModel): Build | null => {
+    if (budget === null) return null;
+    const fits = buildsThatFit(m, budget);
+    return fits.find((b) => `${b.format}:${b.quant}:${b.repo}` === picked[m.id]) ?? defaultBuild(m, budget, mac);
+  };
+
+  async function get(m: SetupModel, b: Build) {
+    setErrors((e) => ({ ...e, [m.id]: "" }));
+    setPreparing((s) => ({ ...s, [m.id]: true }));
     try {
-      // Resolve: first candidate repo that lists GGUFs wins. Keep the repo's
-      // file list around — it also tells us whether an mmproj ships with it.
-      let chosen: HfFile | null = null;
-      let chosenRepo = "";
-      let repoFiles: HfFile[] = [];
-      let lastErr = "";
-      for (const repo of p.repos) {
-        try {
-          const all = await listHfGgufs(repo);
-          const mains = all.filter(
-            (f) => !/-\d{5}-of-/.test(f.name) && !isMmprojFile(f.name), // skip shards + encoders
-          );
-          for (const q of [p.quant, ...QUANT_FALLBACK]) {
-            const hit = mains.find((f) => f.name.toUpperCase().includes(q));
-            if (hit) {
-              chosen = hit;
-              chosenRepo = repo;
-              repoFiles = all;
-              break;
-            }
-          }
-          if (chosen) break;
-        } catch (e) {
-          lastErr = e instanceof Error ? e.message : String(e);
-        }
-      }
-      if (!chosen) {
-        setCard(p.label, {
-          kind: "error",
-          message: hfErrorText(lastErr, t) || t("setupNotFound"),
-        });
+      const detail = await hfModelDetail(b.repo, b.format);
+      const qi = b.format === "mlx" ? 0 : detail.quants.findIndex((q) => q.label === b.quant);
+      if (qi < 0 || !detail.quants[qi]) {
+        setErrors((e) => ({ ...e, [m.id]: t("suBuildGone").replace("{repo}", b.repo) }));
         return;
       }
-      // Folder layout always: main GGUF (+ mmproj, when the repo ships one)
-      // lands in models/<Name>/.
-      const mmproj = pickMmproj(repoFiles);
-      const subdir = modelFolderFor(chosenRepo);
-      let mainPath = "";
-      // Shown in the store too, with the rest of the app's downloads.
-      const total = chosen.size + (mmproj?.size ?? 0);
-      dlBegin({ id: taskId, name: p.label, variant: p.quant, repo: chosenRepo, total });
-      let base = 0;
-      const fetchOne = async (f: HfFile, keepPath: boolean) => {
-        const file = f.name;
-        etaStores.current[p.label] = [];
-        dlFile(taskId, file);
-        setCard(p.label, { kind: "downloading", pct: 0, file, eta: null });
-        await new Promise<void>((resolve, reject) => {
-          downloadModel(
-            f.url,
-            file,
-            (ev: DownloadProgress) => {
-              if (ev.type === "progress" && ev.total > 0) {
-                dlProgress(taskId, base + ev.downloaded, total);
-                setCard(p.label, {
-                  kind: "downloading",
-                  pct: Math.round((ev.downloaded / ev.total) * 100),
-                  file,
-                  eta: etaSeconds((etaStores.current[p.label] ??= []), ev.downloaded, ev.total),
-                });
-              } else if (ev.type === "done") {
-                if (keepPath) mainPath = ev.path;
-              } else if (ev.type === "error" && ev.message !== DOWNLOAD_CANCELLED) {
-                setCard(p.label, { kind: "error", message: ev.message });
-              }
-            },
-            subdir,
-          ).then(resolve, reject);
-        });
-        base += f.size;
-      };
-      await fetchOne(chosen, true);
-      if (mmproj) await fetchOne(mmproj, false);
-      if (mainPath) {
-        setCard(p.label, { kind: "done", path: mainPath });
-        dlDone(taskId, mainPath);
-      }
+      void runStoreDownload(detail, qi);
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (message === DOWNLOAD_CANCELLED) dlCancelled(taskId);
-      else dlFailed(taskId, message);
-      setCard(
-        p.label,
-        message === DOWNLOAD_CANCELLED
-          ? { kind: "idle" }
-          : { kind: "error", message },
-      );
+      const msg = e instanceof Error ? e.message : String(e);
+      setErrors((x) => ({ ...x, [m.id]: hfErrorText(msg, t) || msg }));
+    } finally {
+      setPreparing((s) => ({ ...s, [m.id]: false }));
     }
   }
 
-  const picks = budgetGb === null ? [] : recommend(budgetGb);
+  const card = (m: SetupModel, lead: boolean) => {
+    const b = buildOf(m);
+    if (!b || budget === null) return null;
+    const fits = buildsThatFit(m, budget);
+    const task: DlTask | undefined = downloads.find((d) => d.id === taskIdOf(b));
+    const have = installedPath(b, installed) ?? (task?.state === "done" ? task.path ?? null : null);
+    const need = runGb(m, b);
+    const share = Math.min(1, need / budget);
+    const err = errors[m.id] || (task?.state === "error" ? task.error ?? "" : "");
+    return (
+      <div key={m.id} className={`su-card${lead ? " lead" : ""}`}>
+        <div className="su-card-head">
+          <div className="su-card-id">
+            <div className="su-name">{m.name}</div>
+            <div className="su-maker">{m.maker}</div>
+          </div>
+          {lead && <span className="su-lead-tag">{t("suLead")}</span>}
+        </div>
+        <div className="su-best">
+          <span className="su-best-label">{t("suGoodAt")}</span>
+          {lang === "zh" ? m.bestZh : m.bestEn}
+        </div>
+        <div className="su-caps">
+          {m.caps.map((c) => (
+            <span key={c} className="su-cap">
+              <Icon name={CAPS[c].icon} size={12} />
+              {t(CAPS[c].key as never)}
+            </span>
+          ))}
+        </div>
+        <div className="su-fit" title={`${t("suNeed").replace("{n}", gb(need))} ${t("suOf").replace("{n}", gb(budget))}`}>
+          <div className="su-fit-bar">
+            <div className="su-fit-fill" style={{ width: `${Math.round(share * 100)}%` }} />
+          </div>
+          <span className="su-fit-text">
+            {t("suNeed").replace("{n}", gb(need))} {t("suOf").replace("{n}", gb(budget))}
+          </span>
+        </div>
+        <div className="su-actions">
+          <Select
+            className="su-build"
+            ariaLabel={m.name}
+            value={`${b.format}:${b.quant}:${b.repo}`}
+            disabled={task?.state === "running"}
+            onChange={(v) => setPicked((x) => ({ ...x, [m.id]: String(v) }))}
+            options={fits.map((f) => ({
+              value: `${f.format}:${f.quant}:${f.repo}`,
+              label: `${f.label} · ${gb(f.gb)} GB`,
+            }))}
+          />
+          {have ? (
+            <button className="su-btn primary" onClick={() => onLoad(have)}>
+              {t("suLoad")}
+            </button>
+          ) : task?.state === "running" ? (
+            <div className="su-progress">
+              <div className="su-progress-bar">
+                <div className="su-progress-fill" style={{ width: `${task.total ? Math.round((task.done / task.total) * 100) : 0}%` }} />
+              </div>
+              <span className="su-progress-text">
+                {task.total ? Math.round((task.done / task.total) * 100) : 0}%
+                {task.eta !== null ? ` · ${t("etaLeft")} ~${fmtTime(task.eta)}` : ""}
+              </span>
+              <button className="dl-cancel" title={t("cancel")} aria-label={t("cancel")} onClick={() => void dlCancel(task.id)}>
+                <Icon name="x" size={12} strokeWidth={2.2} />
+              </button>
+            </div>
+          ) : (
+            <button className="su-btn" disabled={!!preparing[m.id]} onClick={() => void get(m, b)}>
+              {preparing[m.id] ? t("suPreparing") : (
+                <>
+                  <Icon name="download" size={13} />
+                  {t("setupDownload")}
+                </>
+              )}
+            </button>
+          )}
+        </div>
+        {have && <div className="su-note">{t("suInstalled")}</div>}
+        {err && <div className="setup-err">{err.slice(0, 400)}</div>}
+      </div>
+    );
+  };
 
   return createPortal(
     // Only the close button closes it: a click beside the cards dismissed the
     // dialog mid-download (issue #18).
     <div className="preview-overlay">
-      <div className="setup-modal" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="setup-head">
+      <div className="su-modal" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="su-head">
           <div>
             <div className="setup-title">{t("setupTitle")}</div>
-            <div className="setup-hw">{hwLine || "…"}</div>
+            <div className="su-device">
+              <Icon name="cpu" size={13} />
+              <span>{memLine || "…"}</span>
+              {budget !== null && <span className="su-budget">{t("suMemory").replace("{n}", gb(budget))}</span>}
+            </div>
           </div>
           <button className="preview-close" onClick={onClose} title={t("close")} aria-label={t("close")}>
             <Icon name="x" size={12} strokeWidth={2.2} />
           </button>
         </div>
-        <div className="setup-cards">
-          {picks.map((p) => {
-            const st = states[p.label] ?? { kind: "idle" as const };
-            return (
-              <div key={p.label} className="setup-card">
-                <div className="setup-card-family">{p.family}</div>
-                <div className="setup-card-name">
-                  {p.label}
-                  {p.vision && <span className="setup-card-vision">{t("setupVision")}</span>}
-                </div>
-                <div className="setup-card-meta">
-                  {p.quant} · ≈{p.approxGb} GB
-                </div>
-                <div className="setup-card-blurb">
-                  {lang === "zh" ? p.blurbZh : p.blurbEn}
-                </div>
-                {st.kind === "idle" || st.kind === "error" ? (
-                  <>
-                    <button className="setup-dl" onClick={() => void download(p)}>
-                      {t("setupDownload")}
-                    </button>
-                    {st.kind === "error" && (
-                      <div className="setup-err">{st.message.slice(0, 600)}</div>
-                    )}
-                  </>
-                ) : st.kind === "resolving" ? (
-                  <button className="setup-dl" disabled>
-                    {t("setupResolving")}
-                  </button>
-                ) : st.kind === "downloading" ? (
-                  <div className="setup-progress-row">
-                    <div className="setup-progress">
-                      <div className="setup-progress-fill" style={{ width: `${st.pct}%` }} />
-                      <span>
-                        {st.pct}%{st.eta !== null ? ` · ${t("etaLeft")} ~${fmtTime(st.eta)}` : ""}
-                      </span>
-                    </div>
-                    <button
-                      className="dl-cancel"
-                      title={t("cancel")}
-                      onClick={() => void cancelDownload(st.file).catch(() => {})}
-                    >
-                      <Icon name="x" size={12} strokeWidth={2.2} />
-                    </button>
-                  </div>
-                ) : (
-                  <button className="setup-dl ready" onClick={() => onLoad(st.path)}>
-                    {t("setupLoad")}
-                  </button>
-                )}
-              </div>
-            );
-          })}
+        <div className="su-tabs" role="tablist">
+          {(
+            [
+              ["chat", "suTabChat", "chat"],
+              ["image", "suTabImage", "image"],
+              ["music", "suTabMusic", "music"],
+            ] as const
+          ).map(([k, key, icon]) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={kind === k}
+              className={`su-tab${kind === k ? " on" : ""}`}
+              onClick={() => {
+                setKind(k);
+                setShowAll(false);
+              }}
+            >
+              <Icon name={icon} size={14} />
+              {t(key)}
+            </button>
+          ))}
+        </div>
+        <div className="su-body">
+          {p && !p.lead && <div className="su-empty">{t("suNoneFit")}</div>}
+          {p?.lead && card(p.lead, true)}
+          {rest.length > 0 && <div className="su-grid">{rest.map((m) => card(m, false))}</div>}
+          {p && p.more.length > 5 && (
+            <button className="su-more" onClick={() => setShowAll((v) => !v)}>
+              {showAll ? t("suLess") : t("suMore").replace("{n}", String(p.more.length - 5))}
+              <Icon name={showAll ? "chevron-up" : "chevron-down"} size={13} />
+            </button>
+          )}
         </div>
         <div className="setup-foot">
           {t("setupFoot")}

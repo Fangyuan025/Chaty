@@ -1,0 +1,383 @@
+/** "Set up for me": the models Chaty recommends, and how it picks among them
+ *  for a machine.
+ *
+ *  Only models whose family runs on Chaty's engines end to end — its template,
+ *  calls, thinking switch and cache reuse checked in the app, not just loaded —
+ *  are listed. Each comes in the builds a person can actually download: GGUF
+ *  quantizations (llama.cpp) and, where an MLX conversion is the common one on
+ *  a Mac, MLX. The planner sizes a pick to the memory the machine can give a
+ *  model, so a 16 GB laptop and a 64 GB desktop are offered different families,
+ *  different sizes and different quantizations, not the same three cards. */
+
+export type SetupKind = "chat" | "image" | "music";
+
+/** What a model is good for — what the card says it does. */
+export type Cap =
+  | "code" // Code mode: edits and tool calls land
+  | "vision" // reads pictures
+  | "think" // a thinking mode that can be switched
+  | "zh" // strong Chinese
+  | "multi" // many languages
+  | "long" // long documents
+  | "fast" // quick on this class of machine
+  | "design" // single-file web design
+  | "draw" // pictures from words
+  | "edit" // edits a picture
+  | "sing" // songs with lyrics
+  | "instrumental"; // music without words
+
+export interface Build {
+  format: "gguf" | "mlx";
+  /** Hugging Face repo (a package folder of a larger repo for audio.cpp). */
+  repo: string;
+  /** The store's quant label for a GGUF build ("Q4_K_M"); "MLX" builds are
+   *  the whole repo. */
+  quant: string;
+  /** What the card calls it: "Q4_K_M", "MLX 4-bit". */
+  label: string;
+  /** Download size, GB — everything the store's Get brings. */
+  gb: number;
+}
+
+export interface SetupModel {
+  id: string;
+  kind: SetupKind;
+  name: string;
+  /** Who makes it and its shape: "Qwen · 27B dense". */
+  maker: string;
+  /** One line on what it is best at, in each language. */
+  bestZh: string;
+  bestEn: string;
+  caps: Cap[];
+  /** Relative quality inside its kind — what the planner leads with. */
+  rank: number;
+  /** Builds, smallest first within each format. */
+  builds: Build[];
+}
+
+const gguf = (repo: string, quant: string, gb: number, label = quant): Build => ({ format: "gguf", repo, quant, label, gb });
+const mlx = (repo: string, bits: string, gb: number): Build => ({ format: "mlx", repo, quant: "MLX", label: `MLX ${bits}`, gb });
+
+export const SETUP_MODELS: SetupModel[] = [
+  {
+    id: "qwen3.8-27b",
+    kind: "chat",
+    name: "Qwen3.8 27B",
+    maker: "Qwen · 27B",
+    bestZh: "综合与编程最强的一档，思考深度可调，中文出色，还能看图",
+    bestEn: "The strongest all-rounder and coder here, with adjustable thinking depth, great Chinese and vision",
+    caps: ["code", "vision", "think", "zh", "multi"],
+    rank: 100,
+    builds: [
+      gguf("unsloth/Qwen3.8-27B-GGUF", "IQ4_XS", 15.3),
+      gguf("unsloth/Qwen3.8-27B-GGUF", "Q4_K_M", 17.5),
+      gguf("unsloth/Qwen3.8-27B-GGUF", "Q5_K_M", 20.8),
+      gguf("unsloth/Qwen3.8-27B-GGUF", "Q6_K", 22.9),
+      gguf("unsloth/Qwen3.8-27B-GGUF", "Q8_0", 30.0),
+      mlx("lmstudio-community/Qwen3.8-27B-MLX-4bit", "4-bit", 16.1),
+      mlx("lmstudio-community/Qwen3.8-27B-MLX-6bit", "6-bit", 22.8),
+    ],
+  },
+  {
+    id: "inkling-2-mini",
+    kind: "chat",
+    name: "Inkling 2 Mini",
+    maker: "Thinking Machines · MoE",
+    bestZh: "编程与工具调用很稳的 MoE，每个字只算一小部分参数，速度快，还能看图",
+    bestEn: "A MoE that is steady at code and tool calls, quick because each token runs a small part of it, and sees pictures",
+    caps: ["code", "vision", "think", "fast", "multi"],
+    rank: 96,
+    builds: [
+      gguf("unsloth/Inkling-2-Mini-GGUF", "IQ4_XS", 16.4),
+      gguf("unsloth/Inkling-2-Mini-GGUF", "Q4_K_M", 17.3),
+      gguf("unsloth/Inkling-2-Mini-GGUF", "Q4_K_XL", 18.3),
+      mlx("lmstudio-community/Inkling-2-Mini-MLX-4bit", "4-bit", 17.3),
+    ],
+  },
+  {
+    id: "qwen3.6-35b-a3b",
+    kind: "chat",
+    name: "Qwen3.6 35B-A3B",
+    maker: "Qwen · 35B MoE",
+    bestZh: "35B 的知识面、3B 的速度：长对话和多步任务都稳，能看图",
+    bestEn: "35B of knowledge at the speed of 3B: steady over long chats and multi-step work, with vision",
+    caps: ["code", "vision", "think", "fast", "zh", "multi"],
+    rank: 94,
+    builds: [
+      gguf("unsloth/Qwen3.6-35B-A3B-GGUF", "IQ4_XS", 18.6),
+      gguf("unsloth/Qwen3.6-35B-A3B-GGUF", "Q4_K_M", 23.0),
+      gguf("unsloth/Qwen3.6-35B-A3B-GGUF", "Q5_K_M", 27.4),
+      gguf("unsloth/Qwen3.6-35B-A3B-GGUF", "Q6_K", 30.2),
+      mlx("lmstudio-community/Qwen3.6-35B-A3B-MLX-4bit", "4-bit", 20.4),
+    ],
+  },
+  {
+    id: "gigachat4-37b",
+    kind: "chat",
+    name: "GigaChat 4 37B-A4B",
+    maker: "Sber · 37B MoE",
+    bestZh: "俄语与英语最强，长文档、结构化输出和编程都好，思考可开关",
+    bestEn: "Best here at Russian and English, strong at long documents, structured output and code, thinking on demand",
+    caps: ["code", "think", "long", "multi", "fast"],
+    rank: 90,
+    builds: [
+      gguf("ai-sage/GigaChat4-37B-A4B-GGUF", "Q4_K_M", 23.3),
+      gguf("ai-sage/GigaChat4-37B-A4B-GGUF", "Q6_K", 30.6),
+      mlx("Xylolabs/GigaChat4-37B-A4B-MLX-4bit", "4-bit", 22.3),
+    ],
+  },
+  {
+    id: "gemma-4-26b-a4b",
+    kind: "chat",
+    name: "Gemma 4 26B-A4B",
+    maker: "Google · 26B MoE",
+    bestZh: "写作与多语言出色的 MoE，回答自然，看图也好",
+    bestEn: "A MoE with fine writing and many languages, natural answers and good vision",
+    caps: ["vision", "think", "multi", "fast"],
+    rank: 88,
+    builds: [
+      gguf("unsloth/gemma-4-26B-A4B-it-GGUF", "IQ4_XS", 14.8),
+      gguf("unsloth/gemma-4-26B-A4B-it-GGUF", "Q4_K_M", 18.1),
+      gguf("unsloth/gemma-4-26B-A4B-it-GGUF", "Q5_K_M", 22.3),
+      mlx("lmstudio-community/gemma-4-26B-A4B-it-QAT-MLX-4bit", "4-bit", 15.6),
+    ],
+  },
+  {
+    id: "bonsai-2.5-27b",
+    kind: "chat",
+    name: "Ternary Bonsai 2.5 27B",
+    maker: "PrismML · 27B ternary",
+    bestZh: "27B 的能力压进 8 GB：16 GB 内存的电脑也能跑大模型，工具调用接近原版",
+    bestEn: "27B squeezed into 8 GB: a large model for a 16 GB machine, its tool calling close to the full one",
+    caps: ["code", "vision", "think", "zh", "multi"],
+    // Below Qwen3.5 9B: on the 16 GB machines it is for, it decodes at half
+    // the speed or less (20 tokens a second on an M4 Pro).
+    rank: 70,
+    builds: [gguf("prism-ml/Ternary-Bonsai-2.5-27B-GGUF", "Q2_0", 8.3), mlx("prism-ml/Ternary-Bonsai-2.5-27B-mlx-2bit", "2-bit", 8.9)],
+  },
+  {
+    id: "qwen3.5-9b",
+    kind: "chat",
+    name: "Qwen3.5 9B",
+    maker: "Qwen · 9B",
+    bestZh: "日常对话和编程的均衡之选，能看图，留得出长上下文的内存",
+    bestEn: "The balanced pick for everyday chat and code, with vision and memory to spare for long context",
+    caps: ["code", "vision", "think", "zh", "multi"],
+    rank: 72,
+    builds: [
+      gguf("unsloth/Qwen3.5-9B-GGUF", "Q4_K_M", 6.6),
+      gguf("unsloth/Qwen3.5-9B-GGUF", "Q5_K_M", 7.5),
+      gguf("unsloth/Qwen3.5-9B-GGUF", "Q6_K", 8.4),
+      gguf("unsloth/Qwen3.5-9B-GGUF", "Q8_0", 10.5),
+      mlx("lmstudio-community/Qwen3.5-9B-MLX-4bit", "4-bit", 6.0),
+      mlx("lmstudio-community/Qwen3.5-9B-MLX-8bit", "8-bit", 10.4),
+    ],
+  },
+  {
+    id: "sensenova-loop-9b",
+    kind: "chat",
+    name: "SenseNova Loop 9B",
+    maker: "SenseTime · 9B",
+    bestZh: "看图和图文推理见长，思考可开关",
+    bestEn: "At its best with pictures and reasoning over them, thinking on demand",
+    caps: ["vision", "think", "zh"],
+    rank: 66,
+    builds: [gguf("sensenova/SenseNova-Loop-9B-GGUF", "Q4_K_M", 6.7), gguf("sensenova/SenseNova-Loop-9B-GGUF", "Q8_0", 10.7)],
+  },
+  {
+    id: "gemma-4-e4b",
+    kind: "chat",
+    name: "Gemma 4 E4B",
+    maker: "Google · 8B (4B active)",
+    bestZh: "轻快好用：对话流畅、多语言、能看图，编程小任务也能做",
+    bestEn: "Light and handy: fluent chat in many languages, vision, and small code tasks",
+    caps: ["vision", "think", "multi", "fast", "code"],
+    rank: 62,
+    builds: [
+      gguf("unsloth/gemma-4-E4B-it-GGUF", "Q4_K_M", 6.0),
+      gguf("unsloth/gemma-4-E4B-it-GGUF", "Q5_K_M", 6.5),
+      gguf("unsloth/gemma-4-E4B-it-GGUF", "Q8_0", 9.2),
+      mlx("lmstudio-community/gemma-4-E4B-it-MLX-4bit", "4-bit", 6.8),
+      mlx("lmstudio-community/gemma-4-E4B-it-MLX-8bit", "8-bit", 8.9),
+    ],
+  },
+  {
+    id: "qwen3.5-4b",
+    kind: "chat",
+    name: "Qwen3.5 4B",
+    maker: "Qwen · 4B",
+    bestZh: "小而能打：轻薄本也跑得快，编程和看图都行",
+    bestEn: "Small but capable: quick on a thin laptop, and it codes and sees pictures",
+    caps: ["code", "vision", "think", "fast", "zh"],
+    rank: 54,
+    builds: [
+      gguf("unsloth/Qwen3.5-4B-GGUF", "Q4_K_M", 3.4),
+      gguf("unsloth/Qwen3.5-4B-GGUF", "Q6_K", 4.2),
+      gguf("unsloth/Qwen3.5-4B-GGUF", "Q8_0", 5.2),
+    ],
+  },
+  {
+    id: "chaty-design-4b",
+    kind: "chat",
+    name: "Chaty Design 4B",
+    maker: "Chaty · Qwen3.5 4B fine-tune",
+    bestZh: "Chaty 自家微调：单文件网页设计更强、输出更精简，懂 Chaty 自己",
+    bestEn: "Chaty's own fine-tune: stronger, leaner single-file web design, and it knows Chaty",
+    caps: ["design", "code", "zh", "fast"],
+    rank: 50,
+    builds: [gguf("stevenpr/chaty-qwen3.5-4b-design-GGUF", "Q4_K_M", 2.8)],
+  },
+  {
+    id: "gemma-4-e2b",
+    kind: "chat",
+    name: "Gemma 4 E2B",
+    maker: "Google · 5B (2B active)",
+    bestZh: "最省资源的看图模型，响应快",
+    bestEn: "The lightest model that sees pictures, quick to answer",
+    caps: ["vision", "multi", "fast"],
+    rank: 40,
+    builds: [gguf("unsloth/gemma-4-E2B-it-GGUF", "Q4_K_M", 4.1), mlx("lmstudio-community/gemma-4-E2B-it-MLX-4bit", "4-bit", 4.3)],
+  },
+  {
+    id: "lfm3-1.7b",
+    kind: "chat",
+    name: "LFM3 1.7B",
+    maker: "Liquid AI · 1.7B",
+    bestZh: "极小极快，旧电脑也流畅，适合简单问答和改写",
+    bestEn: "Tiny and very fast, smooth on an old machine — for quick questions and rewriting",
+    caps: ["fast", "think", "multi"],
+    rank: 30,
+    builds: [gguf("LiquidAI/LFM3-1.7B-GGUF", "Q4_K_M", 1.1), gguf("LiquidAI/LFM3-1.7B-GGUF", "Q8_0", 1.9), mlx("LiquidAI/LFM3-1.7B-MLX-4bit", "4-bit", 1.0)],
+  },
+
+  // ── pictures ──
+  {
+    id: "qwen-image-2.1-turbo",
+    kind: "image",
+    name: "Qwen-Image 2.1 Turbo",
+    maker: "Qwen · image",
+    bestZh: "画面里写字最准（中英文都行），几步就出图",
+    bestEn: "The most accurate text inside a picture, Chinese or English, in a few steps",
+    caps: ["draw", "zh"],
+    rank: 90,
+    builds: [gguf("unsloth/Qwen-Image-2.1-Turbo-GGUF", "Q4_K_M", 10.0), gguf("unsloth/Qwen-Image-2.1-Turbo-GGUF", "Q8_0", 13.5)],
+  },
+  {
+    id: "z-image-turbo",
+    kind: "image",
+    name: "Z-Image Turbo",
+    maker: "Tongyi · image",
+    bestZh: "写实照片质感好、出图快，内存要求不高",
+    bestEn: "Photographic results, fast, and modest on memory",
+    caps: ["draw", "fast"],
+    rank: 84,
+    builds: [gguf("unsloth/Z-Image-Turbo-GGUF", "Q4_K_M", 6.7), gguf("unsloth/Z-Image-Turbo-GGUF", "Q8_0", 10.1)],
+  },
+  {
+    id: "flux2-klein-4b",
+    kind: "image",
+    name: "FLUX.2 [klein] 4B",
+    maker: "Black Forest Labs · image",
+    bestZh: "最轻的高质量出图，还能按参考图改图",
+    bestEn: "The lightest high-quality drawing, and it edits from a reference picture",
+    caps: ["draw", "edit", "fast"],
+    rank: 76,
+    builds: [gguf("unsloth/FLUX.2-klein-4B-GGUF", "Q4_K_M", 5.4), gguf("unsloth/FLUX.2-klein-4B-GGUF", "Q8_0", 7.1)],
+  },
+
+  // ── music ──
+  {
+    id: "ace-step-1.5",
+    kind: "music",
+    name: "ACE-Step 1.5",
+    maker: "ACE Studio · music",
+    bestZh: "带歌词的完整歌曲，风格多、速度快，还能重写某一段",
+    bestEn: "Whole songs with lyrics in many styles, quickly, and it can redo a stretch",
+    caps: ["sing", "instrumental", "fast"],
+    rank: 90,
+    builds: [gguf("audio-cpp/audio.cpp-gguf/ACE-Step1.5-GGUF", "turbo · Q8_0", 6.2, "Turbo Q8_0")],
+  },
+  {
+    id: "heartmula",
+    kind: "music",
+    name: "HeartMuLa",
+    maker: "HeartMuLa · music",
+    bestZh: "人声自然的流行歌曲，按描述和标签作曲",
+    bestEn: "Pop songs with natural vocals, written to a description and tags",
+    caps: ["sing", "instrumental"],
+    rank: 80,
+    builds: [gguf("audio-cpp/audio.cpp-gguf/HeartMuLa-GGUF", "Q8_0", 7.7)],
+  },
+  {
+    id: "magenta-rt2",
+    kind: "music",
+    name: "Magenta RealTime 2",
+    maker: "Google · music",
+    bestZh: "按一句风格描述生成纯音乐，比实时还快，体积很小",
+    bestEn: "Instrumentals from a line describing the style, faster than real time, and small",
+    caps: ["instrumental", "fast"],
+    rank: 74,
+    builds: [
+      gguf("audio-cpp/Magenta-RealTime-2-GGUF", "small · Q8_0", 1.3, "Small Q8_0"),
+      gguf("audio-cpp/Magenta-RealTime-2-GGUF", "base · Q8_0", 3.7, "Base Q8_0"),
+    ],
+  },
+  {
+    id: "stable-audio-3-small",
+    kind: "music",
+    name: "Stable Audio 3 Small",
+    maker: "Stability AI · music",
+    bestZh: "纯音乐和配乐，体积小，能在已有片段上续写或补一段",
+    bestEn: "Instrumentals and scores, small, and it can vary or fill in a piece",
+    caps: ["instrumental", "fast"],
+    rank: 70,
+    builds: [gguf("audio-cpp/audio.cpp-gguf/Stable-Audio-3-Small-Music-GGUF", "Q8_0", 1.7)],
+  },
+];
+
+/** Memory a build needs while it runs, GB: its weights plus room for the
+ *  context (chat) or the working buffers (pictures, music). */
+export function runGb(m: SetupModel, b: Build): number {
+  if (m.kind === "chat") return b.gb * 1.04 + 1.2;
+  return b.gb * 1.1 + 1;
+}
+
+/** The build a card offers first on this machine: the largest GGUF that
+ *  leaves comfortable headroom (a quarter of the budget for the system and
+ *  the app), else the smallest that fits; an MLX build only where no GGUF
+ *  fits. GGUF goes first everywhere — llama.cpp is the engine every family
+ *  here was checked on most, the one with speculative decoding and paired
+ *  vision encoders — and the card's menu offers the MLX build beside it.
+ *  Null when nothing fits. */
+export function defaultBuild(m: SetupModel, budgetGb: number, _mac: boolean): Build | null {
+  const fits = buildsThatFit(m, budgetGb);
+  if (!fits.length) return null;
+  const ggufs = fits.filter((b) => b.format === "gguf");
+  const pool = ggufs.length ? ggufs : fits;
+  const roomy = pool.filter((b) => runGb(m, b) <= budgetGb * 0.75);
+  if (roomy.length) return roomy.reduce((a, b) => (b.gb > a.gb ? b : a));
+  return pool.reduce((a, b) => (b.gb < a.gb ? b : a));
+}
+
+/** The builds of a model that run on this machine, in the order shown. */
+export function buildsThatFit(m: SetupModel, budgetGb: number): Build[] {
+  return m.builds.filter((b) => runGb(m, b) <= budgetGb * 0.85);
+}
+
+export interface Plan {
+  /** The one model this machine is best served by, for its kind. */
+  lead: SetupModel | null;
+  /** The rest that fit, best first. */
+  more: SetupModel[];
+}
+
+/** What to offer for one kind on a machine with `budgetGb` for a model.
+ *  The lead is the best-ranked model that fits; the list after it is every
+ *  other model that fits — so the set changes with the machine: a large
+ *  model leads on a big one, a smaller family on a laptop. */
+export function plan(kind: SetupKind, budgetGb: number, mac: boolean): Plan {
+  const fitting = SETUP_MODELS.filter((m) => m.kind === kind && defaultBuild(m, budgetGb, mac) !== null).sort(
+    (a, b) => b.rank - a.rank,
+  );
+  return { lead: fitting[0] ?? null, more: fitting.slice(1) };
+}

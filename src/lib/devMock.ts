@@ -427,7 +427,7 @@ const MUSIC_MODEL = {
   music: {
     family: "yue2",
     familyName: "YuE2",
-    engineVersion: "955c8725c611d511774e6be132aff6609163b2d2",
+    engineVersion: "853657577f91bbee946dce8b5111be0ddd8cbe66",
     device: "Apple M4 Pro",
     onCpu: false,
     components: [
@@ -591,6 +591,7 @@ const START_MODEL = new URLSearchParams(window.location.search).get("model");
 // Windows window controls.
 const NO_WORKSPACE = new URLSearchParams(window.location.search).get("ws") === "none";
 const OS = new URLSearchParams(window.location.search).get("os") === "windows" ? "windows" : "macos";
+const MEM_GB = Number(new URLSearchParams(window.location.search).get("mem") ?? 0);
 /** `?readme=rich`: the store's model page shows a README written the way
  *  Hugging Face model cards are — badge rows and lists in HTML, a centred
  *  banner, tables both ways, <details>, code — and an attempt at script and
@@ -708,7 +709,8 @@ const KB_SOURCES = [
   // A long name and a passage that does not break: the list keeps to the answer's width.
   ["2026年第三季度后端服务架构评审会议纪要_最终修订版_含附录A至附录F_内部资料请勿外传_v12_final_final.pdf", "附录C：配置项 tokio_runtime_worker_threads_override_for_high_throughput_ingestion_pipeline_service_cluster_east_2 默认值为 0，表示按 CPU 核数自动设置；仅在压测环境里调大。"],
 ].map(([title, snippet]) => ({ title, url: "", snippet }));
-let CURRENT: unknown = START_MODEL === "image" ? IMAGE_MODEL : START_MODEL === "music" ? MUSIC_MODEL : MODEL;
+// ?model=none: nothing loaded — the chat welcome offers "Set up for me".
+let CURRENT: unknown = START_MODEL === "none" ? null : START_MODEL === "image" ? IMAGE_MODEL : START_MODEL === "music" ? MUSIC_MODEL : MODEL;
 
 /** Command → canned response. Anything unlisted returns a benign default. */
 // Session dir grants (out-of-workspace access) — lets the grant pipeline be
@@ -1089,6 +1091,11 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       if (String(args?.path ?? "").startsWith("/mock/")) return mockPicture(String(args?.path));
       return "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='220'><defs><linearGradient id='s' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23aee3f5'/><stop offset='1' stop-color='%23e8f6dd'/></linearGradient></defs><rect width='320' height='220' fill='url(%23s)'/><circle cx='250' cy='58' r='26' fill='%23ffd66e'/><path d='M0 160 L90 92 L150 150 L210 105 L320 175 L320 220 L0 220 Z' fill='%236fae7a'/><path d='M0 190 L70 140 L160 195 L320 150 L320 220 L0 220 Z' fill='%23477a54'/></svg>";
     case "get_hardware_info":
+      // ?mem=16: a machine with that much memory (the Metal working set is
+      // about three quarters of it), for the setup picks.
+      if (MEM_GB) {
+        return { cpu: "Apple M-series", cpuThreads: 10, ramMb: MEM_GB * 1024, gpuBackend: "Metal", gpu: { name: "Apple M3", vramMb: Math.round(MEM_GB * 1024 * 0.75) } };
+      }
       return { cpu: "Apple M4 Pro (14 核)", cpuThreads: 14, ramMb: 49152, gpuBackend: "Metal", gpu: { name: "Apple M4 Pro", vramMb: 40200 } };
     case "get_gpu_usage":
       return { usedMb: 22300, totalMb: 40200 };
@@ -1116,7 +1123,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       }
       if (cmd === "runtimes_use_bundled") {
         const r = MOCK_RUNTIMES.runtimes.find((x) => x.engine === (args as { engine?: string })?.engine);
-        if (r) Object.assign(r, { active: "bundled", rev: "955c8725c611d511774e6be132aff6609163b2d2", date: "2026-09-25T22:44:03Z" });
+        if (r) Object.assign(r, { active: "bundled", rev: "853657577f91bbee946dce8b5111be0ddd8cbe66", date: "2026-11-28T23:15:49Z" });
       }
       return structuredClone(MOCK_RUNTIMES);
     case "runtimes_check":

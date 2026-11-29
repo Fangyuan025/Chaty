@@ -788,7 +788,11 @@ export default function App() {
       setShowDownload(true);
     }
   }, []);
-  const [showSetup, setShowSetup] = useState(false);
+  // `?setup=1` in the browser preview opens "Set up for me" straight away
+  // (with devMock's `?mem=N`, as a machine of that size sees it).
+  const [showSetup, setShowSetup] = useState(
+    () => import.meta.env.DEV && new URLSearchParams(window.location.search).get("setup") === "1",
+  );
   const [notice, setNotice] = useState<{ kind: "info" | "warn" | "error"; text: string } | null>(null);
   const noticeTimer = useRef<number | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
