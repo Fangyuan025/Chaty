@@ -32,10 +32,10 @@ set_property(CACHE CHATY_AUDIO_BACKEND PROPERTY STRINGS cpu vulkan metal cuda)
 # The pinned engine. Bumping it is a deliberate act: a newer revision is what
 # brings new model families, and it is also what can move the C API under us.
 set(CHATY_AUDIOCPP_REPO "https://github.com/0xShug0/audio.cpp.git" CACHE STRING "")
-set(CHATY_AUDIOCPP_REV "955c8725c611d511774e6be132aff6609163b2d2" CACHE STRING "")
+set(CHATY_AUDIOCPP_REV "853657577f91bbee946dce8b5111be0ddd8cbe66" CACHE STRING "")
 # The model families compiled in. Each one Chaty can load is listed in
 # src-tauri/src/musicgen/probe.rs as well.
-set(CHATY_AUDIO_MODELS "yue2,ace_step,heartmula,stable_audio,minimax_music3,midashenglm_gen" CACHE STRING "")
+set(CHATY_AUDIO_MODELS "yue2,ace_step,heartmula,stable_audio,minimax_music3,midashenglm_gen,magenta_realtime_2" CACHE STRING "")
 
 # Only the runtime: no CLI, server, tests, model manager or C API library (its
 # one source file is compiled into the sidecar instead, below).

@@ -695,6 +695,12 @@ mod tests {
             ..Default::default()
         };
         params.sigmas = family::sigmas_for(&family, params.steps, &params.scheduler);
+        // `CHATY_TEST_SD_REF=/path/to/picture.png`: edit it, as the studio's
+        // reference picture does — for a model that can.
+        if let Ok(r) = std::env::var("CHATY_TEST_SD_REF") {
+            assert!(info.image.as_ref().is_some_and(|i| i.edits), "{family} does not edit here");
+            params.ref_images = vec![r];
+        }
         eprintln!("family {family}: {} steps, cfg {}, sigmas {:?}", params.steps, params.cfg_scale, params.sigmas);
         let mut stages = Vec::new();
         let result = engine

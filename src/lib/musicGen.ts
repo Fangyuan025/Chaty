@@ -296,6 +296,23 @@ export const FAMILY_PARAMS: Record<string, ParamDef[]> = {
     },
     ...sampling("", "sampling", { t: 1.0, k: 50 }).filter((p) => p.key !== "temperature"),
   ],
+  magenta_realtime_2: [
+    GUIDANCE(3.0, 7),
+    ...sampling("", "sampling", { t: 1.3, k: 40 }, 1024),
+    {
+      key: "drums",
+      label: { zh: "鼓", en: "Drums", pt: "Bateria" },
+      tip: { zh: "要不要鼓;自动 = 由风格决定", en: "Whether there are drums; auto leaves it to the style", pt: "Se há bateria; automático segue o estilo" },
+      kind: "enum",
+      def: "-1",
+      choices: [
+        { value: "-1", label: { zh: "自动", en: "Auto", pt: "Automático" } },
+        { value: "1", label: { zh: "有鼓", en: "With drums", pt: "Com bateria" } },
+        { value: "0", label: { zh: "无鼓", en: "No drums", pt: "Sem bateria" } },
+      ],
+      group: "main",
+    },
+  ],
   midashenglm_gen: [
     GUIDANCE(2.0, 10),
     {

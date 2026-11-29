@@ -608,6 +608,48 @@ pub static FLUX3_KLEIN_BASE: Family = Family {
     edits: false,
 };
 
+/// FIBO 2.0 Dev (Bria): its own diffusion transformer behind FLUX.2's VAE,
+/// Qwen3-VL 4B reading the prompt — FLUX.3 Klein's companions — at real CFG.
+/// It edits a reference picture too, read through the encoder's vision
+/// tower when that is beside it (stable-diffusion.cpp's recipe).
+pub static FIBO2_DEV: Family = Family {
+    id: "fibo2-dev",
+    name: "FIBO 2.0 Dev",
+    all_in_one: false,
+    requires: &[Role::Vae, Role::Llm],
+    optional: &[Role::LlmVision],
+    companions: &[FLUX2_VAE, QWEN3_VL_4B],
+    hints: FIBO2_HINTS,
+    defaults: flow(20, 5.0, 16),
+    edits: true,
+};
+
+const FIBO2_HINTS: &[(Role, &[&str])] = &[(Role::Vae, FLUX2_VAE_HINTS), (Role::Llm, QWEN3_VL_4B_HINTS), (Role::LlmVision, &["mmproj"])];
+
+/// FIBO 2.0 Edit Turbo: the same network distilled to edit a reference
+/// picture in four steps without CFG; the picture is read through the
+/// encoder's vision tower, so that comes with it.
+pub static FIBO2_EDIT_TURBO: Family = Family {
+    id: "fibo2-edit-turbo",
+    name: "FIBO 2.0 Edit Turbo",
+    all_in_one: false,
+    requires: &[Role::Vae, Role::Llm, Role::LlmVision],
+    optional: &[],
+    companions: &[
+        FLUX2_VAE,
+        QWEN3_VL_4B,
+        Companion {
+            role: Role::LlmVision,
+            repo: "Qwen/Qwen3-VL-4B-Instruct-GGUF",
+            file: "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+            size: 836 * MB,
+        },
+    ],
+    hints: FIBO2_HINTS,
+    defaults: flow(4, 1.0, 16),
+    edits: true,
+};
+
 /// FLUX.2 [dev]: Mistral Small 3.2 (24B) reads the prompt.
 pub static FLUX2_DEV: Family = Family {
     id: "flux2-dev",
@@ -1020,7 +1062,7 @@ pub static GENERIC: Family = Family {
     edits: false,
 };
 
-pub static ALL: [&Family; 35] = [
+pub static ALL: [&Family; 37] = [
     &QWEN_IMAGE_21,
     &QWEN_IMAGE_21_TURBO,
     &QWEN_IMAGE,
@@ -1037,6 +1079,8 @@ pub static ALL: [&Family; 35] = [
     &CHROMA_RADIANCE,
     &FLUX3_KLEIN,
     &FLUX3_KLEIN_BASE,
+    &FIBO2_DEV,
+    &FIBO2_EDIT_TURBO,
     &FLUX2_DEV,
     &MINIMAX_H3_IMAGE,
     &P_H3_IMAGE,
@@ -1171,6 +1215,10 @@ pub fn detect(t: &Tensors, arch: Option<&str>, file_name: &str) -> &'static Fami
     // the older families' broader tests can claim them.
     if t.has("emb_in.image.weight") && t.has("txt_mode_blocks.0.q_proj.weight") {
         return if base { &FLUX3_KLEIN_BASE } else { &FLUX3_KLEIN };
+    }
+    // FIBO 2.0: a perceiver resampler ahead of its blocks.
+    if t.has("perceiver.latent_queries") {
+        return if name.contains("edit") { &FIBO2_EDIT_TURBO } else { &FIBO2_DEV };
     }
     if t.has("video_embedder.weight") && t.has("shared_block_modulation.weight") {
         return if base { &MOSS_IMAGE_BASE } else { &MOSS_IMAGE };
@@ -1317,6 +1365,8 @@ pub fn guess_by_name(name: &str) -> Option<&'static Family> {
         Some(&MINIMAX_H3_IMAGE)
     } else if n.contains("p-h3-image") {
         Some(&P_H3_IMAGE)
+    } else if n.contains("fibo-2") || n.contains("fibo2") {
+        Some(if n.contains("edit") { &FIBO2_EDIT_TURBO } else { &FIBO2_DEV })
     } else if n.contains("krea-2") || n.contains("krea2") {
         Some(if turbo { &KREA2_TURBO } else { &KREA2_RAW })
     } else if n.contains("moss-image") {
@@ -1429,6 +1479,11 @@ mod tests {
         // leejet/Qwen-Image-2.1-GGUF: same, without the prefix.
         let q21b = t(&[("modulation.1.weight", &[4096, 16384]), ("transformer_blocks.0.attn.to_q.weight", &[4096, 4096])]);
         assert_eq!(detect(&q21b, None, "qwen_image_2.1-Q4_K.gguf").id, "qwen-image-2.1");
+        // molbal/fibo-2.0-GGUF: the perceiver ahead of the blocks; the two
+        // checkpoints share the network and are told apart by name.
+        let fibo = t(&[("perceiver.latent_queries", &[3072, 256]), ("transformer_blocks.0.attn.to_q.weight", &[3072, 3072])]);
+        assert_eq!(detect(&fibo, None, "fibo2-dev-Q4_K_M.gguf").id, "fibo2-dev");
+        assert_eq!(detect(&fibo, None, "fibo2-edit-turbo-Q4_K_M.gguf").id, "fibo2-edit-turbo");
         // mflux's MLX save: the MLP split in two, the modulation nested.
         let q21m = t(&[
             ("modulation.layers.1.weight", &[16384, 512]),
@@ -1644,6 +1699,8 @@ mod tests {
         assert_eq!(guess_by_name("unsloth/flux-3-image-klein-base-GGUF").map(|f| f.id), Some("flux3-klein-base"));
         assert_eq!(guess_by_name("Abiray/MiniMax-H3-Image-GGUF").map(|f| f.id), Some("minimax-h3-image"));
         assert_eq!(guess_by_name("AtomicChat/P-H3-Image-GGUF").map(|f| f.id), Some("p-h3-image"));
+        assert_eq!(guess_by_name("molbal/fibo-2.0-GGUF").map(|f| f.id), Some("fibo2-dev"));
+        assert_eq!(guess_by_name("someone/fibo2-edit-turbo-q4_0-gguf").map(|f| f.id), Some("fibo2-edit-turbo"));
         assert_eq!(guess_by_name("vantagewithai/Krea-2-Turbo-GGUF").map(|f| f.id), Some("krea2-turbo"));
         assert_eq!(guess_by_name("molbal/krea2-gguf").map(|f| f.id), Some("krea2-raw"));
         assert_eq!(guess_by_name("QuantStack/FLUX.1-Krea-dev-GGUF").map(|f| f.id), Some("flux-dev"));

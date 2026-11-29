@@ -99,6 +99,12 @@ if (CHATY_SD_HEADER MATCHES "sd_ctx_opt_create")
 elseif (CHATY_SD_HEADER MATCHES "sd_image_generation_result_t")
     target_compile_definitions(chaty-sd PRIVATE CHATY_SD_RESULT_API=1)
 endif()
+# Since 6cd0ef1 (2026-11-22) a generation runs as a program and its log no
+# longer names its phases; its progress callback (older beside the log) is
+# then the one report of them.
+if (CHATY_SD_HEADER MATCHES "sd_dgl_run" AND CHATY_SD_HEADER MATCHES "sd_set_generation_progress_callback")
+    target_compile_definitions(chaty-sd PRIVATE CHATY_SD_GEN_PROGRESS=1)
+endif()
 if (MSVC)
     target_compile_options(chaty-sd PRIVATE /utf-8 /EHsc)
     # A console subsystem binary is what a pipe-driven child wants; the app

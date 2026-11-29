@@ -224,6 +224,14 @@ static int64_t g_cur_seed  = 0;
 static std::string g_last_error;    // the first error of the running job
 static std::string g_version_name;
 static std::chrono::steady_clock::time_point g_last_load_emit;
+// The engine's own report of a generation's phases, when it has one
+// (CHATY_SD_GEN_PROGRESS): the log lines and step counts below are then not
+// read for them.
+static bool g_structured   = false;
+static int g_pass_base     = -1;     // the engine's sampling-pass number when this job's first began
+static int g_decodes       = 0;
+static int64_t g_base_seed = 0;
+static std::chrono::steady_clock::time_point g_last_step;
 
 static std::string trim(std::string s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' '))
@@ -339,7 +347,7 @@ static void on_log(enum sd_log_level_t level, const char* text, void*) {
         } else if (t.find("completed without skipping steps") != std::string::npos) {
             emit({{"event", "cache"}, {"id", g_job_id}, {"kind", "steps"}, {"skipped", 0}, {"total", 0}});
         }
-    } else if (starts_with(t, "loading tensors completed") && g_stage == "weights") {
+    } else if (!g_structured && starts_with(t, "loading tensors completed") && g_stage == "weights") {
         // A lazy weight load inside the generation finished; carry on with
         // the phase it interrupted.
         g_stage = g_stage_before.empty() ? "encode" : g_stage_before;
@@ -361,6 +369,13 @@ static void on_progress(int step, int steps, float time, void*) {
     }
     if (g_job != Job::Generate)
         return;
+    if (g_structured) {
+        // The phases come from the engine's own report; what this one still
+        // carries alone is how far a weight load has got.
+        if (g_stage == "weights")
+            emit({{"event", "progress"}, {"id", g_job_id}, {"stage", "weights"}, {"step", step}, {"steps", steps}, {"time", 0}});
+        return;
+    }
     // Weights not resident yet are loaded on first use, and that load reports
     // through this same callback — counting tensors, not steps. The sampler
     // always reports first, (0, schedule length), before the model runs and
@@ -378,6 +393,60 @@ static void on_progress(int step, int steps, float time, void*) {
     }
     emit({{"event", "progress"}, {"id", g_job_id}, {"stage", g_stage}, {"step", step}, {"steps", steps}, {"time", std::isfinite(time) ? time : 0.0f}});
 }
+
+#if CHATY_SD_GEN_PROGRESS
+// Upstream runs each generation as a program (6cd0ef1, 2026-11-22) and names
+// its phases through this callback rather than in its log: the weights it
+// loads on first use (making a context no longer loads them), each model run,
+// the sampler's steps (one pass per picture) and each decode.
+static void on_generation_progress(const sd_generation_progress_t* p, void*) {
+    if (p == nullptr || p->stage == nullptr)
+        return;
+    std::lock_guard<std::mutex> lk(g_state_mu);
+    if (g_job != Job::Generate)
+        return;
+    const std::string stage = p->stage;
+    const auto now          = std::chrono::steady_clock::now();
+    if (stage == "loading") {
+        if (g_stage != "weights") {
+            g_stage_before = g_stage;
+            g_stage        = "weights";
+            emit_stage_locked();
+        }
+        if (p->total > 0)
+            emit({{"event", "progress"}, {"id", g_job_id}, {"stage", "weights"}, {"step", p->completed}, {"steps", p->total}, {"time", 0}});
+    } else if (stage == "preparing" || stage == "vae_encode") {
+        // A model about to run: whatever it had to load is in.
+        if (g_stage == "weights") {
+            g_stage = g_stage_before.empty() ? "encode" : g_stage_before;
+            emit_stage_locked();
+        }
+    } else if (stage == "sampling") {
+        if (g_pass_base < 0)
+            g_pass_base = p->sample_pass;
+        const int index = std::clamp(p->sample_pass - g_pass_base, 0, std::max(0, g_batch_count - 1));
+        if (g_stage != "sample" || index != g_batch_index) {
+            g_stage       = "sample";
+            g_batch_index = index;
+            g_cur_seed    = g_base_seed + index;
+            g_last_step   = now;
+            emit_stage_locked();
+        }
+        if (p->total > 0) {
+            const float secs = p->completed > 0 ? std::chrono::duration<float>(now - g_last_step).count() : 0.0f;
+            g_last_step      = now;
+            emit({{"event", "progress"}, {"id", g_job_id}, {"stage", "sample"}, {"step", p->completed}, {"steps", p->total}, {"time", secs}});
+        }
+    } else if (stage == "vae_decode") {
+        g_stage       = "decode";
+        g_batch_index = std::min(g_decodes, std::max(0, g_batch_count - 1));
+        emit_stage_locked();
+        if (g_decodes > 0)
+            emit({{"event", "progress"}, {"id", g_job_id}, {"stage", "decode"}, {"step", g_decodes}, {"steps", g_batch_count}, {"time", 0}});
+        g_decodes++;
+    }
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Images
@@ -648,6 +717,8 @@ static void begin_job(Job job, const std::string& id) {
     g_sample_steps   = 0;
     g_batch_index    = 0;
     g_batch_count    = 1;
+    g_pass_base      = -1;
+    g_decodes        = 0;
     g_last_error.clear();
     g_last_load_emit = std::chrono::steady_clock::time_point{};
 }
@@ -825,6 +896,10 @@ static void do_load(json cmd) {
         return;
     }
     g_ctx = ctx;
+#if CHATY_SD_GEN_PROGRESS
+    sd_set_generation_progress_callback(ctx, on_generation_progress, nullptr);
+    g_structured = true;
+#endif
     std::string version;
     {
         std::lock_guard<std::mutex> lk(g_state_mu);
@@ -1126,11 +1201,20 @@ static void do_generate(json cmd) {
         std::lock_guard<std::mutex> lk(g_state_mu);
         g_batch_count = batch_count;
         g_cur_seed    = seed;
+        g_base_seed   = seed;
         emit_stage_locked();
     }
 
     Generated images;
     bool ok             = images.run(g_ctx, g);
+#if CHATY_SD_GEN_PROGRESS
+    {
+        // The engine says when a decode starts; the last one has ended now.
+        std::lock_guard<std::mutex> lk(g_state_mu);
+        if (ok && g_decodes > 0)
+            emit({{"event", "progress"}, {"id", id}, {"stage", "decode"}, {"step", g_decodes}, {"steps", g_batch_count}, {"time", 0}});
+    }
+#endif
     const int count     = images.count();
     std::string gen_err = take_last_error();
 #if CHATY_SD_OPT_API

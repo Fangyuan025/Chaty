@@ -292,9 +292,40 @@ pub const MIDASHENGLM_GEN: Family = Family {
     ),
 };
 
+/// Magenta RealTime 2 (Google): music in a style named in words, made 40 ms
+/// at a time; no lyrics. Its small and base checkpoints sit side by side in
+/// one repository.
+pub const MAGENTA_RT2: Family = Family {
+    id: "magenta_realtime_2",
+    name: "Magenta RealTime 2",
+    repo: "audio-cpp/Magenta-RealTime-2-GGUF",
+    repo_dir: "",
+    layout: Layout::Single,
+    prompt_text: true,
+    prompt_option: None,
+    lyrics: None,
+    lyrics_required: false,
+    instrumental_lyrics: None,
+    length: Some(Length {
+        option: "duration_sec",
+        per_second: 1.0,
+        default_s: 30.0,
+        min_s: 2.0,
+        max_s: 300.0,
+        auto_value: None,
+        is_limit: false,
+    }),
+    planning: false,
+    fixed: &[],
+    edits: &[],
+    stages: &[("render", 1.0)],
+    token_rate: 0.0,
+    prompt_template: None,
+};
+
 /// Every family the engine is built with (audio-sidecar/CMakeLists.txt,
 /// CHATY_AUDIO_MODELS).
-pub const FAMILIES: &[&Family] = &[&YUE2, &ACE_STEP, &HEARTMULA, &STABLE_AUDIO, &MINIMAX_MUSIC3, &MIDASHENGLM_GEN];
+pub const FAMILIES: &[&Family] = &[&YUE2, &ACE_STEP, &HEARTMULA, &STABLE_AUDIO, &MINIMAX_MUSIC3, &MIDASHENGLM_GEN, &MAGENTA_RT2];
 
 pub fn by_id(id: &str) -> Option<&'static Family> {
     FAMILIES.iter().copied().find(|f| f.id == id)
@@ -317,6 +348,8 @@ pub fn guess_by_repo(repo: &str) -> Option<&'static Family> {
         Some(&MINIMAX_MUSIC3)
     } else if has("midashenglmgen") || has("midashenglm") {
         Some(&MIDASHENGLM_GEN)
+    } else if has("magentarealtime") || has("magentart") {
+        Some(&MAGENTA_RT2)
     } else {
         None
     }

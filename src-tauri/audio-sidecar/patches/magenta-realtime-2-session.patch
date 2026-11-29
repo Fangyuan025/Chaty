@@ -1,0 +1,20 @@
+diff --git a/src/models/magenta_realtime_2/session.cpp b/src/models/magenta_realtime_2/session.cpp
+index 86caac64..37508db3 100644
+--- a/src/models/magenta_realtime_2/session.cpp
++++ b/src/models/magenta_realtime_2/session.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <limits>
++#include "engine/framework/debug/chaty_progress.h"
+ 
+ namespace engine::models::magenta_realtime_2 {
+ namespace {
+@@ -145,6 +146,7 @@ private:
+             }
+             audio.samples.insert(audio.samples.end(), decoded.begin(), decoded.end());
+             pending.clear();
++            CHATY_PROGRESS("render", frame + 1, frames);
+         }
+         debug::timing_log_scalar("magenta_realtime_2.ar.total_ms", ar_ms);
+         debug::timing_log_scalar("magenta_realtime_2.codec.total_ms", codec_ms);
