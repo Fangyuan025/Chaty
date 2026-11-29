@@ -101,6 +101,9 @@ export function withoutToolCallSpans(s: string): string {
     // Olala's tools channel: `<toolcalls><call …>…</call></toolcalls>`.
     .replace(/<\|channel_start\|>tools<\|content\|>[\s\S]*?(?:<\|channel_end\|>|$)/g, "")
     .replace(/<toolcalls>[\s\S]*?(?:<\/toolcalls>|$)/g, "")
+    // GigaChat 4's call block, and Aion's.
+    .replace(/<｜GCML｜tool_calls>[\s\S]*?(?:<\/｜GCML｜tool_calls>|$)/g, "")
+    .replace(/<\|tool_call\|>[\s\S]*?(?:<\|\/tool_call\|>|$)/g, "")
     .replace(/<[|｜]tool_call_start[|｜]>[\s\S]*?(?:<[|｜]tool_call_end[|｜]>|$)/gi, "")
     // K2 Horizon's call block, and a bare call without the block around it.
     .replace(/<ifm[|｜]tool_calls>[\s\S]*?(?:<\/ifm[|｜]tool_calls>|$)/gi, "")

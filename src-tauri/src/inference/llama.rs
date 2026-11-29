@@ -1027,7 +1027,9 @@ impl LlamaEngine {
         )
         .to_lowercase();
         let template = model.meta_val_str("tokenizer.chat_template").ok();
-        let template_lc = template.as_deref().unwrap_or("").to_lowercase();
+        // What the template does, not what its comments say: Aion's mentions
+        // "Phi-4-reasoning" in one, and was taken for a model that thinks.
+        let template_lc = without_jinja_comments(template.as_deref().unwrap_or("")).to_lowercase();
         // How this model was trained to write a tool call — the agent teaches
         // it that format rather than one line of JSON for everyone.
         let tool_format = template.as_deref().and_then(super::native_tool_format).map(str::to_string);
@@ -3523,6 +3525,21 @@ fn special_text(model: &LlamaModel, token: LlamaToken) -> String {
     String::from_utf8(piece_bytes(model, token)).unwrap_or_default()
 }
 
+/// `source` without its `{# … #}` comments.
+fn without_jinja_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = rest.find("{#") {
+        out.push_str(&rest[..at]);
+        match rest[at..].find("#}") {
+            Some(end) => rest = &rest[at + end + 2..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The token the model's own template closes an assistant turn with, when the
 /// vocabulary does not already treat it as the end of generation.
 ///
@@ -3555,7 +3572,10 @@ fn turn_end_tokens(model: &LlamaModel) -> Vec<LlamaToken> {
             let tokens = tokenize(model, after, false);
             let is_tag = |t: LlamaToken| {
                 let piece = special_text(model, t);
-                piece.len() >= 3 && piece.starts_with('<') && piece.ends_with('>') && tokenize(model, &piece, false) == vec![t]
+                // GigaChat 4's turn token carries the blank line after it:
+                // `<|message_sep|>\n\n` is one token.
+                let tag = piece.trim_end();
+                tag.len() >= 3 && tag.starts_with('<') && tag.ends_with('>') && tokenize(model, &piece, false) == vec![t]
             };
             let first = *tokens.first()?;
             // A tag that closes the message's block, with the turn's own end
@@ -4908,6 +4928,13 @@ mod tests {
     /// the official template emits for that rung.
     /// The wire name a template sees. The sidecar used to fold every role it
     /// did not recognise into `user`, which silently undid the whole point.
+    #[test]
+    fn template_comments_are_not_what_it_does() {
+        assert_eq!(super::without_jinja_comments("a{# Phi-4-reasoning #}b{#- x -#}c"), "abc");
+        assert_eq!(super::without_jinja_comments("a{# open"), "a");
+        assert!(!super::without_jinja_comments(include_str!("testdata/aion.jinja")).to_lowercase().contains("reasoning"));
+    }
+
     #[test]
     fn tool_role_goes_over_the_wire_as_tool() {
         assert_eq!(super::role_str(&Role::Tool), "tool");

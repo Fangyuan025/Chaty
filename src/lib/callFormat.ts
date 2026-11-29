@@ -11,11 +11,13 @@
  *    glm    GLM-4.5/4.6/4.7   <tool_call>name\n<arg_key>key</arg_key>\n<arg_value>value</arg_value>\n</tool_call>
  *    inkling Inkling 2        <|message_model|>name<|content_invoke_tool_json|>{"name":"name","args":{…}}<|end_message|>
  *    olala  Olala             <|channel_start|>tools<|content|><toolcalls><call id="call_1"><name>name</name><arguments>{…}</arguments></call></toolcalls><|channel_end|>
+ *    gcml   GigaChat 4        <｜GCML｜tool_calls>\n<｜GCML｜invoke name="name">\n<｜GCML｜parameter name="key" string="true">value</｜GCML｜parameter>\n</｜GCML｜invoke>\n</｜GCML｜tool_calls>
+ *    aion   Aion Instruct     <|tool_call|>{"name": "name", "arguments": {…}}<|/tool_call|>
  *
  *  Every format is always PARSED; this decides what the prompt and every
  *  correction teach, so none of them teaches a model a format it was not
  *  trained on. Set at the start of each turn. */
-export type CallFormat = "json" | "xml" | "gemma" | "lfm" | "ifm" | "glm" | "minicpm" | "inkling" | "olala";
+export type CallFormat = "json" | "xml" | "gemma" | "lfm" | "ifm" | "glm" | "minicpm" | "inkling" | "olala" | "gcml" | "aion";
 
 let format: CallFormat = "json";
 
@@ -79,6 +81,14 @@ export function callRule(zh: boolean, f: CallFormat): string {
       return zh
         ? '- 每次只调用一个工具。想清楚要做什么之后,在你的 tools 频道里写出这一个调用:<toolcalls><call id="call_1"><name>工具名</name><arguments>{"参数名": "参数值"}</arguments></call></toolcalls>——写完就立即停止,调用之后不要再写任何文字,也不要写第二个调用。\n  必填参数一个都不能少;arguments 是一个 JSON 对象。'
         : '- Call ONE tool at a time. Think it through, then write the one call in your tools channel: <toolcalls><call id="call_1"><name>tool_name</name><arguments>{"argument_name": "value"}</arguments></call></toolcalls> — and STOP immediately: nothing after the call, and no second call.\n  Every required argument must be there; arguments is a JSON object.';
+    case "gcml":
+      return zh
+        ? '- 每次只调用一个工具。想清楚要做什么之后,按下面的格式输出这一个调用就立即停止——调用之后不要再写任何文字,也不要写第二个调用:\n<｜GCML｜tool_calls>\n<｜GCML｜invoke name="工具名">\n<｜GCML｜parameter name="参数名" string="true">文字值(可以多行,原样书写,不需要任何转义)</｜GCML｜parameter>\n<｜GCML｜parameter name="数字参数" string="false">5</｜GCML｜parameter>\n</｜GCML｜invoke>\n</｜GCML｜tool_calls>\n  必填参数一个都不能少,每个参数一对 <｜GCML｜parameter></｜GCML｜parameter>;文字值写 string="true",数字、开关、数组和对象(比如 multi_edit 的 edits)写 string="false" 并写成 JSON。'
+        : '- Call ONE tool at a time. Think it through, then write the one call in this form and STOP immediately — nothing after the call, and no second call:\n<｜GCML｜tool_calls>\n<｜GCML｜invoke name="tool_name">\n<｜GCML｜parameter name="argument_name" string="true">a text value (any number of lines, written as is, nothing escaped)</｜GCML｜parameter>\n<｜GCML｜parameter name="number_argument" string="false">5</｜GCML｜parameter>\n</｜GCML｜invoke>\n</｜GCML｜tool_calls>\n  Every required argument must be there, each in its own <｜GCML｜parameter></｜GCML｜parameter>; a text value is string="true", and a number, flag, array or object (multi_edit\'s edits, say) is string="false", written as JSON.';
+    case "aion":
+      return zh
+        ? '- 每次只调用一个工具。想清楚要做什么之后,按下面的格式输出这一个调用就立即停止——调用之后不要再写任何文字,也不要写第二个调用:\n<|tool_call|>{"name": "工具名", "arguments": {"参数名": "参数值"}}<|/tool_call|>\n  必填参数一个都不能少;arguments 是一个 JSON 对象。'
+        : '- Call ONE tool at a time. Think it through, then write the one call in this form and STOP immediately — nothing after the call, and no second call:\n<|tool_call|>{"name": "tool_name", "arguments": {"argument_name": "value"}}<|/tool_call|>\n  Every required argument must be there; arguments is a JSON object.';
     default:
       return zh
         ? '- 每次只调用一个工具。想清楚要做什么之后,输出一行 <tool_call>{"name":"工具名","arguments":{...}}</tool_call> 就立即停止——调用之后不要再写任何文字,也不要写第二个调用。'
@@ -86,8 +96,15 @@ export function callRule(zh: boolean, f: CallFormat): string {
   }
 }
 
+/** GigaChat 4's call block — its markers' bars are fullwidth (U+FF5C). */
+export const GCML_OPEN = "<｜GCML｜tool_calls>";
+export const GCML_CLOSE = "</｜GCML｜tool_calls>";
+/** Aion's call markers, special tokens of its own. */
+export const AION_OPEN = "<|tool_call|>";
+export const AION_CLOSE = "<|/tool_call|>";
+
 /** The closing marker of each format — generation stops at whichever comes. */
-export const CALL_CLOSERS = ["</tool_call>", "<tool_call|>", "<|tool_call_end|>", "</ifm|tool_call>"];
+export const CALL_CLOSERS = ["</tool_call>", "<tool_call|>", "<|tool_call_end|>", "</ifm|tool_call>", GCML_CLOSE, "<|/tool_call|>"];
 
 /** Where generation stops for a turn taught `f`: every format's closer, plus
  *  MiniCPM5's `</function>` — which only closes a call in that format; in the
@@ -113,13 +130,16 @@ const CALL_PAIRS: [string, string][] = [
   [OLALA_TOOLS, "<|channel_end|>"],
   ["<call id=", "</call>"],
   ["<toolcalls>", "</toolcalls>"],
+  ["<｜GCML｜invoke", "</｜GCML｜invoke>"],
+  [GCML_OPEN, "\n" + GCML_CLOSE],
+  [AION_OPEN, AION_CLOSE],
 ];
 
 /** Where the first tool call in a model's output begins, in any format; -1
  *  when there is none. */
 export function callStart(text: string): number {
   let at = -1;
-  for (const m of ["<tool_call>", "<|tool_call>", "<|tool_call_start|>", "<function=", "<ifm|tool_call", "<function name="]) {
+  for (const m of ["<tool_call>", "<|tool_call>", "<|tool_call_start|>", "<function=", "<ifm|tool_call", "<function name=", GCML_OPEN, "<｜GCML｜invoke", AION_OPEN]) {
     const i = text.indexOf(m);
     if (i !== -1 && (at === -1 || i < at)) at = i;
   }
@@ -180,6 +200,8 @@ export function closeOpenCalls(turn: string): string {
 /** The format a call in a model's output was written in. */
 export function formatOf(text: string): CallFormat {
   if (text.includes(INKLING_CALL)) return "inkling";
+  if (text.includes("<｜GCML｜invoke") || text.includes(GCML_OPEN)) return "gcml";
+  if (text.includes(AION_OPEN)) return "aion";
   if (text.includes("<toolcalls>") || text.includes(OLALA_TOOLS)) return "olala";
   if (text.includes("<ifm|tool_call")) return "ifm";
   if (/<tool_call>\s*[A-Za-z_][\w.-]*\s*(?:<arg_key>|<\/tool_call>)/.test(text)) return "glm";
@@ -217,6 +239,10 @@ export function renderCall(name: string, args: Record<string, unknown>, f: CallF
       return `${INKLING_HEADER}${name}${INKLING_CALL}${JSON.stringify({ name, args })}<|end_message|>`;
     case "olala":
       return `${OLALA_TOOLS}<toolcalls><call id="call_1"><name>${name}</name><arguments>${JSON.stringify(args)}</arguments></call></toolcalls><|channel_end|>`;
+    case "gcml":
+      return `${GCML_OPEN}\n<｜GCML｜invoke name="${name}">\n${entries.map(([k, v]) => `${gcmlParam(k, v)}\n`).join("")}</｜GCML｜invoke>\n${GCML_CLOSE}`;
+    case "aion":
+      return `${AION_OPEN}{"name": "${name}", "arguments": ${pyJson(args)}}${AION_CLOSE}`;
     case "ifm":
       return `<ifm|tool_calls>\n<ifm|tool_call>${name}\n${entries
         .map(([k, v]) => `<ifm|arg_key>${k}</ifm|arg_key>\n<ifm|arg_value>${typeof v === "string" ? v : JSON.stringify(v)}</ifm|arg_value>\n`)
@@ -252,11 +278,33 @@ export function oneCall(zh: boolean): string {
       return zh ? '一个工具调用块(工具名,然后 {"name":…,"args":{…}})' : 'one tool-call block (the tool\'s name, then {"name":…,"args":{…}})';
     case "olala":
       return zh ? "tools 频道里的一个 <toolcalls><call …>…</call></toolcalls> 工具调用" : "one <toolcalls><call …>…</call></toolcalls> tool call in your tools channel";
+    case "gcml":
+      return zh ? '一个 <｜GCML｜tool_calls><｜GCML｜invoke name="工具名">…</｜GCML｜tool_calls> 工具调用' : 'one <｜GCML｜tool_calls><｜GCML｜invoke name="tool_name">…</｜GCML｜tool_calls> tool call';
+    case "aion":
+      return zh ? '一个 <|tool_call|>{"name":…,"arguments":{…}}<|/tool_call|> 工具调用' : 'one <|tool_call|>{"name":…,"arguments":{…}}<|/tool_call|> tool call';
     default:
       return zh
         ? '一行 <tool_call>{"name":"...","arguments":{...}}</tool_call>'
         : 'a single line <tool_call>{"name":"...","arguments":{...}}</tool_call>';
   }
+}
+
+/** One argument the way GigaChat 4's template writes it: text as is with
+ *  string="true", anything else as JSON with string="false". */
+function gcmlParam(k: string, v: unknown): string {
+  return typeof v === "string"
+    ? `<｜GCML｜parameter name="${k}" string="true">${v}</｜GCML｜parameter>`
+    : `<｜GCML｜parameter name="${k}" string="false">${pyJson(v)}</｜GCML｜parameter>`;
+}
+
+/** JSON as Python's json.dumps writes it (`, ` and `: `, non-ASCII kept) —
+ *  how Aion's and GigaChat 4's templates write a call's values. */
+export function pyJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
+  if (Array.isArray(v)) return `[${v.map(pyJson).join(", ")}]`;
+  return `{${Object.entries(v as Record<string, unknown>)
+    .map(([k, x]) => `${JSON.stringify(k)}: ${pyJson(x)}`)
+    .join(", ")}}`;
 }
 
 /** A value the way MiniCPM5's template writes it: as is, unless it holds `<`,
@@ -312,6 +360,10 @@ export function callExample(name: string, json: string, f: CallFormat = format):
       return JSON.stringify({ name, args: o });
     case "olala":
       return `<call id="call_1"><name>${name}</name><arguments>${json}</arguments></call>`;
+    case "gcml":
+      return `<｜GCML｜invoke name="${name}">${entries.map(([k, v]) => gcmlParam(k, v)).join("")}</｜GCML｜invoke>`;
+    case "aion":
+      return `${AION_OPEN}{"name": "${name}", "arguments": ${pyJson(o)}}${AION_CLOSE}`;
     default:
       return `${name} ${json}`;
   }
@@ -364,6 +416,10 @@ export function argsExample(json: string): string {
       return `"args": ${json}`;
     case "olala":
       return `<arguments>${json}</arguments>`;
+    case "gcml":
+      return entries.map(([k, v]) => gcmlParam(k, v)).join("\n");
+    case "aion":
+      return `"arguments": ${pyJson(o)}`;
   }
   return `arguments: ${json}`;
 }

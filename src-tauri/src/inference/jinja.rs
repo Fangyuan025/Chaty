@@ -39,6 +39,24 @@ pub struct Compiled {
     /// Olala's: a turn is named channels, which the template builds from
     /// structured fields too (see `olala_raw`).
     olala: bool,
+    /// GigaChat 4's: a turn is a think block, text and a GCML call block,
+    /// built from `reasoning_content`, `content` and `tool_calls` — and a tool
+    /// result is named by the call before it, which must be structured (see
+    /// `gigachat4_turn`).
+    gigachat4: bool,
+    /// Aion's: a call is `tool_calls` the template writes between its own
+    /// markers, which it refuses to find in any message's text (see
+    /// `aion_turn`).
+    aion: bool,
+    /// The template's thinking switch is a `reasoning` kwarg (GigaChat 4's),
+    /// not `enable_thinking`.
+    reasoning_kwarg: bool,
+    /// The template reads an earlier turn's thought from `reasoning_content`
+    /// alone and does not take it out of the turn's text itself, as Qwen's
+    /// own templates do (Ternary Bonsai 2.5's, on Qwen3.8): a turn stored with
+    /// its `<think>` inline went back as an empty thought followed by the
+    /// turn's own markup, and with thinking on no turn reused the one before.
+    reasoning_field_only: bool,
 }
 
 /// One message as a template sees it.
@@ -79,6 +97,13 @@ impl Compiled {
             keeps_thinking_on_request: source.contains("preserve_thinking"),
             inkling: source.contains("<|message_model|>") && source.contains("<|content_invoke_tool_json|>"),
             olala: super::is_olala_template(source),
+            gigachat4: super::is_gigachat4_template(source),
+            aion: super::is_aion_template(source),
+            reasoning_kwarg: source.contains("reasoning is not defined"),
+            reasoning_field_only: source.contains("reasoning_content")
+                && source.contains("<think>")
+                && !source.contains("'</think>' in")
+                && !source.contains("\"</think>\" in"),
         })
     }
 
@@ -98,7 +123,7 @@ impl Compiled {
             #[serde(skip_serializing_if = "Option::is_none")]
             reasoning_content: Option<std::borrow::Cow<'a, str>>,
             #[serde(skip_serializing_if = "Option::is_none")]
-            tool_calls: Option<Vec<serde_json::Value>>,
+            tool_calls: Option<Vec<CallOut>>,
             #[serde(skip_serializing_if = "Option::is_none")]
             name: Option<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,6 +133,10 @@ impl Compiled {
         // Olala's calls of the last assistant turn, `(id, name)`, which the
         // tool results after it answer in order.
         let mut olala_calls: std::collections::VecDeque<(String, String)> = Default::default();
+        // GigaChat 4 and Aion: whether the assistant turn before a result made
+        // a call the template knows of. A result after a turn without one is a
+        // template error on both, so it goes as a user turn instead.
+        let mut structured_call = false;
         // Inkling's turns go back as the model wrote them, spliced in where
         // the template puts a stand-in (see `inkling_turn`).
         let mut spliced: Vec<(String, String)> = Vec::new();
@@ -138,11 +167,7 @@ impl Compiled {
                         }
                         if !blocks.calls.is_empty() {
                             m.tool_calls = Some(
-                                blocks
-                                    .calls
-                                    .into_iter()
-                                    .map(|(name, args)| serde_json::json!({ "type": "function", "function": { "name": name, "arguments": args } }))
-                                    .collect(),
+                                blocks.calls.into_iter().map(|(name, args)| CallOut { name, arguments: ArgsOut::Json(args) }).collect(),
                             );
                         }
                     }
@@ -158,6 +183,47 @@ impl Compiled {
                         ));
                         m.content = stand_in.into();
                         m.reasoning_content = None;
+                    }
+                } else if self.gigachat4 && t.role == "assistant" {
+                    let turn = gigachat4_turn(t.content);
+                    if m.reasoning_content.is_none() {
+                        m.reasoning_content = turn.thought.map(Into::into);
+                    }
+                    structured_call = !turn.calls.is_empty();
+                    // The template refuses a turn that is a thought alone.
+                    m.content = if turn.text.is_empty() && !structured_call { " ".to_string() } else { turn.text }.into();
+                    if structured_call {
+                        m.tool_calls = Some(turn.calls);
+                    }
+                } else if self.aion && t.role == "assistant" {
+                    let turn = aion_turn(t.content);
+                    structured_call = !turn.calls.is_empty();
+                    m.content = aion_plain(&turn.text).into_owned().into();
+                    if structured_call {
+                        m.tool_calls = Some(turn.calls);
+                    }
+                } else if (self.gigachat4 || self.aion) && t.role == "tool" {
+                    if !structured_call {
+                        m.role = "user";
+                    }
+                    let body = olala_result_body(t.content);
+                    m.content = if self.aion { aion_plain(body).into_owned().into() } else { body.into() };
+                } else if self.aion && t.role == "system" {
+                    // Chaty's own instructions name the call markers, which the
+                    // template refuses in a message: they ride through as
+                    // stand-ins and are put back once it has rendered.
+                    m.content = aion_system(t.content).into();
+                } else if self.aion {
+                    // A user turn holding one of its markers as text (a file
+                    // the agent read, say) is a template error.
+                    m.content = aion_plain(t.content).into_owned().into();
+                    if t.role == "user" {
+                        structured_call = false;
+                    }
+                } else if self.reasoning_field_only && t.role == "assistant" && m.reasoning_content.is_none() {
+                    if let Some((thought, rest)) = inline_thought(t.content) {
+                        m.reasoning_content = Some(thought.into());
+                        m.content = rest.into();
                     }
                 } else if self.olala && t.role == "tool" {
                     // The template heads a result with the call it answers,
@@ -182,6 +248,9 @@ impl Compiled {
         ctx.insert("eos_token", Value::from(self.eos.as_str()));
         if let Some(on) = kw.enable_thinking {
             ctx.insert("enable_thinking", Value::from(on));
+            if self.reasoning_kwarg {
+                ctx.insert("reasoning", Value::from(on));
+            }
         }
         if let Some(rung) = kw.reasoning_effort {
             ctx.insert("reasoning_effort", Value::from(rung));
@@ -203,6 +272,9 @@ impl Compiled {
             if out.contains(stand_in.as_str()) {
                 out = out.replacen(stand_in.as_str(), raw, 1);
             }
+        }
+        if self.aion {
+            out = out.replace(AION_OPEN_STAND_IN, "<|tool_call|>").replace(AION_CLOSE_STAND_IN, "<|/tool_call|>");
         }
         Ok(out)
     }
@@ -337,6 +409,231 @@ fn olala_call_ids(raw: &str) -> Vec<(String, String)> {
         rest = &call[end..];
     }
     out
+}
+
+/// A GigaChat 4 turn as it wrote it, taken apart into what its template builds
+/// one from: the thought (a stored turn keeps its `<think>…</think>`), the
+/// text, and the calls of its GCML block — each argument in the order written,
+/// a `string="true"` value as text and any other as JSON, which is how the
+/// template writes them back. A turn whose calls do not parse keeps them as
+/// text.
+#[derive(Debug, Default)]
+pub struct GigaChat4Turn {
+    pub thought: Option<String>,
+    pub text: String,
+    pub calls: Vec<CallOut>,
+}
+
+const GCML_OPEN: &str = "<｜GCML｜tool_calls>";
+const GCML_CLOSE: &str = "</｜GCML｜tool_calls>";
+
+pub fn gigachat4_turn(content: &str) -> GigaChat4Turn {
+    let mut out = GigaChat4Turn::default();
+    let mut rest = content.trim_start();
+    if let Some(body) = rest.strip_prefix("<think>") {
+        match body.find("</think>") {
+            Some(e) => {
+                out.thought = Some(body[..e].to_string());
+                rest = &body[e + "</think>".len()..];
+            }
+            None => {
+                out.thought = Some(body.to_string());
+                rest = "";
+            }
+        }
+    }
+    let rest = rest.trim_start_matches('\n');
+    let (text, block) = match rest.find(GCML_OPEN) {
+        Some(at) => (&rest[..at], Some(&rest[at + GCML_OPEN.len()..])),
+        None => (rest, None),
+    };
+    out.text = text.trim_end_matches('\n').to_string();
+    if let Some(block) = block {
+        let block = block.split(GCML_CLOSE).next().unwrap_or(block);
+        out.calls = gcml_invokes(block);
+        if out.calls.is_empty() {
+            out.text = rest.trim_end_matches('\n').to_string();
+        }
+    }
+    out
+}
+
+/// The `<｜GCML｜invoke>`s of a block, as `tool_calls` entries.
+fn gcml_invokes(block: &str) -> Vec<CallOut> {
+    const INVOKE: &str = "<｜GCML｜invoke name=\"";
+    const PARAM: &str = "<｜GCML｜parameter name=\"";
+    const PARAM_END: &str = "</｜GCML｜parameter>";
+    let mut calls = Vec::new();
+    let mut rest = block;
+    while let Some(at) = rest.find(INVOKE) {
+        let after = &rest[at + INVOKE.len()..];
+        let Some((name, body)) = after.split_once("\">") else { break };
+        let end = body.find("</｜GCML｜invoke>").unwrap_or(body.len());
+        let (body, next) = (&body[..end], &body[end..]);
+        let mut args = OrderedArgs::default();
+        let mut p = body;
+        while let Some(at) = p.find(PARAM) {
+            let a = &p[at + PARAM.len()..];
+            let Some((key, a)) = a.split_once('"') else { break };
+            let is_text = a.trim_start().starts_with("string=\"true\"");
+            let Some(gt) = a.find('>') else { break };
+            let v = &a[gt + 1..];
+            let close = v.find(PARAM_END).unwrap_or(v.len());
+            let raw = &v[..close];
+            let value = if is_text {
+                serde_json::Value::String(raw.to_string())
+            } else {
+                serde_json::from_str(raw.trim()).unwrap_or_else(|_| serde_json::Value::String(raw.to_string()))
+            };
+            args.0.push((key.to_string(), value));
+            p = &v[close..];
+        }
+        calls.push(CallOut { name: name.trim().to_string(), arguments: ArgsOut::Ordered(args) });
+        rest = next;
+    }
+    calls
+}
+
+/// A call's arguments in the order the model wrote them. serde_json's own map
+/// sorts its keys, and the template writes them back in the order it is
+/// handed — a turn that came back with its arguments sorted was not the turn
+/// in the cache.
+#[derive(Debug, Default, PartialEq)]
+pub struct OrderedArgs(pub Vec<(String, serde_json::Value)>);
+
+/// A call as a template's `tool_calls` entry holds it:
+/// `{"type": "function", "function": {"name": …, "arguments": …}}`.
+#[derive(Debug, PartialEq)]
+pub struct CallOut {
+    pub name: String,
+    pub arguments: ArgsOut,
+}
+
+/// A call's arguments: an object, in its own key order or the model's, or
+/// the text the model wrote them as.
+#[derive(Debug, PartialEq)]
+pub enum ArgsOut {
+    Json(serde_json::Value),
+    Ordered(OrderedArgs),
+    Raw(String),
+}
+
+impl serde::Serialize for CallOut {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        struct Function<'a>(&'a CallOut);
+        impl serde::Serialize for Function<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+                let mut m = s.serialize_map(Some(2))?;
+                m.serialize_entry("name", &self.0.name)?;
+                match &self.0.arguments {
+                    ArgsOut::Json(v) => m.serialize_entry("arguments", v)?,
+                    ArgsOut::Ordered(o) => m.serialize_entry("arguments", o)?,
+                    ArgsOut::Raw(r) => m.serialize_entry("arguments", r)?,
+                }
+                m.end()
+            }
+        }
+        let mut m = s.serialize_map(Some(2))?;
+        m.serialize_entry("type", "function")?;
+        m.serialize_entry("function", &Function(self))?;
+        m.end()
+    }
+}
+
+impl serde::Serialize for OrderedArgs {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(Some(self.0.len()))?;
+        for (k, v) in &self.0 {
+            m.serialize_entry(k, v)?;
+        }
+        m.end()
+    }
+}
+
+/// An Aion turn: its text, and the calls written between `<|tool_call|>` and
+/// `<|/tool_call|>` — each one's arguments kept as the text it wrote, which the
+/// template writes back as it finds it.
+#[derive(Debug, Default)]
+pub struct AionTurn {
+    pub text: String,
+    pub calls: Vec<CallOut>,
+}
+
+pub fn aion_turn(content: &str) -> AionTurn {
+    const OPEN: &str = "<|tool_call|>";
+    const CLOSE: &str = "<|/tool_call|>";
+    let mut out = AionTurn::default();
+    let Some(at) = content.find(OPEN) else {
+        out.text = content.to_string();
+        return out;
+    };
+    out.text = content[..at].to_string();
+    let mut rest = &content[at..];
+    while let Some(body) = rest.strip_prefix(OPEN) {
+        let end = body.find(CLOSE).unwrap_or(body.len());
+        let json = body[..end].trim();
+        let name = serde_json::from_str::<serde_json::Value>(json)
+            .ok()
+            .and_then(|v| v.get("name")?.as_str().map(str::to_string));
+        // The arguments as written: what follows `"arguments":`, less the
+        // object's closing brace.
+        let args = json
+            .split_once("\"arguments\":")
+            .map(|(_, a)| a.trim().strip_suffix('}').unwrap_or(a).trim_end().to_string());
+        match (name, args) {
+            (Some(name), Some(args)) => {
+                out.calls.push(CallOut { name, arguments: ArgsOut::Raw(args) })
+            }
+            _ => {
+                // Not a call the template can write back: kept as text.
+                out.text.push_str(&rest[..(OPEN.len() + end + CLOSE.len()).min(rest.len())]);
+            }
+        }
+        rest = body.get(end + CLOSE.len()..).unwrap_or("").trim_start();
+        if !rest.starts_with(OPEN) {
+            out.text.push_str(rest);
+            break;
+        }
+    }
+    out
+}
+
+const AION_OPEN_STAND_IN: &str = "\u{F8FF}aion-call\u{F8FF}";
+const AION_CLOSE_STAND_IN: &str = "\u{F8FF}/aion-call\u{F8FF}";
+
+/// Chaty's system prompt for Aion: the call markers it teaches as stand-ins
+/// (put back after rendering), anything else of the template's own kept text.
+fn aion_system(s: &str) -> String {
+    let s = s.replace("<|tool_call|>", AION_OPEN_STAND_IN).replace("<|/tool_call|>", AION_CLOSE_STAND_IN);
+    aion_plain(&s).into_owned()
+}
+
+/// Aion's template refuses its own control tokens inside a message; written
+/// as text (a file the agent read, a call kept as text), a zero-width space
+/// after the `<` keeps them text.
+fn aion_plain(s: &str) -> std::borrow::Cow<'_, str> {
+    const RESERVED: [&str; 10] = [
+        "<|system|>", "<|user|>", "<|assistant|>", "<|end|>", "<|endofprompt|>",
+        "<|tool|>", "<|/tool|>", "<|tool_call|>", "<|/tool_call|>", "<|tool_response|>",
+    ];
+    if !RESERVED.iter().any(|t| s.contains(t)) {
+        return s.into();
+    }
+    let mut out = s.to_string();
+    for t in RESERVED {
+        out = out.replace(t, &format!("<\u{200B}{}", &t[1..]));
+    }
+    out.into()
+}
+
+/// A turn's inline thought taken out of it: `<think>THOUGHT</think>` at its
+/// head, and the text after it less the blank line between.
+fn inline_thought(content: &str) -> Option<(&str, &str)> {
+    let body = content.trim_start().strip_prefix("<think>")?;
+    let (thought, rest) = body.split_once("</think>")?;
+    Some((thought, rest.trim_start_matches('\n')))
 }
 
 /// A block put back as it was written.
@@ -853,5 +1150,112 @@ mod tests {
         assert!(inkling_turn(broken).calls.is_empty());
         // Cut short mid-thought: the thought so far.
         assert_eq!(inkling_turn("<|message_model|><|content_thinking|>half").thought.as_deref(), Some("half"));
+    }
+
+    const GIGACHAT4: &str = include_str!("testdata/gigachat4.jinja");
+
+    /// GigaChat 4's turns go back as it wrote them: the think block, the
+    /// text and the GCML call — its arguments in the order written — and the
+    /// result after it named by that call, Chaty's envelope left out.
+    #[test]
+    fn a_gigachat4_turn_goes_back_as_written() {
+        let t = Compiled::new(GIGACHAT4, "<s>", "</s>").unwrap();
+        let call = "<｜GCML｜tool_calls>\n<｜GCML｜invoke name=\"read_file\">\n<｜GCML｜parameter name=\"path\" string=\"true\">a.md</｜GCML｜parameter>\n<｜GCML｜parameter name=\"limit\" string=\"false\">5</｜GCML｜parameter>\n</｜GCML｜invoke>\n</｜GCML｜tool_calls>";
+        let said = format!("<think>Read it first.</think>\n\nI'll read it.\n\n{call}");
+        let turns = [
+            Turn { role: "system", content: "be brief", reasoning: None },
+            Turn { role: "user", content: "what is in a.md?", reasoning: None },
+            Turn { role: "assistant", content: &said, reasoning: None },
+            Turn { role: "tool", content: "<tool_result name=\"read_file\">\nhi\n</tool_result>", reasoning: None },
+            Turn { role: "assistant", content: "<think>Done.</think>\n\nIt says hi.", reasoning: None },
+            Turn { role: "user", content: "thanks", reasoning: None },
+        ];
+        let out = t.render(&turns, true).unwrap();
+        assert!(out.contains(&format!("assistant<|role_sep|>\n{said}<|message_sep|>\n\nfunction result<|role_sep|>\n<function_response name=\"read_file\">hi</function_response><|message_sep|>\n\n")), "{out}");
+        assert!(out.ends_with("assistant<|role_sep|>\n<think>"), "{out}");
+        let before = t.render(&turns[..5], false).unwrap();
+        assert!(out.starts_with(&before), "{before}\n---\n{out}");
+        // Thinking off is its `reasoning` switch: the block closed.
+        let off = t.render_with(&turns[..2], true, Kwargs { enable_thinking: Some(false), ..Default::default() }).unwrap();
+        assert!(off.ends_with("assistant<|role_sep|>\n<think></think>\n\n"), "{off}");
+        // A result after a turn with no call it knows of goes as the user's.
+        let loose = [
+            Turn { role: "user", content: "what is in a.md?", reasoning: None },
+            Turn { role: "assistant", content: "ok", reasoning: None },
+            Turn { role: "tool", content: "<tool_result name=\"read_file\">\nhi\n</tool_result>", reasoning: None },
+        ];
+        let loose = t.render(&loose, false).unwrap();
+        assert!(loose.ends_with("user<|role_sep|>\nhi<|message_sep|>\n\n"), "{loose}");
+        let parsed = gigachat4_turn(&said);
+        assert_eq!(parsed.thought.as_deref(), Some("Read it first."));
+        assert_eq!(parsed.text, "I'll read it.");
+        assert_eq!(
+            parsed.calls,
+            vec![CallOut {
+                name: "read_file".into(),
+                arguments: ArgsOut::Ordered(OrderedArgs(vec![("path".into(), "a.md".into()), ("limit".into(), 5.into())]))
+            }]
+        );
+    }
+
+    const AION: &str = include_str!("testdata/aion.jinja");
+
+    /// Aion's call goes back between its markers exactly as written, its
+    /// result after it without Chaty's envelope; the markers Chaty's own
+    /// prompt teaches reach the model as markers, and any of its control
+    /// tokens elsewhere as text.
+    #[test]
+    fn an_aion_turn_goes_back_as_written() {
+        let t = Compiled::new(AION, "<|endoftext|>", "<|end|>").unwrap();
+        let said = "I'll read it.<|tool_call|>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a.md\", \"limit\": 5}}<|/tool_call|>";
+        let turns = [
+            Turn { role: "system", content: "Call as <|tool_call|>{…}<|/tool_call|>. <|end|>", reasoning: None },
+            Turn { role: "user", content: "what is in a.md?", reasoning: None },
+            Turn { role: "assistant", content: said, reasoning: None },
+            Turn { role: "tool", content: "<tool_result name=\"read_file\">\nhi <|end|>\n</tool_result>", reasoning: None },
+            Turn { role: "assistant", content: "It says hi.", reasoning: None },
+        ];
+        let out = t.render(&turns, true).unwrap();
+        assert!(out.contains("Call as <|tool_call|>{…}<|/tool_call|>. <\u{200B}|end|><|end|>"), "{out}");
+        assert!(out.contains(&format!("<|assistant|>{said}<|end|><|user|><|tool_response|>hi <\u{200B}|end|><|end|><|assistant|>It says hi.<|end|>")), "{out}");
+        assert!(out.ends_with("<|assistant|>It says hi.<|end|><|assistant|>"), "{out}");
+    }
+
+    const BONSAI: &str = include_str!("testdata/bonsai.jinja");
+
+    /// Ternary Bonsai 2.5's template (Qwen3.8's family) reads an earlier
+    /// thought from `reasoning_content` only: a turn stored with its thought
+    /// inline goes back as that thought, so the prompt that asked for it
+    /// plus what the model wrote is where the next prompt starts.
+    #[test]
+    fn an_inline_thought_reaches_a_template_that_reads_it_from_the_field() {
+        let t = Compiled::new(BONSAI, "", "<|im_end|>").unwrap();
+        assert!(t.reasoning_field_only);
+        let q = Turn { role: "user", content: "q", reasoning: None };
+        let first = t.render(&[Turn { role: "user", content: "q", reasoning: None }], true).unwrap();
+        assert!(first.ends_with("<|im_start|>assistant\n<think>\n"), "{first}");
+        let wrote = "R\n</think>\n\nA";
+        let stored = format!("<think>\n{wrote}");
+        let next = t
+            .render(&[q, Turn { role: "assistant", content: &stored, reasoning: None }, Turn { role: "user", content: "q2", reasoning: None }], true)
+            .unwrap();
+        assert!(next.starts_with(&format!("{first}{wrote}<|im_end|>")), "{first}\n---\n{next}");
+        // Qwen3.8's own (unsloth's GGUF) reads it the same way.
+        let t = Compiled::new(include_str!("testdata/qwen38.jinja"), "", "<|im_end|>").unwrap();
+        assert!(t.reasoning_field_only);
+        let first = t.render(&[Turn { role: "user", content: "q", reasoning: None }], true).unwrap();
+        let next = t
+            .render(
+                &[
+                    Turn { role: "user", content: "q", reasoning: None },
+                    Turn { role: "assistant", content: &stored, reasoning: None },
+                    Turn { role: "user", content: "q2", reasoning: None },
+                ],
+                true,
+            )
+            .unwrap();
+        assert!(next.starts_with(&format!("{first}{wrote}<|im_end|>")), "{first}\n---\n{next}");
+        // Qwen's own templates take the thought out themselves: left alone.
+        assert!(!Compiled::new("{%- if '</think>' in content %}<think>{{ reasoning_content }}{% endif %}", "", "").unwrap().reasoning_field_only);
     }
 }

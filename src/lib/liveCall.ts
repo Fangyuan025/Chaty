@@ -84,6 +84,7 @@ export function callingName(raw: string): string | null {
     /<ifm\|tool_call>\s*([A-Za-z_][\w.-]*)\s/.exec(s) ??
     /^(?:<\|message_model\|>)?([\w.-]+)<\|content_invoke_tool_json\|>/.exec(s) ??
     OLALA_CALL_HEAD.exec(s) ??
+    GCML_CALL_HEAD.exec(s) ??
     /^<tool_call>\s*([A-Za-z_][\w.-]*)\s*(?:<arg_key>|<\/tool_call>)/.exec(s);
   return m ? m[1] : "";
 }
@@ -586,6 +587,28 @@ const INKLING_CALL_HEAD = /^(?:<\|message_model\|>)?([\w.-]+)<\|content_invoke_t
 /** Olala's call as its tools channel holds it, up to where the arguments begin. */
 const OLALA_CALL_HEAD = /^(?:<\|channel_start\|>tools<\|content\|>)?\s*<toolcalls>\s*<call\b[^>]*>\s*<name>\s*([\w.-]+)\s*<\/name>\s*<arguments>/;
 
+/** GigaChat 4's call, up to where its arguments begin. */
+const GCML_CALL_HEAD = /^(?:<｜GCML｜tool_calls>\s*)?<｜GCML｜invoke\s+name\s*=\s*"([\w.-]+)"\s*>/;
+
+// ── gcml: <｜GCML｜parameter name="key" string="true">value</｜GCML｜parameter> ──
+function gcmlArgs(body: string): Arg[] {
+  const CLOSE = "</｜GCML｜parameter>";
+  const open = /<｜GCML｜parameter\s+name\s*=\s*"([^"]+)"(?:\s+string\s*=\s*"(true|false)")?\s*>/g;
+  const args: Arg[] = [];
+  for (let m: RegExpExecArray | null; (m = open.exec(body)); ) {
+    const start = m.index + m[0].length;
+    const end = body.indexOf(CLOSE, start);
+    const done = end !== -1;
+    const v = done ? body.slice(start, end) : withoutPartialMarker(body.slice(start), CLOSE);
+    if (!args.some((a) => a.key === m![1])) {
+      args.push(m[2] === "false" ? { key: m[1], raw: v, done } : { key: m[1], text: v, done });
+    }
+    if (!done) break;
+    open.lastIndex = end + CLOSE.length;
+  }
+  return args;
+}
+
 /** The file write or edit being written at the end of `raw`, as far as it has
  *  got; null when the output is not (yet) such a call. */
 export function liveFileCall(raw: string): LiveView | null {
@@ -621,6 +644,21 @@ export function liveFileCall(raw: string): LiveView | null {
     name = head[1];
     const end = s.indexOf("<|end_message|>", head[0].length);
     args = jsonArgs(s.slice(head[0].length, end === -1 ? undefined : end).trimStart()).args;
+  } else if (GCML_CALL_HEAD.test(s)) {
+    // GigaChat 4: `<｜GCML｜invoke name="NAME">` and its parameters, text
+    // written as is (string="true"), the rest as JSON.
+    const head = GCML_CALL_HEAD.exec(s);
+    if (!head || !LIVE_TOOLS.has(head[1])) return null;
+    name = head[1];
+    const end = s.indexOf("</｜GCML｜invoke>", head[0].length);
+    args = gcmlArgs(s.slice(head[0].length, end === -1 ? undefined : end));
+  } else if (s.startsWith("<|tool_call|>")) {
+    // Aion: the JSON form between `<|tool_call|>` and `<|/tool_call|>`.
+    const end = s.indexOf("<|/tool_call|>");
+    const j = jsonArgs(s.slice("<|tool_call|>".length, end === -1 ? undefined : end).trimStart());
+    name = j.name;
+    args = j.args;
+    if (!name || !LIVE_TOOLS.has(name)) return null;
   } else if (OLALA_CALL_HEAD.test(s)) {
     // Olala: `<toolcalls><call …><name>NAME</name><arguments>{…}` in its tools
     // channel, the arguments a JSON object of their own.

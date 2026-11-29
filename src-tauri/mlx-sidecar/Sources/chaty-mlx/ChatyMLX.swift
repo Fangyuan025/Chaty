@@ -305,6 +305,9 @@ struct ModelMeta {
     /// Inkling's template: a turn is blocks of thought, text and calls,
     /// prompted from its raw text (see `inklingPrompt`).
     var inkling = false
+    /// GigaChat 4's or Aion's: a template that builds a turn from structured
+    /// parts and refuses one without them (see `familyMessages`).
+    var family: TurnFamily?
     /// Best effort: the model emits <think> reasoning.
     var supportsThinking = false
     /// Best effort: the chat template supports tool / function calling.
@@ -415,7 +418,7 @@ func healJinjaTemplateFile(dir: URL) -> Bool {
     let jinja = dir.appendingPathComponent("chat_template.jinja")
     if FileManager.default.fileExists(atPath: jinja.path) {
         if let raw = try? String(contentsOf: jinja, encoding: .utf8) {
-            if let healed = strippedJinjaComments(raw) {
+            if let healed = healedJinja(raw) {
                 backUpOriginal(jinja, Data(raw.utf8))
                 if (try? healed.write(to: jinja, atomically: true, encoding: .utf8)) != nil {
                     log(
@@ -431,7 +434,7 @@ func healJinjaTemplateFile(dir: URL) -> Bool {
         var obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
         let template = obj["chat_template"] as? String
     else { return false }
-    guard let healed = strippedJinjaComments(template) else { return true }
+    guard let healed = healedJinja(template) else { return true }
     obj["chat_template"] = healed
     if let out = try? JSONSerialization.data(
         withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
@@ -481,6 +484,99 @@ func skippedForMarker(_ s: String, from idx: String.Index) -> String.Index {
 /// earlier `#}`, so a plain comment followed by a `-#}` one took the template
 /// text between them with it — and the healed file is written back over the
 /// model's own chat_template.
+/// The template as the Swift engine can render it the way the reference
+/// does: comments applied with their whitespace (`strippedJinjaComments`),
+/// and `call` used as a variable name renamed (`renamedCallVariable`). Nil
+/// when it needs neither.
+func healedJinja(_ raw: String) -> String? {
+    let stripped = strippedJinjaComments(raw)
+    let renamed = renamedCallVariable(stripped ?? raw)
+    return renamed ?? stripped
+}
+
+/// `call` written as a variable — `{% for call in calls %}`, a macro's
+/// parameter — renamed `call_`. Python's Jinja reads it as a name everywhere
+/// but at the head of a `{% call %}` statement; the Swift engine takes it for
+/// the keyword wherever it appears and refuses the whole template
+/// ("Unexpected token for primary expression: call" — GigaChat 4's). Only
+/// code is touched: text between tags and string literals keep the word.
+func renamedCallVariable(_ raw: String) -> String? {
+    guard raw.contains("call") else { return nil }
+    let chars = Array(raw)
+    var out = ""
+    out.reserveCapacity(chars.count)
+    var i = 0
+    var changed = false
+    var inCode = false
+    var closer: [Character] = []
+    var quote: Character? = nil
+    // Where the current `{%` tag's first word begins: the word there is the
+    // statement, and `call` in that place is the real keyword.
+    var stmtStart = -1
+    func isIdent(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+    while i < chars.count {
+        let c = chars[i]
+        if !inCode {
+            if c == "{", i + 1 < chars.count, chars[i + 1] == "{" || chars[i + 1] == "%" {
+                inCode = true
+                closer = chars[i + 1] == "{" ? ["}", "}"] : ["%", "}"]
+                out.append(c)
+                out.append(chars[i + 1])
+                i += 2
+                if closer[0] == "%" {
+                    var j = i
+                    if j < chars.count, chars[j] == "-" || chars[j] == "+" { j += 1 }
+                    while j < chars.count, chars[j].isWhitespace { j += 1 }
+                    stmtStart = j
+                } else {
+                    stmtStart = -1
+                }
+                continue
+            }
+            out.append(c)
+            i += 1
+            continue
+        }
+        if let q = quote {
+            out.append(c)
+            if c == "\\", i + 1 < chars.count {
+                out.append(chars[i + 1])
+                i += 2
+                continue
+            }
+            if c == q { quote = nil }
+            i += 1
+            continue
+        }
+        if c == "'" || c == "\"" {
+            quote = c
+            out.append(c)
+            i += 1
+            continue
+        }
+        if c == closer[0], i + 1 < chars.count, chars[i + 1] == closer[1] {
+            inCode = false
+            out.append(c)
+            out.append(chars[i + 1])
+            i += 2
+            continue
+        }
+        if c == "c", i + 4 <= chars.count, String(chars[i..<i + 4]) == "call",
+            i == 0 || !(isIdent(chars[i - 1]) || chars[i - 1] == "."),
+            i + 4 == chars.count || !isIdent(chars[i + 4]),
+            i != stmtStart
+        {
+            out += "call_"
+            changed = true
+            i += 4
+            continue
+        }
+        out.append(c)
+        i += 1
+    }
+    return changed ? out : nil
+}
+
 func strippedJinjaComments(_ raw: String) -> String? {
     guard raw.contains("{#") else { return nil }
     var out = ""
@@ -606,7 +702,7 @@ func healTokenizerConfig(dir: URL, healTemplate: Bool) {
         notes.append("clean_up_tokenization_spaces=false (was absent)")
     }
     if healTemplate, let template = obj["chat_template"] as? String,
-        let healed = strippedJinjaComments(template)
+        let healed = healedJinja(template)
     {
         obj["chat_template"] = healed
         notes.append(
@@ -747,6 +843,11 @@ func applyTemplate(
     _ tokenizer: any MLXLMCommon.Tokenizer, messages: [[String: any Sendable]],
     extra: [String: any Sendable]?
 ) throws -> [Int] {
+    var extra = extra
+    // GigaChat 4 reads its thinking switch as `reasoning`.
+    if let on = extra?["enable_thinking"], extra?["reasoning"] == nil {
+        extra?["reasoning"] = on
+    }
     do {
         return try tokenizer.applyChatTemplate(
             messages: messages, tools: nil, additionalContext: extra)
@@ -1224,7 +1325,16 @@ func inspectModelDir(_ dir: URL) -> ModelMeta {
         template = t
     }
     meta.hasChatTemplate = !template.isEmpty
-    meta.thinkArg = template.contains("enable_thinking")
+    meta.family = TurnFamily(template: template)
+    if meta.family == .gigachat4 {
+        // Rendered natively (`gigachat4Prompt`): the template's probes cannot
+        // run, and what they would find is known — a result has a tool turn
+        // of its own, and thinking has a switch.
+        meta.supportsThinking = true
+    }
+    // GigaChat 4's switch is `reasoning`, which `applyTemplate` passes along
+    // wherever `enable_thinking` is given.
+    meta.thinkArg = template.contains("enable_thinking") || template.contains("reasoning is not defined")
     meta.keepsThinkingOnRequest = template.contains("preserve_thinking")
     meta.inkling = template.contains("<|message_model|>") && template.contains("<|content_invoke_tool_json|>")
     // Inkling's config does not name its image token; the model's default.
@@ -1638,6 +1748,8 @@ final class Engine: @unchecked Sendable {
             await SparkRegistration.register()
             await FlintRegistration.register()
             await DoryRegistration.register()
+            await AionRegistration.register()
+            await GigaChat4Registration.register()
             let loadText: @Sendable () async throws -> ModelContainer = {
                 try await LLMModelFactory.shared.loadContainer(
                     from: dir, using: #huggingFaceTokenizerLoader())
@@ -1704,7 +1816,8 @@ final class Engine: @unchecked Sendable {
             meter.easing("template", to: 0.55, tau: 2)
             // Ask the loaded template itself, rather than guessing from a name.
             let shape = await container.perform { ctx in probeHistoryShape(ctx.tokenizer) }
-            meta.toolRole = shape.toolRole
+            // GigaChat 4 is written out natively, a result in a turn of its own.
+            meta.toolRole = meta.family == .gigachat4 ? true : shape.toolRole
             // Inkling's turns go back raw and are spliced into the prompt as
             // written (`inklingPrompt`): its thought is never split out.
             meta.reasoningField = meta.inkling ? false : shape.reasoningField
@@ -2143,6 +2256,28 @@ final class Engine: @unchecked Sendable {
             lmInput = LMInput(
                 text: .init(tokens: MLXArray(ids.map(Int32.init))),
                 image: inklingPictures.isEmpty ? nil : Inkling2Pixels.processed(inklingPictures))
+        } else if meta.family == .gigachat4, !hasImages {
+            // Its template is beyond the Swift engine; written out natively.
+            let bos = context.tokenizer.bosToken ?? "<s>"
+            let text = gigachat4Prompt(messages, thinking: p.think != false, bos: bos)
+            let ids = context.tokenizer.encode(text: text, addSpecialTokens: false)
+            lmInput = LMInput(text: .init(tokens: MLXArray(ids.map(Int32.init))))
+        } else if let family = meta.family, !hasImages {
+            // Handed the parts of each turn, which these templates build a
+            // turn from and refuse one without.
+            var ids = try applyTemplate(
+                context.tokenizer, messages: familyMessages(messages, family),
+                extra: extra.isEmpty ? nil : extra)
+            if family == .aion {
+                let text = context.tokenizer.decode(tokenIds: ids, skipSpecialTokens: false)
+                if text.contains(aionCallOpenStandIn) || text.contains(aionCallCloseStandIn) {
+                    ids = context.tokenizer.encode(
+                        text: text.replacingOccurrences(of: aionCallOpenStandIn, with: "<|tool_call|>")
+                            .replacingOccurrences(of: aionCallCloseStandIn, with: "<|/tool_call|>"),
+                        addSpecialTokens: false)
+                }
+            }
+            lmInput = LMInput(text: .init(tokens: MLXArray(ids.map(Int32.init))))
         } else if let layout = meta.layout(thinking: thinking), !hasImages {
             // Laid out one message at a time, so a follow-up question cannot
             // change how the turns before it render. Pixels still go through the
@@ -2449,7 +2584,13 @@ final class Engine: @unchecked Sendable {
             if p.think == false, meta.inkling {
                 out.emit(["event": "token", "text": Self.inklingNoThought])
             } else if let tag = preopenedThinkTag(tail) {
-                out.emit(["event": "token", "text": tag + "\n"])
+                // As the prompt opened it, whitespace after the tag included
+                // (the llama.cpp engine's `opened_think_text`): Qwen's ends
+                // `<think>\n`, GigaChat 4's `<think>` — a newline added there
+                // came back in the stored turn the model never wrote, and with
+                // thinking on no turn reused the one before.
+                let opened = tail.range(of: tag, options: .backwards).map { String(tail[$0.lowerBound...]) } ?? tag + "\n"
+                out.emit(["event": "token", "text": opened])
             }
         }
 

@@ -100,6 +100,17 @@ pub fn is_olala_template(template: &str) -> bool {
     template.contains("<|channel_start|>") && template.contains("<toolcalls>")
 }
 
+/// GigaChat 4's template: calls in a GCML block, its bars fullwidth.
+pub fn is_gigachat4_template(template: &str) -> bool {
+    template.contains("｜GCML｜invoke")
+}
+
+/// Aion's template: calls between `<|tool_call|>` and `<|/tool_call|>`,
+/// results after `<|tool_response|>`.
+pub fn is_aion_template(template: &str) -> bool {
+    template.contains("<|tool_call|>") && template.contains("<|tool_response|>")
+}
+
 /// The thought `text` is in, as [`think_closer`] finds it: where its opener
 /// begins, and what closes it.
 pub fn open_thought(text: &str) -> Option<(usize, String)> {
@@ -907,6 +918,14 @@ pub fn native_tool_format(template: &str) -> Option<&'static str> {
     // `<|content_invoke_tool_json|>` before `{"name":…,"args":{…}}`.
     if template.contains("<|content_invoke_tool_json|>") {
         Some("inkling")
+    } else if is_gigachat4_template(template) {
+        // GigaChat 4: `<｜GCML｜tool_calls>` and `<｜GCML｜invoke name=…>`
+        // with `<｜GCML｜parameter name=… string=…>`s.
+        Some("gcml")
+    } else if is_aion_template(template) {
+        // Aion: the JSON form between markers of its own — before Gemma's,
+        // whose `<|tool_call>` is not a prefix of it but reads alike.
+        Some("aion")
     } else if is_olala_template(template) {
         // Olala: `<toolcalls><call id=…><name>…</name><arguments>{…}</arguments>`
         // in a tools channel — before XML and JSON, whose tags it does not use.

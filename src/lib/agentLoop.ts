@@ -581,7 +581,7 @@ function proseAfter(raw: string): string {
 }
 
 /** The first characters every call opener shares — see callStart. */
-const CALL_OPENERS = ["<tool_call>", "<|tool_call>", "<|tool_call_start|>", "<function=", "<ifm|tool_call", "<function name="];
+const CALL_OPENERS = ["<tool_call>", "<|tool_call>", "<|tool_call_start|>", "<function=", "<ifm|tool_call", "<function name=", "<｜GCML｜tool_calls>", "<｜GCML｜invoke", "<|tool_call|>"];
 
 /** The words so far, as the answer box shows them while they stream: a call
  *  whose opener is only partly written (`<tool_`, `<|tool`) is not words —
@@ -885,7 +885,7 @@ ${toolsDoc}
 
 调用规则(务必严格遵守):
 ${callRule(true, toolFormat)}
-${toolFormat === "olala" ? "- 系统会把结果作为一条工具消息返回给你,你再继续。" : "- 系统会把结果以 <tool_result>...</tool_result> 返回给你,你再继续。"}
+${toolFormat === "olala" || toolFormat === "gcml" || toolFormat === "aion" ? "- 系统会把结果作为一条工具消息返回给你,你再继续。" : "- 系统会把结果以 <tool_result>...</tool_result> 返回给你,你再继续。"}
 - 没有"当前目录"的概念:每条 bash 都是从工作区根目录启动的全新 shell,单独的 cd 不会保留到下一条命令。访问子目录请直接用相对路径,或在同一条命令内组合(cd src && npm test)。${shellNote}
 - 修改代码前,先用 outline 看文件结构、read_file / grep / list_dir 了解现状;改完可用 bash 跑测试/构建验证。
 - 读大文件别从头翻到尾:先用 search_code / grep 定位到相关位置,再用 read_file 带 offset/limit 只读需要的区段。
@@ -907,7 +907,7 @@ ${toolsDoc}
 
 Rules (follow strictly):
 ${callRule(false, toolFormat)}
-${toolFormat === "olala" ? "- You'll get the result back in a tool message, then continue." : "- You'll get the result as <tool_result>...</tool_result>, then continue."}
+${toolFormat === "olala" || toolFormat === "gcml" || toolFormat === "aion" ? "- You'll get the result back in a tool message, then continue." : "- You'll get the result as <tool_result>...</tool_result>, then continue."}
 - There is NO persistent working directory: every bash command starts a fresh shell at the workspace root, so a lone cd does NOT carry over. Use relative paths directly or combine in one command (cd src && npm test).${shellNote}
 - Before editing, understand the code with read_file / grep / list_dir; after editing, you can run tests/builds with bash.
 - Commands that don't exit quickly (dev servers, npm run dev, long builds) MUST run via bash_bg; check they started with bg_output, and bg_kill them when done.
@@ -1478,6 +1478,47 @@ export function parseOlalaCall(text: string): ToolCall | null {
   return { name: m[1] as AgentToolName, args: o as Record<string, unknown> };
 }
 
+/** GigaChat 4's call: `<｜GCML｜invoke name="NAME">` and, for each argument,
+ *  `<｜GCML｜parameter name="KEY" string="true|false">VALUE</｜GCML｜parameter>`
+ *  — a text value as written when `string="true"`, JSON when `"false"`.
+ *  The first call is the one taken. Exported for tests. */
+export function parseGcmlCall(text: string): ToolCall | null {
+  const head = /<｜GCML｜invoke\s+name\s*=\s*"([^"]+)"\s*>/.exec(text);
+  if (!head) return null;
+  let body = text.slice(head.index + head[0].length);
+  const end = body.indexOf("</｜GCML｜invoke>");
+  if (end !== -1) body = body.slice(0, end);
+  const args: Record<string, unknown> = {};
+  const param = /<｜GCML｜parameter\s+name\s*=\s*"([^"]+)"(?:\s+string\s*=\s*"(true|false)")?\s*>([\s\S]*?)(?:<\/｜GCML｜parameter>|(?=<｜GCML｜parameter\s)|$)/g;
+  for (let m: RegExpExecArray | null; (m = param.exec(body)); ) {
+    const [, key, str, v] = m;
+    if (!key || key in args) continue;
+    if (str === "false") {
+      try {
+        args[key] = JSON.parse(v.trim());
+      } catch {
+        args[key] = looseLiteral(v.trim());
+      }
+    } else if (str === "true" || RAW_TEXT_PARAMS.has(key)) {
+      args[key] = v;
+    } else {
+      args[key] = xmlParamValue(v);
+    }
+  }
+  return { name: head[1].trim() as AgentToolName, args };
+}
+
+/** Aion's call: `<|tool_call|>{"name": …, "arguments": {…}}<|/tool_call|>`,
+ *  the JSON form under markers of its own. Exported for tests. */
+export function parseAionCall(text: string): ToolCall | null {
+  const at = text.indexOf("<|tool_call|>");
+  if (at === -1) return null;
+  let body = text.slice(at + "<|tool_call|>".length);
+  const end = body.indexOf("<|/tool_call|>");
+  if (end !== -1) body = body.slice(0, end);
+  return parseAnyCall(`<tool_call>${body.trim()}</tool_call>`);
+}
+
 /** What to tell a model whose tool call could not be parsed: what broke and
  *  where, and — from the second failure in a row — a smaller way to make the
  *  change. The note used to say only "not valid", and the model wrote the
@@ -1491,7 +1532,15 @@ export function describeInvalidCall(raw: string, streak: number, lang: "zh" | "e
   if (closed) body = body.slice(0, closeAt);
   body = body.trim();
   let what: string;
-  if (raw.includes("<toolcalls>") || raw.includes("<|channel_start|>tools")) {
+  if (raw.includes("<｜GCML｜")) {
+    what = zh
+      ? '它用了 <｜GCML｜tool_calls> 写法,但格式不对或没写完整:要写成 <｜GCML｜invoke name="工具名">,每个参数一对 <｜GCML｜parameter name="参数名" string="true">值</｜GCML｜parameter>(数字、开关、数组和对象写 string="false" 并写成 JSON),然后 </｜GCML｜invoke> 和 </｜GCML｜tool_calls>。'
+      : 'it uses the <｜GCML｜tool_calls> form but is malformed or unfinished: it must be <｜GCML｜invoke name="tool_name">, each argument a <｜GCML｜parameter name="argument_name" string="true">value</｜GCML｜parameter> (a number, flag, array or object is string="false", written as JSON), then </｜GCML｜invoke> and </｜GCML｜tool_calls>.';
+  } else if (raw.includes("<|tool_call|>")) {
+    what = zh
+      ? "它是你的工具调用块,但里面的 JSON 不对或没写完整:要是一个完整的 JSON 对象,有工具的 name,和放全部参数的 arguments 对象。"
+      : "it is your tool-call block, but its JSON is malformed or unfinished: it must be one whole JSON object, with the tool's name and an arguments object holding every argument.";
+  } else if (raw.includes("<toolcalls>") || raw.includes("<|channel_start|>tools")) {
     what = zh
       ? '它是你 tools 频道里的调用,但格式不对或没写完整:要写成 <call id="call_1"><name>工具名</name><arguments>{…}</arguments></call>,arguments 是一个包含全部参数的完整 JSON 对象。'
       : 'it is a call in your tools channel, but malformed or unfinished: it must be <call id="call_1"><name>tool_name</name><arguments>{…}</arguments></call>, with arguments one whole JSON object holding every argument.';
@@ -1926,6 +1975,17 @@ function tidyKeys(args: Record<string, unknown>): Record<string, unknown> {
 }
 
 function parseAnyCall(text: string): ToolCall | null {
+  // GigaChat 4's: `<｜GCML｜invoke name="…">` — fullwidth bars no other
+  // format writes.
+  if (text.includes("<｜GCML｜invoke")) {
+    const gc = parseGcmlCall(text);
+    if (gc) return gc;
+  }
+  // Aion's: JSON between `<|tool_call|>` and `<|/tool_call|>`.
+  if (text.includes("<|tool_call|>")) {
+    const ai = parseAionCall(text);
+    if (ai) return ai;
+  }
   // Inkling's: a block of its own, `NAME<|content_invoke_tool_json|>` and
   // `{"name":"NAME","args":{…}}` — special tokens no other format writes.
   if (text.includes("<|content_invoke_tool_json|>")) {
@@ -3402,7 +3462,7 @@ export function stubWrittenBodies(turn: string, lang: "zh" | "en"): string {
 
 /** One complete call in any format, as stored in history. */
 const CALL_BLOCK =
-  /<tool_call>\s*([^]*?)\s*<\/tool_call>|<\|tool_call>[^]*?<tool_call\|>|<\|tool_call_start\|>[^]*?<\|tool_call_end\|>|<ifm\|tool_calls>[^]*?<\/ifm\|tool_calls>|<ifm\|tool_call>[^]*?<\/ifm\|tool_call>|<function\s+name\s*=[^]*?<\/function>/g;
+  /<｜GCML｜tool_calls>[^]*?<\/｜GCML｜tool_calls>|<\|tool_call\|>[^]*?<\|\/tool_call\|>|<tool_call>\s*([^]*?)\s*<\/tool_call>|<\|tool_call>[^]*?<tool_call\|>|<\|tool_call_start\|>[^]*?<\|tool_call_end\|>|<ifm\|tool_calls>[^]*?<\/ifm\|tool_calls>|<ifm\|tool_call>[^]*?<\/ifm\|tool_call>|<function\s+name\s*=[^]*?<\/function>/g;
 
 const WRITE_TOOLS = /^(write_file|edit_file|multi_edit)$/;
 
@@ -4864,7 +4924,7 @@ export async function runAgentTurn(
         // Any of the formats a model may write a call in — Gemma's
         // `<|tool_call>` holds no `<tool_call>`, so looking for that alone
         // passed a broken Gemma call off as a final answer.
-        if (/<tool_call>|<\|tool_call>|<\|tool_call_start\|>|<function=|<ifm\|tool_call|<function\s+name\s*=/.test(callRegion(raw)) && step < maxSteps - 1) {
+        if (/<tool_call>|<\|tool_call>|<\|tool_call\|>|<\|tool_call_start\|>|<function=|<ifm\|tool_call|<function\s+name\s*=|<｜GCML｜/.test(callRegion(raw)) && step < maxSteps - 1) {
           // Verbatim, like the tool-call path. Recording `proseOnly(raw)` here
           // stripped the very markup the nudge below is about — the model was
           // asked to fix a call it could no longer see — and it also made the
