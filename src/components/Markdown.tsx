@@ -669,32 +669,56 @@ function pageTitleOf(html: string): string {
  *  running. Its frame loop is slowed to a few a second first: the still
  *  needs one frame, and a page's particles at full rate cost the app's.
  *
- *  Its clock runs four times fast — a loader that goes 600ms after load goes
- *  in 150 — and it is pictured 450ms after load, 1.5s after its HTML is in
- *  when something it loads never answers (load waits for every font and
- *  image), and at 3s whatever happens: a page asking Google Fonts for its
- *  fonts, somewhere that cannot reach them, never loaded, and its picture
- *  was never made. A stylesheet still not in by then is left out of the
- *  still — one that never answers kept the still from being painted at all.
- *  A page with nothing in its body by then (a script it waits for never
- *  came) says so, and is pictured from its source instead. */
+ *  Its clock runs five times fast — a page that shows itself 2s after load
+ *  does so in 400ms — and it is pictured once it has been quiet for a
+ *  moment after load (700ms, or 300ms after the last change to it: a page
+ *  that faded itself in, or took its loader away, a little after load was
+ *  pictured before it had, and kept so), 1.5s after its HTML is in when something it loads never
+ *  answers (load waits for every font and image), and at 3s whatever
+ *  happens: a page asking Google Fonts for its fonts, somewhere that cannot
+ *  reach them, never loaded, and its picture was never made. A layer over
+ *  the whole page with next to nothing in it — a loader, the page beneath
+ *  it — is waited out, and one still there at the end is left out of the
+ *  still: a page whose loader went 2.5s after load was pictured as its
+ *  grey loading screen, and kept so. Asked something (prompt, confirm),
+ *  the page is answered as if by someone who said yes: without that,
+ *  prompt() answered null here and a page reading it drew nothing. A
+ *  stylesheet still not in by then is left out of the still — one that
+ *  never answers kept the still from being painted at all. A page with
+ *  nothing in its body by then (a script it waits for never came) says so,
+ *  and is pictured from its source instead; one with nothing to see in it
+ *  says that too, and its still is not kept for next time. */
 const STILL_SCRIPT = (token: string) => `<script>(function(){
 var sT=window.setTimeout.bind(window);
-window.setTimeout=function(f,d){var a=Array.prototype.slice.call(arguments,2);d=+d||0;return sT.apply(null,[f,d>100?Math.max(100,d/4):d].concat(a));};
+window.setTimeout=function(f,d){var a=Array.prototype.slice.call(arguments,2);d=+d||0;return sT.apply(null,[f,d>100?Math.max(100,d/5):d].concat(a));};
 window.requestAnimationFrame=function(cb){return sT(function(){cb(performance.now());},120);};
 window.cancelAnimationFrame=function(id){clearTimeout(id);};
-var T=${JSON.stringify(token)},fired=false;function snap(){if(fired)return;fired=true;try{
+window.alert=function(){};window.confirm=function(){return true;};window.prompt=function(m,d){return d==null?"":String(d);};
+var T=${JSON.stringify(token)},fired=false,began=Date.now(),quiet=null;
+function cover(){var W=innerWidth,H=innerHeight,top=null,pts=[[.5,.5],[.15,.15],[.85,.15],[.15,.85],[.85,.85]];
+for(var i=0;i<pts.length;i++){var c=document.elementFromPoint(W*pts[i][0],H*pts[i][1]);
+while(c&&c!==document.body&&c!==document.documentElement){if(getComputedStyle(c).position==="fixed"){var r=c.getBoundingClientRect();if(r.left<=2&&r.top<=2&&r.right>=W-2&&r.bottom>=H-2)break;}c=c.parentElement;}
+if(!c||c===document.body||c===document.documentElement||(top&&top!==c))return null;top=c;}
+var z=getComputedStyle(top).zIndex;if(z!=="auto"&&+z<0)return null;
+var own=(top.innerText||"").trim().length,all=(document.body.innerText||"").trim().length;
+return own<=60&&all-own>=8?top:null;}
+function snap(force){if(fired)return;
+if(!force&&document.body&&Date.now()-began<2850&&cover()){sT(function(){snap(false);},150);return;}
+fired=true;try{
 if(!document.body||!document.body.children.length){parent.postMessage({chatyStill:T,fail:true},"*");return;}
+var c=cover();if(c)c.remove();
 document.querySelectorAll("canvas").forEach(function(c){try{var r=c.getBoundingClientRect();var i=document.createElement("img");i.src=c.toDataURL();i.className=c.className;i.id=c.id;i.setAttribute("style",c.getAttribute("style")||"");i.style.width=r.width+"px";i.style.height=r.height+"px";c.replaceWith(i);}catch(e){}});
 document.querySelectorAll("script,noscript").forEach(function(s){s.remove();});
 document.querySelectorAll('link[rel~="stylesheet"]').forEach(function(l){if(!l.sheet)l.remove();else if(l.hasAttribute("data-chaty-aside")){l.removeAttribute("onload");l.removeAttribute("data-chaty-aside");l.media="all";}});
+var empty=!(document.body.innerText||"").trim()&&!document.body.querySelector("img,svg,video,picture,iframe,object,embed,input,button,textarea,select");
 var H=innerHeight+80,all=document.body?Array.prototype.slice.call(document.body.querySelectorAll("*")):[];
 if(all.length<30000){var tops=new Map();all.forEach(function(el){tops.set(el,el.getBoundingClientRect().top);});
 all.filter(function(el){var p=el.parentElement;return tops.get(el)>H&&p&&(p===document.body||tops.get(p)<=H);}).forEach(function(el){el.remove();});}
-parent.postMessage({chatyStill:T,html:"<!DOCTYPE html>"+document.documentElement.outerHTML},"*");}catch(e){parent.postMessage({chatyStill:T,fail:true},"*");}}
-addEventListener("load",function(){sT(snap,450);});
-document.addEventListener("DOMContentLoaded",function(){sT(snap,1500);});
-sT(snap,3000);})()</script>`;
+parent.postMessage({chatyStill:T,html:"<!DOCTYPE html>"+document.documentElement.outerHTML,weak:empty},"*");}catch(e){parent.postMessage({chatyStill:T,fail:true},"*");}}
+function settle(ms){clearTimeout(quiet);quiet=sT(function(){snap(false);},ms);}
+addEventListener("load",function(){settle(700);try{new MutationObserver(function(){if(!fired)settle(300);}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});}catch(e){}});
+document.addEventListener("DOMContentLoaded",function(){sT(function(){snap(false);},1500);});
+sT(function(){snap(true);},3000);})()</script>`;
 
 /** A page's stylesheets from elsewhere, made not to hold it up: a stylesheet
  *  link waits no script, an @import in a style becomes such a link. Either,
@@ -814,9 +838,13 @@ const waitStill = async (ms: number) => {
   while (performance.now() - lastInput < ms) await new Promise((r) => setTimeout(r, 50));
 };
 
+/** A still made, and whether it shows nothing at all (a library the page
+ *  builds itself with never came): such a one is not kept for next time. */
+type Made = { still: string; weak: boolean };
+
 /** Make a still of one page: null when it could not be made, "again" when it
  *  was dropped for input and is to be made later. */
-function makeStill(html: string): Promise<string | null | "again"> {
+function makeStill(html: string): Promise<Made | null | "again"> {
   return new Promise((resolve) => {
     if (!stillHost) {
       stillHost = document.createElement("div");
@@ -832,7 +860,7 @@ function makeStill(html: string): Promise<string | null | "again"> {
     frame.style.cssText = "width:1024px;height:640px;border:0;";
     const began = performance.now();
     let done = false;
-    const finish = (v: string | null | "again") => {
+    const finish = (v: Made | null | "again") => {
       if (done) return;
       done = true;
       window.removeEventListener("message", onMessage);
@@ -841,10 +869,10 @@ function makeStill(html: string): Promise<string | null | "again"> {
       resolve(v);
     };
     const onMessage = (e: MessageEvent) => {
-      const d = e.data as { chatyStill?: string; html?: string; fail?: boolean } | null;
+      const d = e.data as { chatyStill?: string; html?: string; fail?: boolean; weak?: boolean } | null;
       if (e.source !== frame.contentWindow || !d || d.chatyStill !== token) return;
       if (d.fail) finish(null);
-      else if (typeof d.html === "string") finish(intoHead(d.html, STILL_STYLE));
+      else if (typeof d.html === "string") finish({ still: intoHead(d.html, STILL_STYLE), weak: !!d.weak });
     };
     window.addEventListener("message", onMessage);
     const watch = setInterval(() => {
@@ -858,11 +886,14 @@ function makeStill(html: string): Promise<string | null | "again"> {
 
 /** Stills kept across restarts (IndexedDB): a conversation opened again, or
  *  the app started again, shows its pages' pictures without running them. */
-const STILL_DB = "chaty-page-stills-2";
+const STILL_DB = "chaty-page-stills-3";
 let stillDb: Promise<IDBDatabase | null> | null = null;
 function openStillDb(): Promise<IDBDatabase | null> {
   stillDb ??= new Promise((resolve) => {
     try {
+      // The stills before pictures waited out a loader: a page kept as its
+      // grey loading screen is made again.
+      indexedDB.deleteDatabase("chaty-page-stills-2");
       const req = indexedDB.open(STILL_DB, 1);
       req.onupgradeneeded = () => req.result.createObjectStore("stills");
       req.onsuccess = () => resolve(req.result);
@@ -927,19 +958,20 @@ async function pumpStills() {
   stillRunning = true;
   try {
     for (let html = stillQueue.shift(); html !== undefined; html = stillQueue.shift()) {
-      let made: string | null | "again" = "again";
+      let made: Made | null | "again" = "again";
       for (let tries = 0; made === "again" && tries < 20; tries++) {
         await waitStill(300);
         made = await makeStill(html);
       }
       const real = made === "again" ? null : made;
       // Not made: pictured from its source, for this session (kept on disk
-      // only a real picture, so the next start tries again).
-      const still = real ?? plainStill(html);
+      // only a real picture with something in it, so the next start tries
+      // again).
+      const still = real?.still ?? plainStill(html);
       if (still) {
         pageStills.set(html, still);
         if (pageStills.size > 48) pageStills.delete(pageStills.keys().next().value as string);
-        if (real) void storeStill(html, real);
+        if (real && !real.weak) void storeStill(html, real.still);
       }
       for (const w of stillWaiters.get(html) ?? []) w(still);
       stillWaiters.delete(html);

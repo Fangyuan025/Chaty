@@ -366,7 +366,8 @@ jobs:
             the last turn with thinking on instead of reading the whole conversation again. A
             picture shows its steps and decoding again instead of "Loading weights" throughout, on
             the image engine updated since November 28. The store no longer downloads two models
-            for one choice, nor takes a speculative-decoding draft for the model.
+            for one choice, nor takes a speculative-decoding draft for the model. A page's picture
+            in chat no longer stays grey: it waits for the page's loader to go.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

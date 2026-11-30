@@ -75,6 +75,14 @@
 - **A template's comments no longer decide what its model can do**: Aion's,
   which mentions thinking only in a comment, had it taken for a model that
   thinks.
+- **A page's picture in chat no longer stays grey.** A page with a loading
+  screen that went a little after it loaded was pictured as that grey
+  screen, and kept so; one that faded itself in was pictured before it had,
+  and one that asked a question as it opened drew nothing. The picture now
+  waits for a page to settle and for its loader to go (one still there at
+  the end is left out of the picture), a question is answered as if by
+  someone who said yes, and a picture with nothing in it is made again next
+  time rather than kept. Pictures made before are made again.
 
 ## v2.4.3 — Steady hands (2026-11-16)
 

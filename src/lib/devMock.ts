@@ -1575,7 +1575,11 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
         r.replace(/<think>([\s\S]*?)<\/think>/, (_, t: string) =>
           `<think>${t}\n\n` + Array.from({ length: 30 }, (_, i) => `第 ${i + 1} 点:**先确认**这一步要改什么,再看会不会影响别处。`).join("\n") + "</think>",
         );
+      // 回显网页 / echo page: the page a probe put in window.__chatyEchoPage,
+      // as a model's reply — any page's picture tried in the app's own view.
+      const echoPage = (globalThis as { __chatyEchoPage?: string }).__chatyEchoPage;
       if (wantsDemo && !isTitleReq) reply = longThink ? thinkLong(DEMO[Math.min(demoStep, DEMO.length - 1)]) : DEMO[Math.min(demoStep, DEMO.length - 1)];
+      else if (/回显网页|echo page/i.test(last) && echoPage && !isTitleReq) reply = "做好了:\n\n```html\n" + echoPage + "\n```\n\n完成。";
       else if (wantsLongPage && !isTitleReq) {
         const items = Array.from({ length: 600 }, (_, i) => `    <li class="item"><b>第 ${i + 1} 项</b> <span>说明文字 ${i}</span></li>`).join("\n");
         reply = "做好了:\n\n```html\n<!DOCTYPE html>\n<html lang=\"zh\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>长清单</title>\n  <style>body{font-family:system-ui;margin:0;padding:40px} .item{padding:8px;border-bottom:1px solid #ddd}</style>\n</head>\n<body>\n  <h1>长清单</h1>\n  <ul>\n" + items + "\n  </ul>\n</body>\n</html>\n```\n\n完成。";
