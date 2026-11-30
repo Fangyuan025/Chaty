@@ -1106,7 +1106,12 @@ impl LlamaEngine {
             .and_then(|s| s.trim().parse::<u32>().ok())
             .map(|ft| quant_name(ft).to_string());
 
-        let effort_levels = effort_levels_of(template.as_deref().unwrap_or(""));
+        // A ladder the template names, else one the model steers between
+        // itself (Raon-1 mini's low … max, applied as steering vectors).
+        let mut effort_levels = effort_levels_of(template.as_deref().unwrap_or(""));
+        if effort_levels.is_empty() {
+            effort_levels = model.reasoning_efforts().into_iter().map(|(name, _)| name).collect();
+        }
         let tool_role = probe_tool_role(&model) && !tool_turn_unknown(&arch_lc, jinja_template(&model).is_some());
         // llama.cpp's chat message carries a role and a body and nothing else,
         // so a structured reasoning field cannot reach a template it renders.
@@ -1543,6 +1548,8 @@ fn worker(
 
     // Tokens currently resident in the KV cache for sequence 0 (positions 0..len).
     let mut cached: Vec<LlamaToken> = Vec::new();
+    // The reasoning-effort steering alpha they were read at (see `steer_alpha`).
+    let mut steer = 0.0f32;
     // Multimodal analogue of `cached` (see `MediaCache`).
     let mut media_cache: Option<MediaCache> = None;
 
@@ -1554,6 +1561,7 @@ fn worker(
     let scratch_n_ctx = n_ctx.min(4096);
     let mut scratch_dec: Option<Decoder> = None;
     let mut scratch_cached: Vec<LlamaToken> = Vec::new();
+    let mut scratch_steer = 0.0f32;
     let mut scratch_media: Option<MediaCache> = None;
 
     while let Ok(job) = rx.recv() {
@@ -1573,6 +1581,7 @@ fn worker(
                         &model,
                         scratch_dec.as_mut().unwrap(),
                         &mut scratch_cached,
+                        &mut scratch_steer,
                         None,
                         &mut scratch_media,
                         scratch_n_ctx,
@@ -1585,6 +1594,7 @@ fn worker(
                         &model,
                         &mut dec,
                         &mut cached,
+                        &mut steer,
                         mtmd.as_mut(),
                         &mut media_cache,
                         n_ctx,
@@ -1611,6 +1621,7 @@ fn worker(
                         &model,
                         scratch_dec.as_mut().unwrap(),
                         &mut scratch_cached,
+                        &mut scratch_steer,
                         None,
                         &mut scratch_media,
                         scratch_n_ctx,
@@ -1623,6 +1634,7 @@ fn worker(
                         &model,
                         &mut dec,
                         &mut cached,
+                        &mut steer,
                         mtmd.as_mut(),
                         &mut media_cache,
                         n_ctx,
@@ -1787,10 +1799,29 @@ fn scratch_decoder<'m>(model: &'m LlamaModel, backend: &LlamaBackend, n_threads:
     Ok(Decoder::Plain(ctx))
 }
 
+/// The steering alpha a turn runs at, for a model that steers its reasoning
+/// effort itself (Raon-1 mini): the rung asked for, else the model's default;
+/// with thinking off, 0.1 — what its makers' server steers a turn without
+/// thinking at. `None` for every other model.
+fn steer_alpha(model: &LlamaModel, think: Option<bool>, effort: Option<&str>) -> Option<f32> {
+    let efforts = model.reasoning_efforts();
+    if efforts.is_empty() {
+        return None;
+    }
+    if think == Some(false) {
+        return Some(0.1);
+    }
+    effort
+        .and_then(|e| efforts.iter().find(|(name, _)| name == e).map(|(_, a)| *a))
+        .or_else(|| model.reasoning_effort_default_alpha())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_turn(
     model: &LlamaModel,
     dec: &mut Decoder,
     cached: &mut Vec<LlamaToken>,
+    steer: &mut f32,
     mtmd: Option<&mut MtmdContext>,
     media_cache: &mut Option<MediaCache>,
     n_ctx: u32,
@@ -1799,6 +1830,19 @@ fn run_turn(
     cancel: &AtomicBool,
 ) -> Result<()> {
     sink.emit(StreamEvent::Started)?;
+
+    // A model that steers its effort reads every token at the turn's alpha,
+    // so what the cache holds was read at the one before: another alpha
+    // starts it again (a change of rung, or thinking switched).
+    if let Some(alpha) = steer_alpha(model, req.params.think, req.params.effort.as_deref()) {
+        if alpha != *steer {
+            dec.clear_kv_cache();
+            cached.clear();
+            media_cache.take();
+            dec.ctx_mut().set_reasoning_effort_alpha(0, alpha);
+            *steer = alpha;
+        }
+    }
 
     let has_images = req.messages.iter().any(|m| !m.images.is_empty());
     let media_turn = has_images && mtmd.is_some();
@@ -5559,7 +5603,7 @@ mod agent_e2e {
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} ────────\n{}", raw.trim().chars().take(400).collect::<String>());
             match parse_tool_call(&raw) {
@@ -5667,7 +5711,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(500).collect::<String>());
 
@@ -5791,7 +5835,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(400).collect::<String>());
             match parse_tool_call(&raw) {
@@ -5893,7 +5937,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(600).collect::<String>());
 
@@ -6001,7 +6045,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(400).collect::<String>());
 
@@ -6150,7 +6194,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(400).collect::<String>());
 
@@ -6271,7 +6315,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             // The app resets its KV between our direct calls differently; keep it
             // simple and correct by re-decoding each step from the cache we hold.
             let raw = sink.buf.into_inner();
@@ -6390,7 +6434,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} ────────\n{}", raw.trim());
 
@@ -6544,7 +6588,7 @@ mod vision_e2e {
             };
             let sink = Stats { buf: RefCell::new(String::new()), reused: Default::default(), prompt: Default::default() };
             let cancel = AtomicBool::new(false);
-            run_turn(&model, &mut ctx, &mut cached, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel)
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel)
                 .expect("run_turn");
             (sink.buf.into_inner(), sink.reused.get(), sink.prompt.get())
         };
@@ -6631,7 +6675,7 @@ mod vision_e2e {
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
             let cancel = AtomicBool::new(false);
-            run_turn(&model, ctx, cached, Some(&mut mtmd), media_cache, n_ctx, &req, &sink, &cancel)
+            run_turn(&model, ctx, cached, &mut 0.0, Some(&mut mtmd), media_cache, n_ctx, &req, &sink, &cancel)
                 .expect("run_turn");
             let out = sink.buf.into_inner();
             eprintln!("--- reply: {out}");
@@ -6956,7 +7000,7 @@ mod browser_task_probe {
         for step in 0..16 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 1024, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let call = parse_tool_call(&raw);
             eprintln!("--- step {step}: {}", call.as_ref().map(|(n,a)| format!("{n} {a}")).unwrap_or_else(|| format!("(no tool) {}", raw.trim().chars().take(80).collect::<String>())));
@@ -7101,7 +7145,7 @@ mod browser_tasks_e2e {
         for step in 0..max_steps {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 1024, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(model, &mut ctx, &mut cached, Some(mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(model, &mut ctx, &mut cached, &mut 0.0, Some(mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let call = parse_tool_call(&raw);
             let Some((tname, args)) = call else {
@@ -7502,7 +7546,7 @@ mod prefill_progress_e2e {
             params: GenParams { temperature: 0.0, max_tokens: 8, think: Some(false), ..Default::default() },
         };
         let sink = AllEvents { evs: RefCell::new(Vec::new()) };
-        run_turn(&model, &mut ctx, &mut cached, None, &mut media_cache, n_ctx, &req, &sink, &cancel)
+        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut media_cache, n_ctx, &req, &sink, &cancel)
             .expect("run_turn long");
         let evs = sink.evs.into_inner();
         let reply: String = evs
@@ -7542,7 +7586,7 @@ mod prefill_progress_e2e {
             params: GenParams { temperature: 0.0, max_tokens: 8, think: Some(false), ..Default::default() },
         };
         let sink2 = AllEvents { evs: RefCell::new(Vec::new()) };
-        run_turn(&model, &mut ctx, &mut cached, None, &mut media_cache, n_ctx, &req2, &sink2, &cancel)
+        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut media_cache, n_ctx, &req2, &sink2, &cancel)
             .expect("run_turn short");
         let prefills2: Vec<(u32, u32)> = sink2
             .evs
@@ -7712,7 +7756,7 @@ mod media_prefill_e2e {
             params: GenParams { temperature: 0.0, max_tokens: 12, think: Some(false), ..Default::default() },
         };
         let sink = AllEvents { evs: RefCell::new(Vec::new()) };
-        run_turn(&model, &mut ctx, &mut cached, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel)
+        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel)
             .expect("run_turn media");
         let evs = sink.evs.into_inner();
         let prefills: Vec<(u32, u32)> = evs
@@ -7864,7 +7908,7 @@ pw.addEventListener("input",render);render();
         for step in 0..20 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 700, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((name, args)) = parse_tool_call(&raw) else {
                 eprintln!("--- step {step}: (no tool) {}", strip_think(&raw).chars().take(80).collect::<String>());
@@ -8024,7 +8068,7 @@ document.getElementById("submit").addEventListener("click",function(){
         for step in 0..18 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 900, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((name, args)) = parse_tool_call(&raw) else {
                 eprintln!("--- step {step}: FINAL: {}", strip_think(&raw).chars().take(100).collect::<String>());
@@ -8207,7 +8251,7 @@ mod visual_verify_e2e {
         for step in 0..10 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 500, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((name, args)) = parse_tool_call(&raw) else {
                 final_text = strip_think(&raw);
@@ -8366,7 +8410,7 @@ document.getElementById("check").addEventListener("click",function(){
         for step in 0..14 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.2, max_tokens: 600, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((name, args)) = parse_tool_call(&raw) else {
                 eprintln!("--- step {step}: FINAL: {}", strip_think(&raw).chars().take(90).collect::<String>());
@@ -8498,7 +8542,7 @@ mod real_scenarios_e2e {
         for step in 0..max_steps {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.25, max_tokens: 900, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(model, &mut ctx, &mut cached, Some(mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(model, &mut ctx, &mut cached, &mut 0.0, Some(mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((tname, args)) = parse_tool_call(&raw) else { final_text = strip_think(&raw); eprintln!("  [{name}] s{step} FINAL: {}", final_text.chars().take(90).collect::<String>()); break; };
             eprintln!("  [{name}] s{step}: {tname} {}", args.to_string().chars().take(120).collect::<String>());

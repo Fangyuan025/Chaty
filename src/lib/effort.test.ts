@@ -21,6 +21,8 @@ describe("effortLabel", () => {
     for (const ladder of [
       ["low", "medium", "xhigh"],
       ["low", "medium", "high", "xhigh"],
+      // Raon-1 mini's, steered by the engine rather than its template.
+      ["low", "medium", "high", "xhigh", "max"],
     ]) {
       const labels = ladder.map((r) => effortLabel(r, zh));
       expect(new Set(labels).size).toBe(ladder.length);
@@ -101,6 +103,13 @@ describe("clampRung", () => {
       expect(qwen).toContain(clampRung(qwen, remembered));
       expect(four).toContain(clampRung(four, remembered));
     }
+  });
+
+  test("carries Raon-1 mini's top rung to the top of a shorter ladder", () => {
+    const raon = ["low", "medium", "high", "xhigh", "max"];
+    for (const r of raon) expect(clampRung(raon, r)).toBe(r);
+    expect(clampRung(four, "max")).toBe("xhigh");
+    expect(clampRung(qwen, "max")).toBe("xhigh");
   });
 
   test("leaves a model without a ladder alone", () => {

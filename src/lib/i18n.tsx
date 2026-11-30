@@ -173,6 +173,8 @@ export const T = {
   effortMedium: { zh: "中", en: "Medium", pt: "Médio" },
   effortHigh: { zh: "高", en: "High", pt: "Alto" },
   effortXhigh: { zh: "最高", en: "Highest", pt: "Máximo" },
+  // Raon-1 mini's top rung: its thinking left unsteered, as long as it goes.
+  effortMax: { zh: "不设限", en: "Unlimited", pt: "Sem limite" },
   effortHint: {
     zh: "该模型原生支持思考档位：低更快，高更周全（模型默认高）。",
     en: "This model has native reasoning-effort levels: low is faster, high is more thorough (the model's own default).",

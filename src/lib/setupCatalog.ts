@@ -143,6 +143,24 @@ export const SETUP_MODELS: SetupModel[] = [
     ],
   },
   {
+    id: "raon-1-mini",
+    kind: "chat",
+    name: "Raon-1 mini",
+    maker: "KRAFTON · 29B MoE",
+    bestZh: "数学与难题推理突出，思考深浅五档可调，韩语和英语都好",
+    bestEn: "Strong at maths and hard reasoning, with five depths of thinking to choose from, good in Korean and English",
+    caps: ["think", "code", "multi"],
+    // Its rungs are steering vectors the engine applies; 24 tokens a second
+    // on an M4 Pro, below the MoE models that answer faster.
+    rank: 86,
+    builds: [
+      gguf("KRAFTON/Raon-1-mini-gguf", "IQ4_XS", 16.2),
+      gguf("KRAFTON/Raon-1-mini-gguf", "Q4_K_M", 19.7),
+      gguf("KRAFTON/Raon-1-mini-gguf", "Q5_K_M", 22.2),
+      gguf("KRAFTON/Raon-1-mini-gguf", "Q6_K", 25.8),
+    ],
+  },
+  {
     id: "bonsai-2.5-27b",
     kind: "chat",
     name: "Ternary Bonsai 2.5 27B",

@@ -15,6 +15,7 @@ export function effortLabel(rung: string, t: (key: TKey) => string): string {
     medium: "effortMedium",
     high: "effortHigh",
     xhigh: "effortXhigh",
+    max: "effortMax",
   };
   const key = keys[rung];
   return key ? t(key) : rung;
@@ -62,7 +63,7 @@ export function intensityOf(levels: string[], rung: string): "off" | "low" | "no
  */
 export function clampRung(levels: string[], rung: string): string {
   if (levels.length === 0 || levels.includes(rung)) return rung;
-  const ladder = ["low", "medium", "high", "xhigh"];
+  const ladder = ["low", "medium", "high", "xhigh", "max"];
   const from = ladder.indexOf(rung);
   return levels[from < 0 ? levels.length - 1 : Math.min(from, levels.length - 1)];
 }
