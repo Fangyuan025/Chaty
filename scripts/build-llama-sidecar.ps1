@@ -17,6 +17,22 @@ $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
 function Test-Optional($c) {
   (git -C $script:sub log -1 --format="%(trailers:key=Chaty-Carry,valueonly)" $c | Out-String).Trim() -eq "optional"
 }
+# A cherry-pick stopped only on files under tests/ — which a pack does not
+# build (LLAMA_BUILD_TESTS is off) — goes on with upstream's copies of them.
+function Complete-TestsOnly {
+  $u = @(git -C $script:sub diff --name-only --diff-filter=U | Where-Object { $_ })
+  if ($u.Count -eq 0 -or @($u | Where-Object { -not $_.StartsWith("tests/") }).Count -gt 0) { return $false }
+  foreach ($f in $u) {
+    git -C $script:sub checkout --ours -- $f 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { git -C $script:sub rm -q -- $f | Out-Null }
+    git -C $script:sub add -- $f 2>$null | Out-Null
+  }
+  $env:GIT_EDITOR = "true"
+  git -C $script:sub -c user.name=chaty -c user.email=chaty@localhost cherry-pick --continue | Out-Null
+  $ok = $LASTEXITCODE -eq 0
+  Remove-Item Env:GIT_EDITOR
+  return $ok
+}
 # Carry the pin's commits onto $base, leaving out the ones in $leave. Each is
 # cherry-picked with -x, so a carried commit names the one it came from.
 function Invoke-Carry($leave) {
@@ -32,7 +48,12 @@ function Invoke-Carry($leave) {
     git -C $script:sub apply --reverse --check $patch 2>$null
     if ($LASTEXITCODE -eq 0) { Write-Host "llama.cpp: $what — upstream has it"; continue }
     git -C $script:sub -c user.name=chaty -c user.email=chaty@localhost cherry-pick -x $c | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    $picked = $LASTEXITCODE -eq 0
+    if (-not $picked -and (Complete-TestsOnly)) {
+      Write-Host "llama.cpp: carried $what — its tests left as upstream's"
+      continue
+    }
+    if (-not $picked) {
       if (-not (Test-Optional $c)) { throw "$what does not apply to llama.cpp $env:CHATY_LLAMA_REV" }
       git -C $script:sub cherry-pick --abort
       Write-Host "llama.cpp: left out $what — does not apply, optional"

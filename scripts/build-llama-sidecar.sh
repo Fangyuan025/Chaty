@@ -14,6 +14,20 @@ cd "$ROOT/src-tauri"
 optional() {
   [[ "$(git -C "$SUB" log -1 --format='%(trailers:key=Chaty-Carry,valueonly)' "$1" | tr -d '[:space:]')" == optional ]]
 }
+# A cherry-pick stopped only on files under tests/ — which a pack does not
+# build (LLAMA_BUILD_TESTS is off) — goes on with upstream's copies of them.
+# SenseNova Loop's test lines met MiniCPM5 MoE's (b12845), and every carried
+# architecture after it was left out with it.
+tests_only() {
+  local u f
+  u=$(git -C "$SUB" diff --name-only --diff-filter=U)
+  [[ -n "$u" ]] && ! grep -qv '^tests/' <<< "$u" || return 1
+  for f in $u; do
+    git -C "$SUB" checkout --ours -- "$f" 2>/dev/null || git -C "$SUB" rm -q -- "$f"
+    git -C "$SUB" add -- "$f" 2>/dev/null || true
+  done
+  GIT_EDITOR=true git -C "$SUB" -c user.name=chaty -c user.email=chaty@localhost cherry-pick --continue >/dev/null
+}
 # Carry the pin's commits onto $BASE, leaving out the ones named in $1. Each is
 # cherry-picked with -x, so a carried commit names the one it came from.
 carry() {
@@ -27,6 +41,8 @@ carry() {
       echo "llama.cpp: $what — upstream has it"
     elif git -C "$SUB" -c user.name=chaty -c user.email=chaty@localhost cherry-pick -x "$C" >/dev/null; then
       echo "llama.cpp: carried $what"
+    elif tests_only; then
+      echo "llama.cpp: carried $what — its tests left as upstream's"
     elif optional "$C"; then
       git -C "$SUB" cherry-pick --abort
       echo "llama.cpp: left out $what — does not apply, optional"
