@@ -1,4 +1,5 @@
 import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { IS_MAC, MOD } from "../lib/modKey";
 import { imeEnter } from "../lib/ime";
 import { createPortal } from "react-dom";
 import { LANGS, agentLang, useI18n } from "../lib/i18n";
@@ -376,7 +377,6 @@ function catGroupsFor(mode: "chat" | "image" | "music"): CatId[][] {
 }
 
 /** Modifier-key glyph for the current platform (send-shortcut labels). */
-const MOD_KEY = /mac/i.test(navigator.platform ?? navigator.userAgent) ? "⌘" : "Ctrl +";
 
 
 
@@ -1223,7 +1223,7 @@ export function SettingsPanel({
   // model is loaded, so both model categories show these rows.
   const modelLibraryRows = (
     <>
-      <SetRow label={t("modelsFolder")} hint={t("modelsFolderHint")}>
+      <SetRow label={t("modelsFolder")} hint={t(IS_MAC ? "modelsFolderHint" : "modelsFolderHintGguf")}>
         {/* Three independent actions, not a choice between three
             states — `lang-switch` would draw them as one segmented
             control with an active segment, which is a lie about what
@@ -1365,7 +1365,7 @@ export function SettingsPanel({
               <SetRow label={t("setSendKey")} hint={t("setSendKeyHint")}>
                 <div className="lang-switch">
                   <button type="button" className={value.sendKey === "enter" ? "active" : ""} onClick={() => set("sendKey", "enter")}>Enter</button>
-                  <button type="button" className={value.sendKey === "modEnter" ? "active" : ""} onClick={() => set("sendKey", "modEnter")}>{MOD_KEY} Enter</button>
+                  <button type="button" className={value.sendKey === "modEnter" ? "active" : ""} onClick={() => set("sendKey", "modEnter")}>{IS_MAC ? "⌘ Enter" : `${MOD}Enter`}</button>
                 </div>
               </SetRow>
               <SetRow label={t("setAutoTitle")} hint={t("setAutoTitleHint")}>

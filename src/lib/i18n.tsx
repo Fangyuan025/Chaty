@@ -1115,6 +1115,12 @@ export const T = {
     zh: "放入 GGUF 文件或 MLX 模型文件夹即可被识别。更改位置后只读取新目录",
     en: "Drop GGUF files or MLX model folders here to make them available. Changing the location makes it the only folder read", pt: "Arraste arquivos GGUF ou pastas de modelo MLX aqui para disponibilizá-los. Alterar o local faz dele a única pasta lida"
   },
+  // Windows and Linux: MLX runs only on a Mac, so the hint does not offer it.
+  modelsFolderHintGguf: {
+    zh: "放入 GGUF 文件即可被识别。更改位置后只读取新目录",
+    en: "Drop GGUF files here to make them available. Changing the location makes it the only folder read",
+    pt: "Arraste arquivos GGUF aqui para disponibilizá-los. Alterar o local faz dele a única pasta lida",
+  },
   modelsDirHintToast: {
     zh: "将模型文件放入此文件夹后，重新打开模型选择器即可看到",
     en: "Drop model files into this folder, then reopen the model picker to see them", pt: "Arraste arquivos de modelo para esta pasta, depois reabra o seletor de modelos para vê-los"
