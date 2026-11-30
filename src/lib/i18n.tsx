@@ -1278,11 +1278,6 @@ export const T = {
   setupDownload: { zh: "下载", en: "Download", pt: "Baixar" },
   setupLoad: { zh: "加载此模型", en: "Load this model", pt: "Carregar este modelo" },
   setupStoreLink: { zh: "想用社区的其他模型？去模型商店逛逛", en: "Want other community models? Browse the model store", pt: "Procurando modelos da comunidade? Explore a loja de modelos" },
-  setupFoot: {
-    zh: "只列出在 Chaty 上逐项实测过的模型：对话模板、工具调用、思考开关和缓存复用都验证通过。规模、量化和格式按本机内存挑选，下载自 Hugging Face，存入应用的 models 文件夹。",
-    en: "Only models checked end to end in Chaty — template, tool calls, thinking switch and cache reuse. Size, quantization and format are chosen for this machine's memory; downloaded from Hugging Face into the app's models folder.",
-    pt: "Apenas modelos verificados de ponta a ponta no Chaty — template, chamadas de ferramenta, modo de raciocínio e reuso de cache. Tamanho, quantização e formato escolhidos para a memória desta máquina; baixados do Hugging Face para a pasta de modelos.",
-  },
   suMemory: { zh: "模型可用内存约 {n} GB", en: "≈ {n} GB for a model", pt: "≈ {n} GB para um modelo" },
   suUnified: { zh: "{n} GB 统一内存", en: "{n} GB unified memory", pt: "{n} GB de memória unificada" },
   suRam: { zh: "{n} GB 内存", en: "{n} GB RAM", pt: "{n} GB de RAM" },

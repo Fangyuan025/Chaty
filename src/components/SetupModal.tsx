@@ -279,7 +279,6 @@ export function SetupModal({
           )}
         </div>
         <div className="setup-foot">
-          {t("setupFoot")}
           <button className="setup-store-link" type="button" onClick={onOpenStore}>
             {t("setupStoreLink")} →
           </button>
