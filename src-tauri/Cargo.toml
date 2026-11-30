@@ -99,7 +99,7 @@ sysinfo = "0.32"
 # in the tree transitively — zero new weight).
 chrono = "0.4"
 encoding_rs = "0.8"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 scraper = "0.23"
 percent-encoding = "2"
