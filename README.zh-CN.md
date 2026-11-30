@@ -99,7 +99,7 @@
 
 <sub>Chaty 直接输出，未经修图；Apple M4 Pro，48 GB 内存。</sub>
 
-- **主流的模型家族**——Qwen-Image 2.1 及其 Turbo、Z-Image、FLUX.3 Image Klein、FLUX.2、MiniMax-H3-Image、Krea 2、MOSS-Image、ERNIE-Image、FLUX.1、Chroma、Stable Diffusion，以及更多。
+- **主流的模型家族**——Qwen-Image 2.1 及其 Turbo、Z-Image、FLUX.3 Image Klein、FLUX.2、FIBO 2.0、MiniMax-H3-Image、Krea 2、MOSS-Image、ERNIE-Image、FLUX.1、Chroma、Stable Diffusion，以及更多。
 - **配套文件，自动找齐**——文生图 GGUF 只包含去噪模型；从商店下载时 VAE 和文本编码器一并下好，已有的模型会在旁边找到它们，缺的一键下载。
 - **从一张图接着画**——下一轮可以从任何一张图开始；支持改图的模型会把它当参考，只改你说的地方。
 - **连同配方一起保存**——PNG 里写着提示词和参数，按日期存放。
@@ -117,7 +117,7 @@
 
 <sub>一首 YuE2 歌曲沿用原旋律、换了曲风重新编排——歌词是你这一轮的输入，作品是可以播放、拖动、框选的波形。</sub>
 
-- **audio.cpp 支持的家族** —— YuE2（歌词直接变成整首歌，人声和伴奏一起生成）、MiniMax Music 3、ACE-Step 1.5、HeartMuLa、Stable Audio 3 和 MiDashengLM-Gen，使用 [audio.cpp](https://github.com/0xShug0/audio.cpp) 的 GGUF 包。Chaty 会在模型旁边找到包里的其他文件——VAE、配置、分词器、多文件模型的其余部分——缺的一键下载。
+- **audio.cpp 支持的家族** —— YuE2（歌词直接变成整首歌，人声和伴奏一起生成）、MiniMax Music 3、ACE-Step 1.5、HeartMuLa、Stable Audio 3、Magenta RealTime 2 和 MiDashengLM-Gen，使用 [audio.cpp](https://github.com/0xShug0/audio.cpp) 的 GGUF 包。Chaty 会在模型旁边找到包里的其他文件——VAE、配置、分词器、多文件模型的其余部分——缺的一键下载。
 - **自己写词，或者不写** —— 用段落标签写歌词，交给模型自由发挥，或者直接要纯音乐；曲风用几句话描述即可。
 - **从一首接着改** —— 每个家族有自己的多轮修改：YuE2 可以沿用原旋律改编，或从任意一秒开始续写；ACE-Step 可以重绘某一段，或换风格翻唱；Stable Audio 可以做变奏，或重新填充某一段。
 - **所有参数都能调，默认走推荐值** —— 常用的在输入框下方，其余在设置里，每一项都能单独恢复推荐值。
@@ -144,7 +144,7 @@
 
 | | |
 |---|---|
-| **说它自己的方言** | 工具调用按每个模型训练时用的格式来教、来读——XML、JSON、Gemma、LFM、K2、GLM、MiniCPM——从它的聊天模板里读出来，而不是想当然。 |
+| **说它自己的方言** | 工具调用按每个模型训练时用的格式来教、来读——XML、JSON、Gemma、LFM、K2、GLM、MiniCPM、GigaChat——从它的聊天模板里读出来，而不是想当然。 |
 | **改得上去** | 修改在模型还在写的时候就和文件逐行比对。抄错了空格、转义或带上了行号，只要文件里恰好只有一处对得上，照样改得上去。 |
 | **错在哪一步，就在哪一步纠正** | 重复调用、空参数、计划写了却不动手，都在发生的那一步被发现，纠正时把模型自己写的那一行原样给它看。 |
 | **红着的构建不算完成** | 自上次测试通过以来的改动，验证过才允许一轮结束。 |
@@ -166,6 +166,10 @@
 | MiniCPM5 · LFM 2.5 | 各自家族的工具调用格式 |
 | Inkling 2 · 2 Mini | 思考档位、它自己的工具调用块与看图，两个引擎都支持 |
 | SenseNova Loop | 思考开关、工具调用与看图 |
+| GigaChat 4 | 推理开关与它自己的工具调用格式，两个引擎都支持 |
+| Ternary Bonsai 2.5 | 27B 模型装进 8 GB，思考、工具调用与看图，两个引擎都支持 |
+| Aion 1.0 Instruct | 它的工具调用，两个引擎都支持 |
+| Raon-1 mini | 低到不设限五档思考深度，由引擎内的 steering 施加 |
 | Olala v1.0 mini | 思考档位与它自己的工具调用频道 |
 | Spark-X2.6 · flint | 思考开关与 `arg_key` 工具调用，两个引擎都支持 |
 | Raon-1 · Dory · Maxwell-V1 | llama.cpp 尚未合并的架构，由 Chaty 的引擎携带；Dory 也支持 MLX |
@@ -237,7 +241,7 @@ MLX、文生图与文生音乐引擎是单独的辅助程序——`scripts/build
 | 界面 | React 19 · Vite · react-markdown · KaTeX · Mermaid |
 | 语言模型 | llama.cpp（Metal / Vulkan）跑在 `chaty-llama` 辅助进程中，经 `llama-cpp-2` 调用 · Apple Silicon 上 MLX 经 `mlx-swift-lm` 跑在 `chaty-mlx` 辅助进程中 · 模型自带模板与内置渲染不一致时用 minijinja 渲染 |
 | 文生图 | `chaty-sd` 辅助进程中的 stable-diffusion.cpp · Apple Silicon 上 MLX 文生图模型（mflux 存档）跑在 `chaty-mlx` 辅助进程中 |
-| 文生音乐 | `chaty-audio` 辅助进程中的 audio.cpp —— YuE2、MiniMax Music 3、ACE-Step 1.5、HeartMuLa、Stable Audio 3、MiDashengLM-Gen |
+| 文生音乐 | `chaty-audio` 辅助进程中的 audio.cpp —— YuE2、MiniMax Music 3、ACE-Step 1.5、HeartMuLa、Stable Audio 3、Magenta RealTime 2、MiDashengLM-Gen |
 | 语音 | `sherpa-rs`（ONNX Runtime，CPU）——Whisper、Kokoro-82M，以及一个 VITS 中文音色 |
 | 知识库 | bge-m3 向量 + BM25 · RRF / MMR 混合检索 · SQLite 向量库 |
 | 存储 | SQLite——对话、会话、全文搜索 |

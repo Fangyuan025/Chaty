@@ -99,7 +99,7 @@ Load a text-to-image model and the whole app becomes an image studio: sessions t
 
 <sub>Straight out of Chaty, unedited, on an Apple M4 Pro with 48 GB.</sub>
 
-- **The families that matter** — Qwen-Image 2.1 and its Turbo, Z-Image, FLUX.3 Image Klein, FLUX.2, MiniMax-H3-Image, Krea 2, MOSS-Image, ERNIE-Image, FLUX.1, Chroma, Stable Diffusion, and more.
+- **The families that matter** — Qwen-Image 2.1 and its Turbo, Z-Image, FLUX.3 Image Klein, FLUX.2, FIBO 2.0, MiniMax-H3-Image, Krea 2, MOSS-Image, ERNIE-Image, FLUX.1, Chroma, Stable Diffusion, and more.
 - **The other files, found** — a text-to-image GGUF is only the denoiser; downloaded from the store, it comes with its VAE and text encoder, and one you already have finds them beside it or downloads the missing ones in one click.
 - **Keep going from a picture** — start the next round from any image; models that edit take it as a reference and change only what you ask.
 - **Saved with its recipe** — PNGs carry the prompt and settings inside, filed by date.
@@ -117,7 +117,7 @@ Load a text-to-music model and the whole app becomes a music studio, the way an 
 
 <sub>A YuE2 song rearranged on its own melody in a new style — the lyrics as your turn, the piece as a waveform to play, seek and select.</sub>
 
-- **The families audio.cpp runs** — YuE2 (lyrics to a whole song, voice and band together), MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3 and MiDashengLM-Gen, as [audio.cpp](https://github.com/0xShug0/audio.cpp)'s GGUF packages. Chaty finds a package's other files beside the model — a VAE, configs, a tokenizer, the parts of a multi-file model — or downloads the missing ones in one click.
+- **The families audio.cpp runs** — YuE2 (lyrics to a whole song, voice and band together), MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, Magenta RealTime 2 and MiDashengLM-Gen, as [audio.cpp](https://github.com/0xShug0/audio.cpp)'s GGUF packages. Chaty finds a package's other files beside the model — a VAE, configs, a tokenizer, the parts of a multi-file model — or downloads the missing ones in one click.
 - **Your lyrics, or none** — write lyrics with section tags, leave them to the model, or ask for an instrumental; the style is a few words of description.
 - **Keep going from a piece** — each family's own edits of an earlier round: YuE2 rearranges a piece on its own melody or continues it from any second, ACE-Step repaints a stretch or covers it in a new style, Stable Audio makes a variation or fills a stretch in again.
 - **Every setting, the recommended one first** — the common ones on the composer, the rest in Settings, each with its way back to the recommendation.
@@ -144,7 +144,7 @@ A frontier model can hold a workflow together on its own. A model that fits on y
 
 | | |
 |---|---|
-| **Its own dialect** | Tool calls are taught and read in the format each model was trained on — XML, JSON, Gemma, LFM, K2, GLM, MiniCPM — taken from its chat template, not assumed. |
+| **Its own dialect** | Tool calls are taught and read in the format each model was trained on — XML, JSON, Gemma, LFM, K2, GLM, MiniCPM, GigaChat — taken from its chat template, not assumed. |
 | **Edits that land** | An edit is checked against the file while it's still being written. A retyped line with the wrong spaces, escapes or line numbers still lands when exactly one place fits. |
 | **Slips caught at the step** | Repeated calls, empty arguments and plans left unexecuted are noticed where they happen, with a correction that shows the model what it wrote. |
 | **Nothing done on red** | Changes since the last passing run are verified before a turn may end. |
@@ -166,6 +166,10 @@ Any GGUF runs on llama.cpp (Metal, or Vulkan on NVIDIA, AMD and Intel); on Apple
 | MiniCPM5 · LFM 2.5 | Each family's own tool-call format |
 | Inkling 2 · 2 Mini | Its effort ladder, its own tool-call blocks and vision, on both engines |
 | SenseNova Loop | Thinking on or off, tool calls and vision |
+| GigaChat 4 | Reasoning on or off and its own tool calls, on both engines |
+| Ternary Bonsai 2.5 | A 27B model in 8 GB, with thinking, tool calls and vision, on both engines |
+| Aion 1.0 Instruct | Its tool calls, on both engines |
+| Raon-1 mini | Its five rungs of thinking, low to max, steered inside the engine |
 | Olala v1.0 mini | Its effort ladder and its own tool-call channel |
 | Spark-X2.6 · flint | Thinking on or off and `arg_key` tool calls, on both engines |
 | Raon-1 · Dory · Maxwell-V1 | Architectures llama.cpp has not merged yet, carried in Chaty's engine; Dory on MLX too |
@@ -237,7 +241,7 @@ The MLX, image and music engines are separate helpers — `scripts/build-mlx-sid
 | Interface | React 19 · Vite · react-markdown · KaTeX · Mermaid |
 | Language models | llama.cpp (Metal / Vulkan) in the `chaty-llama` helper, through `llama-cpp-2` · MLX through `mlx-swift-lm` in the `chaty-mlx` helper on Apple Silicon · chat templates rendered with minijinja where a model's own differs |
 | Image models | stable-diffusion.cpp in the `chaty-sd` helper · MLX image models (mflux saves) in the `chaty-mlx` helper on Apple Silicon |
-| Music models | audio.cpp in the `chaty-audio` helper — YuE2, MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, MiDashengLM-Gen |
+| Music models | audio.cpp in the `chaty-audio` helper — YuE2, MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, Magenta RealTime 2, MiDashengLM-Gen |
 | Voice | `sherpa-rs` (ONNX Runtime, CPU) — Whisper, Kokoro-82M, and a VITS Chinese voice |
 | Knowledge base | bge-m3 embeddings + BM25 · hybrid RRF / MMR retrieval · SQLite vector store |
 | Storage | SQLite — conversations, sessions, full-text search |

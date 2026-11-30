@@ -1,5 +1,81 @@
 # Changelog
 
+## v2.4.4 — Right fit (2026-11-29)
+
+### Set up for me, made again
+
+- **Picks for this computer, from the models Chaty runs best.** Set up for
+  me reads how much memory the computer can give a model — a Mac's unified
+  memory, a graphics card's own, or half the RAM without one — and leads
+  with the one that suits it best, the others that fit beneath it: for chat
+  and code, for pictures and for music, each on a tab of its own. A card
+  says in a line what its model is best at, what it can do — code, pictures,
+  thinking, Chinese, many languages, long documents, speed — and how much of
+  the memory it will take. Each comes in the sizes and quantisations that
+  fit, the largest that leaves room chosen for you and the others a click
+  away; on a Mac, the MLX builds are in the same list.
+- **Only models Chaty has run end to end are offered**: their templates,
+  tool calls, thinking switch and cache reuse checked here, on both engines
+  where both run them. They download from Hugging Face as the store does,
+  with their progress on the card and in the store alike, and a model
+  already downloaded loads from its card. Anything else is a click away in
+  the store.
+
+### New models
+
+- **GigaChat 4** (Sber's 37B mixture of experts) runs on llama.cpp and on
+  MLX: reasoning on or off, its own tool calls in Code mode, and each turn
+  reuses the last.
+- **Aion 1.0 Instruct** (Microsoft, 2.3B) runs on both engines, with its
+  tool calls.
+- **Raon-1 mini** (KRAFTON's 29B mixture of experts) runs from its release
+  GGUFs, which llama.cpp does not read yet, with its five rungs of thinking —
+  low to max, steered inside the engine as its makers' own server does — in
+  the thinking menu. A different rung, or thinking switched, reads the
+  conversation again: the cache was read at the other one.
+- **Ternary Bonsai 2.5 27B** — a 27B model in 8 GB — runs from its Q2_0
+  GGUF and its 2-bit MLX build, with thinking, tool calls and pictures. The
+  store no longer offers its PQ2_0 and PTQ1_0 files, which only its makers'
+  fork of llama.cpp reads, and offers the file with a multi-token-prediction
+  head as a choice of its own.
+- **FIBO 2.0** draws on the image engine. Dev draws, at real CFG, and edits
+  a picture you give it once Qwen3-VL's vision projector is beside it; Edit
+  Turbo edits in four steps.
+- **Magenta RealTime 2** makes instrumental music from a few words of
+  style, 2 seconds to 5 minutes of it; the small model makes 10 seconds in 6
+  on an M4 Pro. The music engine moves to audio.cpp 8536575.
+
+### Fixes
+
+- **Qwen3.8's templates reuse the last turn with thinking on.** The
+  templates of the Qwen3.8 family — unsloth's Qwen3.8 GGUFs and Bonsai
+  2.5's among them — read a past thought only from its own field, while
+  Chaty handed it back inside the reply, so with thinking on each turn read
+  the whole conversation again. The thought now goes back in its field: on
+  Bonsai 2.5, 79–95% of each turn is reused instead of none.
+- **On MLX, a model whose template opens its thought without a newline** —
+  GigaChat 4's — no longer reads the whole conversation again each turn with
+  thinking on.
+- **A picture no longer stays at "Loading weights" until it is done.** Since
+  the image engine update of November 28, stable-diffusion.cpp loads a
+  model's weights with its first picture and no longer names its stages in
+  its log; Chaty now follows the engine's own report of them, so the first
+  picture shows its weights loading, and every picture its steps, with
+  seconds per step and the time left, and its decoding.
+- **One click no longer downloads two models.** A repository with two
+  models side by side in the same quantisations — FIBO 2.0's Dev and Edit
+  Turbo — listed each quantisation once, and getting it brought both; each
+  is now a choice of its own, named after its model. Files no ggml engine
+  reads, such as ConvRot's `_Q8_CR`, are not offered.
+- **A draft model is no longer taken for the model.** Gemma 4's Q8_0
+  downloaded its multi-token-prediction head as a second part of the model,
+  and could load that instead; Inkling 2's 0.5 GB draft was offered as a
+  "Q8_0" of its own. Files made for speculative decoding are no longer
+  listed.
+- **A template's comments no longer decide what its model can do**: Aion's,
+  which mentions thinking only in a comment, had it taken for a model that
+  thinks.
+
 ## v2.4.3 — Steady hands (2026-11-16)
 
 ### The model knows where it is

@@ -99,7 +99,7 @@ Carregue um modelo de texto para imagem e o app inteiro vira um estúdio: sessõ
 
 <sub>Direto do Chaty, sem edição, num Apple M4 Pro com 48 GB.</sub>
 
-- **As famílias que importam** — Qwen-Image 2.1 e seu Turbo, Z-Image, FLUX.3 Image Klein, FLUX.2, MiniMax-H3-Image, Krea 2, MOSS-Image, ERNIE-Image, FLUX.1, Chroma, Stable Diffusion e mais.
+- **As famílias que importam** — Qwen-Image 2.1 e seu Turbo, Z-Image, FLUX.3 Image Klein, FLUX.2, FIBO 2.0, MiniMax-H3-Image, Krea 2, MOSS-Image, ERNIE-Image, FLUX.1, Chroma, Stable Diffusion e mais.
 - **Os outros arquivos, encontrados** — um GGUF de texto para imagem contém só o denoiser; baixado da loja, ele vem com o VAE e o codificador de texto, e um que você já tem os encontra ao lado ou baixa os que faltam com um clique.
 - **Continue a partir de uma imagem** — comece a próxima rodada de qualquer imagem; modelos que editam a usam como referência e mudam só o que você pedir.
 - **Salva com a receita** — PNGs levam o prompt e as configurações dentro, organizados por data.
@@ -117,7 +117,7 @@ Carregue um modelo de texto para música e o app inteiro vira um estúdio de mú
 
 <sub>Uma canção do YuE2 rearranjada sobre a própria melodia num estilo novo — a letra como a sua vez, a peça como uma forma de onda para tocar, avançar e selecionar.</sub>
 
-- **As famílias que o audio.cpp roda** — YuE2 (letra virando uma música inteira, voz e banda juntas), MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3 e MiDashengLM-Gen, como pacotes GGUF do [audio.cpp](https://github.com/0xShug0/audio.cpp). O Chaty encontra os outros arquivos do pacote ao lado do modelo — um VAE, configurações, um tokenizador, as partes de um modelo de vários arquivos — ou baixa os que faltam num clique.
+- **As famílias que o audio.cpp roda** — YuE2 (letra virando uma música inteira, voz e banda juntas), MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, Magenta RealTime 2 e MiDashengLM-Gen, como pacotes GGUF do [audio.cpp](https://github.com/0xShug0/audio.cpp). O Chaty encontra os outros arquivos do pacote ao lado do modelo — um VAE, configurações, um tokenizador, as partes de um modelo de vários arquivos — ou baixa os que faltam num clique.
 - **Sua letra, ou nenhuma** — escreva a letra com marcações de seção, deixe-a para o modelo ou peça uma instrumental; o estilo é uma descrição em poucas palavras.
 - **Continue a partir de uma peça** — as edições de cada família sobre uma rodada anterior: o YuE2 rearranja uma peça sobre a própria melodia ou a continua de qualquer segundo, o ACE-Step repinta um trecho ou faz um cover em outro estilo, o Stable Audio faz uma variação ou preenche um trecho de novo.
 - **Todas as configurações, a recomendada primeiro** — as comuns no compositor, o resto nas Configurações, cada uma com seu caminho de volta à recomendação.
@@ -144,7 +144,7 @@ Um modelo de fronteira segura um fluxo de trabalho sozinho. Um modelo que cabe n
 
 | | |
 |---|---|
-| **O dialeto de cada um** | Chamadas de ferramenta são ensinadas e lidas no formato em que cada modelo foi treinado — XML, JSON, Gemma, LFM, K2, GLM, MiniCPM — tirado do template de chat dele, não presumido. |
+| **O dialeto de cada um** | Chamadas de ferramenta são ensinadas e lidas no formato em que cada modelo foi treinado — XML, JSON, Gemma, LFM, K2, GLM, MiniCPM, GigaChat — tirado do template de chat dele, não presumido. |
 | **Edições que pegam** | Uma edição é conferida contra o arquivo enquanto ainda está sendo escrita. Uma linha copiada com espaços, escapes ou números de linha errados ainda entra quando exatamente um lugar combina. |
 | **Deslizes pegos no passo** | Chamadas repetidas, argumentos vazios e planos não executados são notados onde acontecem, com uma correção que mostra ao modelo o que ele escreveu. |
 | **Nada concluído no vermelho** | O que mudou desde a última execução aprovada é verificado antes de a rodada poder terminar. |
@@ -166,6 +166,10 @@ Qualquer GGUF roda no llama.cpp (Metal, ou Vulkan em NVIDIA, AMD e Intel); no Ap
 | MiniCPM5 · LFM 2.5 | O formato de chamada de cada família |
 | Inkling 2 · 2 Mini | Seus níveis de esforço, seus próprios blocos de chamada e visão, nos dois motores |
 | SenseNova Loop | Raciocínio ligado ou desligado, chamadas de ferramenta e visão |
+| GigaChat 4 | Raciocínio ligado ou desligado e suas próprias chamadas de ferramenta, nos dois motores |
+| Ternary Bonsai 2.5 | Um modelo de 27B em 8 GB, com raciocínio, chamadas de ferramenta e visão, nos dois motores |
+| Aion 1.0 Instruct | Suas chamadas de ferramenta, nos dois motores |
+| Raon-1 mini | Seus cinco níveis de raciocínio, de baixo a sem limite, aplicados dentro do motor |
 | Olala v1.0 mini | Seus níveis de esforço e seu próprio canal de chamadas |
 | Spark-X2.6 · flint | Raciocínio ligado ou desligado e chamadas `arg_key`, nos dois motores |
 | Raon-1 · Dory · Maxwell-V1 | Arquiteturas que o llama.cpp ainda não integrou, levadas no motor do Chaty; Dory também no MLX |
@@ -237,7 +241,7 @@ Os motores MLX, de imagem e de música são auxiliares separados — `scripts/bu
 | Interface | React 19 · Vite · react-markdown · KaTeX · Mermaid |
 | Modelos de linguagem | llama.cpp (Metal / Vulkan) no auxiliar `chaty-llama`, via `llama-cpp-2` · MLX via `mlx-swift-lm` no auxiliar `chaty-mlx` no Apple Silicon · templates de chat renderizados com minijinja quando o do modelo difere |
 | Modelos de imagem | stable-diffusion.cpp no auxiliar `chaty-sd` · modelos de imagem MLX (pastas do mflux) no auxiliar `chaty-mlx` no Apple Silicon |
-| Modelos de música | audio.cpp no auxiliar `chaty-audio` — YuE2, MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, MiDashengLM-Gen |
+| Modelos de música | audio.cpp no auxiliar `chaty-audio` — YuE2, MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, Magenta RealTime 2, MiDashengLM-Gen |
 | Voz | `sherpa-rs` (ONNX Runtime, CPU) — Whisper, Kokoro-82M e uma voz chinesa VITS |
 | Base de conhecimento | Embeddings bge-m3 + BM25 · busca híbrida RRF / MMR · armazenamento vetorial em SQLite |
 | Armazenamento | SQLite — conversas, sessões, busca em texto completo |
