@@ -367,7 +367,9 @@ jobs:
             picture shows its steps and decoding again instead of "Loading weights" throughout, on
             the image engine updated since November 28. The store no longer downloads two models
             for one choice, nor takes a speculative-decoding draft for the model. A page's picture
-            in chat no longer stays grey: it waits for the page's loader to go.
+            in chat no longer stays grey: it waits for the page's loader to go. A Windows laptop's
+            built-in graphics are read as shared memory, not a 128 MB card, so Set up for me offers
+            it models again, and every error reads in the interface's language alone.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

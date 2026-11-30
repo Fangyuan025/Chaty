@@ -6,7 +6,8 @@
 
 - **Picks for this computer, from the models Chaty runs best.** Set up for
   me reads how much memory the computer can give a model — a Mac's unified
-  memory, a graphics card's own, or half the RAM without one — and leads
+  memory, a graphics card's own, or half the RAM without one or with
+  graphics built into the processor — and leads
   with the one that suits it best, the others that fit beneath it: for chat
   and code, for pictures and for music, each on a tab of its own. A card
   says in a line what its model is best at, what it can do — code, pictures,
@@ -83,6 +84,17 @@
   the end is left out of the picture), a question is answered as if by
   someone who said yes, and a picture with nothing in it is made again next
   time rather than kept. Pictures made before are made again.
+- **A Windows laptop's built-in graphics are no longer taken for a graphics
+  card.** Windows named no GPU integrated or discrete, so an Intel or AMD
+  processor's graphics, with 128 or 512 MB set aside, counted as a card with
+  that much memory of its own: Set up for me found nothing that fit, and the
+  store called every model a partial offload. They are read as the shared
+  memory they are, and the hardware panel names them so.
+- **Every error reads in one language.** Six — a PDF with no text layer, a
+  scan the vision model could not read, a document too large to index, a
+  folder that is not an MLX model, a model whose output came out blank, and
+  a run that ended mid-step — were written in Chinese and English at once;
+  they follow the interface language, as the rest do.
 
 ## v2.4.3 — Steady hands (2026-11-16)
 
