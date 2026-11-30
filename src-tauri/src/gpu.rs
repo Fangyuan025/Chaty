@@ -121,10 +121,38 @@ pub fn detect_gpu() -> Option<GpuInfo> {
                 .trim()
                 .to_string();
             if best.as_ref().map_or(true, |b| vram_mb > b.vram_mb) {
-                best = Some(GpuInfo { name, vram_mb, dedicated_vram_mb: None, kind: None });
+                let kind = windows_gpu_kind(vram_mb);
+                let dedicated_vram_mb = (kind == "discrete").then_some(vram_mb);
+                best = Some(GpuInfo { name, vram_mb, dedicated_vram_mb, kind: Some(kind.to_string()) });
             }
         }
         best.filter(|g| g.vram_mb > 0)
+    }
+}
+
+/// Whether a Windows adapter is a card of its own or part of the processor.
+/// DXGI says neither; what tells them apart is the memory set aside for it.
+/// A graphics processor built into an Intel chip reports 128 MiB of its own,
+/// an AMD one 512 MiB unless the firmware carves out more; a card has 1 GiB
+/// or more. An integrated GPU works from the system's memory — what a model
+/// it runs has to fit in — so counting its 128 MiB as VRAM had Set up for me
+/// find nothing that fits on such a laptop, and the store call every model a
+/// partial offload.
+#[cfg(windows)]
+fn windows_gpu_kind(dedicated_mb: u64) -> &'static str {
+    if dedicated_mb < 1024 { "integrated" } else { "discrete" }
+}
+
+#[cfg(all(test, windows))]
+mod windows_kind_tests {
+    use super::windows_gpu_kind;
+
+    #[test]
+    fn carve_outs_are_integrated_cards_are_discrete() {
+        assert_eq!(windows_gpu_kind(128), "integrated"); // Intel UHD / Iris Xe
+        assert_eq!(windows_gpu_kind(512), "integrated"); // AMD APU default
+        assert_eq!(windows_gpu_kind(1024), "discrete");
+        assert_eq!(windows_gpu_kind(8188), "discrete");
     }
 }
 

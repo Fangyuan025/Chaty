@@ -79,7 +79,13 @@ export function SetupModal({
 }) {
   const { t, lang } = useI18n();
   const [hw, setHw] = useState<HardwareInfo | null>(null);
-  const [mac, setMac] = useState(false);
+  const [mac] = useState(() => {
+    try {
+      return platform() === "macos";
+    } catch {
+      return false;
+    }
+  });
   const [kind, setKind] = useState<SetupKind>("chat");
   const [installed, setInstalled] = useState<ModelEntry[]>([]);
   const [picked, setPicked] = useState<Record<string, string>>({});
@@ -90,19 +96,17 @@ export function SetupModal({
 
   useEffect(() => {
     getHardwareInfo().then(setHw).catch(() => setHw(null));
-    try {
-      setMac(platform() === "macos");
-    } catch {
-      setMac(false);
-    }
     const refresh = () => void listModels().then(setInstalled).catch(() => {});
     refresh();
     return onDownloadDone(refresh);
   }, []);
 
   // Unified memory (macOS) reports the GPU's working set; a discrete GPU its
-  // VRAM; a machine without one half its RAM.
-  const budget = hw ? (hw.gpu?.vramMb ?? hw.ramMb / 2) / 1024 : null;
+  // VRAM; a machine without one — or with one built into the processor, whose
+  // own share is a few hundred MB of the system's — half its RAM.
+  const budget = hw
+    ? ((mac || hw.gpu?.kind === "discrete") && hw.gpu ? hw.gpu.vramMb : hw.ramMb / 2) / 1024
+    : null;
   const memLine = useMemo(() => {
     if (!hw) return "";
     const ram = Math.round(hw.ramMb / 1024);
@@ -119,7 +123,7 @@ export function SetupModal({
 
   const buildOf = (m: SetupModel): Build | null => {
     if (budget === null) return null;
-    const fits = buildsThatFit(m, budget);
+    const fits = buildsThatFit(m, budget, mac);
     return fits.find((b) => `${b.format}:${b.quant}:${b.repo}` === picked[m.id]) ?? defaultBuild(m, budget, mac);
   };
 
@@ -145,7 +149,7 @@ export function SetupModal({
   const card = (m: SetupModel, lead: boolean) => {
     const b = buildOf(m);
     if (!b || budget === null) return null;
-    const fits = buildsThatFit(m, budget);
+    const fits = buildsThatFit(m, budget, mac);
     const task: DlTask | undefined = downloads.find((d) => d.id === taskIdOf(b));
     const have = installedPath(b, installed) ?? (task?.state === "done" ? task.path ?? null : null);
     const need = runGb(m, b);

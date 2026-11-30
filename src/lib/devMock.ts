@@ -1093,6 +1093,14 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "get_hardware_info":
       // ?mem=16: a machine with that much memory (the Metal working set is
       // about three quarters of it), for the setup picks.
+      // ?os=windows: a desktop with a 12 GB card, or with ?gpu=igpu a laptop
+      // whose graphics are built into the processor (128 MB of its own).
+      if (OS === "windows") {
+        const ramMb = (MEM_GB || 32) * 1024;
+        return new URLSearchParams(window.location.search).get("gpu") === "igpu"
+          ? { cpu: "Intel Core Ultra 7 155H", cpuThreads: 22, ramMb, gpuBackend: "Vulkan", gpu: { name: "Intel(R) Arc(TM) Graphics", vramMb: 128, kind: "integrated" } }
+          : { cpu: "AMD Ryzen 7 7800X3D", cpuThreads: 16, ramMb, gpuBackend: "Vulkan", gpu: { name: "NVIDIA GeForce RTX 4070", vramMb: 12282, dedicatedVramMb: 12282, kind: "discrete" } };
+      }
       if (MEM_GB) {
         return { cpu: "Apple M-series", cpuThreads: 10, ramMb: MEM_GB * 1024, gpuBackend: "Metal", gpu: { name: "Apple M3", vramMb: Math.round(MEM_GB * 1024 * 0.75) } };
       }

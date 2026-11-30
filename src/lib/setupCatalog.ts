@@ -365,10 +365,10 @@ export function runGb(m: SetupModel, b: Build): number {
  *  the app), else the smallest that fits; an MLX build only where no GGUF
  *  fits. GGUF goes first everywhere — llama.cpp is the engine every family
  *  here was checked on most, the one with speculative decoding and paired
- *  vision encoders — and the card's menu offers the MLX build beside it.
- *  Null when nothing fits. */
-export function defaultBuild(m: SetupModel, budgetGb: number, _mac: boolean): Build | null {
-  const fits = buildsThatFit(m, budgetGb);
+ *  vision encoders — and on a Mac the card's menu offers the MLX build
+ *  beside it. Null when nothing fits. */
+export function defaultBuild(m: SetupModel, budgetGb: number, mac: boolean): Build | null {
+  const fits = buildsThatFit(m, budgetGb, mac);
   if (!fits.length) return null;
   const ggufs = fits.filter((b) => b.format === "gguf");
   const pool = ggufs.length ? ggufs : fits;
@@ -377,9 +377,12 @@ export function defaultBuild(m: SetupModel, budgetGb: number, _mac: boolean): Bu
   return pool.reduce((a, b) => (b.gb < a.gb ? b : a));
 }
 
-/** The builds of a model that run on this machine, in the order shown. */
-export function buildsThatFit(m: SetupModel, budgetGb: number): Build[] {
-  return m.builds.filter((b) => runGb(m, b) <= budgetGb * 0.85);
+/** The builds of a model that run on this machine, in the order shown. MLX
+ *  runs only on a Mac (Apple silicon — the only Mac Chaty is built for); on
+ *  Windows and Linux a card offers its GGUF builds alone, and a model whose
+ *  only build that fits is MLX is not offered there. */
+export function buildsThatFit(m: SetupModel, budgetGb: number, mac: boolean): Build[] {
+  return m.builds.filter((b) => (mac || b.format !== "mlx") && runGb(m, b) <= budgetGb * 0.85);
 }
 
 export interface Plan {
