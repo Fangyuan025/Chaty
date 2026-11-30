@@ -381,10 +381,10 @@ impl MlxEngine {
     ) -> Result<(Self, ModelInfo)> {
         let dir_path = PathBuf::from(dir);
         if !is_mlx_dir(&dir_path) {
-            bail!(
-                "不是有效的 MLX 模型文件夹（需要 config.json 与 .safetensors） \
-                 (not an MLX model folder: config.json + .safetensors required)"
-            );
+            bail!(trf!(
+                "不是有效的 MLX 模型文件夹（需要 config.json 与 .safetensors）",
+                "Not an MLX model folder: config.json and .safetensors are required"
+            ));
         }
         // Some community quants of TEXT models keep a VLM-style
         // `language_model.` wrapper on every weight key (the LFM2.5 case) —

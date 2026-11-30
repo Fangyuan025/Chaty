@@ -125,10 +125,9 @@ fn with_db<T>(
         if dropped > 0 {
             crate::errlog::append_error(
                 "kb-repair",
-                &format!(
-                    "移除了 {dropped} 个索引未完成的文档(需要重新导入) \
-                     (removed {dropped} document(s) whose indexing never \
-                     finished — re-import them)"
+                &trf!(
+                    "移除了 {dropped} 个索引未完成的文档(需要重新导入)",
+                    "Removed {dropped} document(s) whose indexing never finished — re-import them"
                 ),
             );
         }
@@ -335,10 +334,10 @@ fn has_text(t: String) -> Result<String, String> {
 /// What a PDF with no text layer is reported as — also how the knowledge base
 /// recognises one, to read its pages instead.
 fn no_text_layer() -> String {
-    "PDF 里没有可提取的文字,多半是扫描件(整页都是图,没有文本层) \
-     (no extractable text in this PDF — it is almost certainly a scan: \
-     pages of images with no text layer)"
-        .to_string()
+    trf!(
+        "PDF 里没有可提取的文字,多半是扫描件(整页都是图,没有文本层)",
+        "No extractable text in this PDF — it is almost certainly a scan: pages of images with no text layer"
+    )
 }
 
 fn pdf_unreadable() -> String {
@@ -904,9 +903,10 @@ async fn read_scanned_pdf(
         texts.push(vision_caption(app, img, on_progress, TRANSCRIBE_PROMPT, 1500, frac).await);
     }
     scan_document(&texts).ok_or_else(|| {
-        "这个 PDF 没有文字层,视觉模型也没能从页面图片里读出内容。\
-         (This PDF has no text layer, and the vision model could not read anything from its pages.)"
-            .into()
+        trf!(
+            "这个 PDF 没有文字层,视觉模型也没能从页面图片里读出内容。",
+            "This PDF has no text layer, and the vision model could not read anything from its pages."
+        )
     })
 }
 
@@ -1118,9 +1118,9 @@ pub async fn rag_add_document(
         };
         let chars = text.chars().count();
         if chars > MAX_INDEX_CHARS {
-            return Err(format!(
-                "文档过大,无法索引:{chars} 字符,上限 {MAX_INDEX_CHARS}。请拆分后再导入。\n\
-                 (Document too large to index: {chars} characters, limit {MAX_INDEX_CHARS}. Split it and import the parts.)"
+            return Err(trf!(
+                "文档过大,无法索引:{chars} 字符,上限 {MAX_INDEX_CHARS}。请拆分后再导入。",
+                "Document too large to index: {chars} characters, limit {MAX_INDEX_CHARS}. Split it and import the parts."
             ));
         }
         let chunks = chunk_text(&text);
@@ -1778,7 +1778,8 @@ mod tests {
     #[test]
     fn a_pdf_with_no_text_layer_says_it_is_a_scan() {
         let err = super::has_text("  \n \t ".to_string()).unwrap_err();
-        assert!(err.contains("扫描件") && err.contains("scan"));
+        // In the UI language: Chinese unless English was chosen.
+        assert!(err.contains("扫描件") || err.contains("scan"));
         // …and it is how the knowledge base knows to read the pages instead.
         assert_eq!(err, super::no_text_layer());
         // A page number and a stray mark are not a text layer either.

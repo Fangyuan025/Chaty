@@ -234,10 +234,9 @@ pub fn sweep_inflight() {
     for (kind, detail) in take_inflight_in(&chaty_data_dir()) {
         append_error(
             "died-during",
-            &format!(
-                "上一次运行在这一步中途退出(未留下崩溃可捕获的错误),\
-                 提 issue 请附上本条 (the previous run vanished during this \
-                 step — no catchable error was raised):\n{kind}: {detail}"
+            &trf!(
+                "上一次运行在这一步中途退出(未留下崩溃可捕获的错误),提 issue 请附上本条:\n{kind}: {detail}",
+                "The previous run vanished during this step — no catchable error was raised; attach this to an issue:\n{kind}: {detail}"
             ),
         );
     }
