@@ -841,6 +841,21 @@ impl LlamaEngine {
                     if is_oom(&msg) {
                         bail!(trf!("加载模型权重时内存不足", "out of memory while loading the model weights"));
                     }
+                    // A model with reasoning effort steering (Raon-1 mini) on a
+                    // llama.cpp without the commit that carries it — a runtime
+                    // pack on a newer upstream, which left it out — is the
+                    // bundled engine's to run, as one of an architecture the
+                    // pack does not know is: the pack is not broken for it.
+                    if !llama_cpp_sys_2::REASONING_EFFORT {
+                        if let Some(arch) = steered_arch(Path::new(path)) {
+                            let file = Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or(path);
+                            let message = trf!(
+                                "无法加载 GGUF 模型 {file}:这个 llama.cpp 构建不带模型的推理档位引导",
+                                "cannot load the GGUF model {file}: this llama.cpp build does not carry the model's reasoning effort steering"
+                            );
+                            return Err(crate::runtimes::UnknownArchitecture { arch, message }.into());
+                        }
+                    }
                     // llama.cpp's null pointer says nothing, but its log does:
                     // that is the reason, in its own words. The file's header
                     // is only read when the log had nothing to offer.
@@ -3290,6 +3305,15 @@ pub(crate) const EFFORT_LOW: &str = "Reasoning effort is set to low. Keep your t
 /// `"qwen3vl"`) leaves a file whose arch matches nothing and which carries not
 /// one prefixed key — llama.cpp supports the model, but nothing in the file
 /// says which model it is.
+/// The architecture of a GGUF that ships reasoning effort steering vectors
+/// (`<arch>.reasoning_effort.names`, Raon-1 mini), else None.
+fn steered_arch(path: &Path) -> Option<String> {
+    let header = super::gguf::read_header_file(path, false, false).ok()?;
+    let arch = header.arch?;
+    let key = format!("{arch}.reasoning_effort.names");
+    header.keys.iter().any(|k| *k == key).then_some(arch)
+}
+
 fn gguf_diagnosis<R: std::io::Read>(r: R) -> Option<String> {
     let header = match super::gguf::read_header(r, false, false) {
         Ok(h) => h,
@@ -4652,6 +4676,31 @@ fn build_sampler(model: &LlamaModel, params: &GenParams) -> LlamaSampler {
 
 #[cfg(test)]
 mod tests {
+
+    /// A GGUF with reasoning effort steering vectors is told by its own
+    /// `<arch>.reasoning_effort.names`; one without, or whose key belongs to
+    /// another architecture, is not.
+    #[test]
+    fn a_steered_gguf_is_told_by_its_effort_names() {
+        use super::super::gguf::tests::gguf_bytes;
+        let dir = std::env::temp_dir().join(format!("chaty-steered-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, kv: &[(&str, &str)]| {
+            let p = dir.join(name);
+            std::fs::write(&p, gguf_bytes(kv, &[("blk.0.ffn_effort_steer", &[8])])).unwrap();
+            p
+        };
+        let steered = file("a.gguf", &[("general.architecture", "raon1"), ("raon1.reasoning_effort.names", "low")]);
+        let plain = file("b.gguf", &[("general.architecture", "raon1"), ("raon1.context_length", "8192")]);
+        let other = file("c.gguf", &[("general.architecture", "qwen35"), ("raon1.reasoning_effort.names", "low")]);
+        assert_eq!(super::steered_arch(&steered).as_deref(), Some("raon1"));
+        assert_eq!(super::steered_arch(&plain), None);
+        assert_eq!(super::steered_arch(&other), None);
+        assert_eq!(super::steered_arch(&dir.join("missing.gguf")), None);
+        // This build's bindings carry the steering the bundled engine needs.
+        assert!(llama_cpp_sys_2::REASONING_EFFORT);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// An automatic context: the KV cache half of what the card has free
     /// holds once the weights are in, 2 GiB kept free at the least, in 1024

@@ -369,7 +369,9 @@ jobs:
             for one choice, nor takes a speculative-decoding draft for the model. A page's picture
             in chat no longer stays grey: it waits for the page's loader to go. A Windows laptop's
             built-in graphics are read as shared memory, not a 128 MB card, so Set up for me offers
-            it models again, and every error reads in the interface's language alone.
+            it models again, and every error reads in the interface's language alone. The bundled
+            llama.cpp moves to upstream b12921 with every carried architecture, and llama.cpp engine
+            updates build again.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

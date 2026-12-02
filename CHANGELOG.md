@@ -95,6 +95,12 @@
   folder that is not an MLX model, a model whose output came out blank, and
   a run that ended mid-step — were written in Chinese and English at once;
   they follow the interface language, as the rest do.
+- **Engine updates for llama.cpp build again.** Upstream moved past the code
+  six of the architectures Chaty carries touch, and an update that then left
+  out Raon-1 mini's steering did not build at all. The bundled llama.cpp
+  moves to upstream b12921 with every one of them carried; an update that
+  leaves the steering out still builds, and runs Raon-1 mini on the bundled
+  engine instead of being set aside for it.
 
 ## v2.4.3 — Steady hands (2026-11-16)
 
