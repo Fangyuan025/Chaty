@@ -192,17 +192,11 @@ Download from the [latest release](../../releases/latest):
 
 | Platform | File | Notes |
 |---|---|---|
-| macOS (Apple Silicon) | `Chaty_*_aarch64.dmg` | Metal and MLX. See the first-launch note below |
+| macOS (Apple Silicon) | `Chaty_*_aarch64.dmg` | Metal and MLX. Signed and notarized by Apple |
 | Windows 10 / 11 (x64) | `Chaty_*_x64-setup.exe` | Vulkan. Per-user installer, no admin needed |
 | Linux (x86-64) | `Chaty_*_amd64.AppImage` | Vulkan. Beta — `chmod +x`, then run it |
 
-**macOS first launch.** Chaty is signed but not notarized (there's no paid Apple Developer account behind it), so Gatekeeper warns on first open. Clear the download quarantine once, then open Chaty as usual:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Chaty.app
-```
-
-Or open it, dismiss the warning, and choose **System Settings → Privacy & Security → Open Anyway**.
+**macOS first launch.** Chaty is signed with a Developer ID and notarized by Apple. Drag it to Applications and open it; macOS asks once whether to open an app downloaded from the internet.
 
 Small quantized language models run in 8 GB of memory; text-to-image models want 16 GB or more. Chaty sizes GPU offload to your memory and refuses a model that can't fit rather than freezing the machine. New to it? [Getting started](https://chaty.ca/docs.html#getting-started).
 

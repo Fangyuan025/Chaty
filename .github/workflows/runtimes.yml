@@ -195,6 +195,21 @@ jobs:
           Copy-Item $dll "$env:RUNNER_TEMP\vulkan-1.dll"
           Write-Host "loader: $dll"
 
+      # A Mac pack's engine is signed as the app's are (release.yml): the same
+      # Developer ID, hardened runtime, the app's entitlements. The keychain
+      # script is this workflow's, not the release's, which may predate it.
+      - name: Signing scripts (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/checkout@v5
+        with: { path: .wf, sparse-checkout: scripts }
+      - name: Signing identity (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: ./.wf/scripts/macos-signing-keychain.sh
+
       # ---- it answers, then it is packed ----
       - name: Handshake and pack
         shell: bash
@@ -207,6 +222,7 @@ jobs:
           PACK_UPSTREAM: ${{ matrix.upstream }}
           PACK_REV: ${{ matrix.rev }}
           PACK_DATE: ${{ matrix.date }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
           ENGINE=$PACK_ENGINE PLATFORM=$PACK_PLATFORM VERSION=$PACK_VERSION
@@ -223,6 +239,11 @@ jobs:
           cp "$BIN" "$PACK/$EXE"
           if [ "$ENGINE" = mlx ]; then cp -R src-tauri/binaries/*.bundle "$PACK/"; fi
           if [ "$RUNNER_OS" = Windows ]; then cp "$(cygpath -u "$RUNNER_TEMP")/vulkan-1.dll" "$PACK/"; fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            codesign --force --timestamp --options runtime --entitlements src-tauri/entitlements.plist \
+              --keychain "$SIGN_KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "$PACK/$EXE"
+            codesign --verify --strict --verbose=2 "$PACK/$EXE"
+          fi
           # The handshake is the packed binary's, run from the pack.
           OUT=$(printf '{"cmd":"quit"}\n' | "$PACK/$EXE" | head -1 || true)
           echo "ready: $OUT"
@@ -253,6 +274,9 @@ jobs:
           name: pack-${{ matrix.engine }}-${{ matrix.platform }}
           path: out/*
           if-no-files-found: error
+      - name: Remove the signing keychain
+        if: always() && runner.os == 'macOS'
+        run: if [ -n "${SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$SIGN_KEYCHAIN" || true; fi
 
   # Each pack that built and answered is published; one platform's failure
   # (red on the run) does not hold back the others.

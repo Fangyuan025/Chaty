@@ -48,6 +48,15 @@
 
 ### Fixes
 
+- **A downloaded Chaty opens on a Mac without a trip to Terminal.** The app
+  was signed ad hoc, so macOS said it could not verify it, and opening it
+  took `xattr` in Terminal or Open Anyway in System Settings. It is now
+  signed with a Developer ID, every engine inside it under the hardened
+  runtime, and notarized by Apple, the ticket stapled to the app and to the
+  .dmg: macOS asks once whether to open an app from the internet. It asks
+  for the microphone once more after this update, and keeps that answer
+  through the updates after it. The engine updates for a Mac are signed the
+  same way.
 - **Qwen3.8's templates reuse the last turn with thinking on.** The
   templates of the Qwen3.8 family — unsloth's Qwen3.8 GGUFs and Bonsai
   2.5's among them — read a past thought only from its own field, while

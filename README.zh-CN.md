@@ -192,17 +192,11 @@
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
-| macOS（Apple Silicon） | `Chaty_*_aarch64.dmg` | Metal 与 MLX。首次启动见下方说明 |
+| macOS（Apple Silicon） | `Chaty_*_aarch64.dmg` | Metal 与 MLX。已签名并经 Apple 公证 |
 | Windows 10 / 11（x64） | `Chaty_*_x64-setup.exe` | Vulkan。按用户安装，无需管理员权限 |
 | Linux（x86-64） | `Chaty_*_amd64.AppImage` | Vulkan。测试版——`chmod +x` 后直接运行 |
 
-**macOS 首次启动。** Chaty 已签名但未经公证（背后没有付费的 Apple 开发者账号），所以第一次打开时 Gatekeeper 会警告。在终端里清除一次下载隔离标记，之后照常打开：
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Chaty.app
-```
-
-或者先打开一次、关掉警告，再到 **系统设置 → 隐私与安全性 → 仍要打开**。
+**macOS 首次启动。** Chaty 用 Developer ID 签名，并经 Apple 公证。拖进「应用程序」后直接打开即可；macOS 只会问一次是否打开从互联网下载的应用。
 
 小的量化语言模型 8 GB 内存就能跑；文生图模型建议 16 GB 以上。Chaty 会按你的内存分配 GPU 负载，放不下的模型直接拒绝加载，而不是把电脑卡死。第一次用？看[快速上手](https://chaty.ca/docs.html#getting-started)。
 

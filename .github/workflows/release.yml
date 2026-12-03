@@ -103,14 +103,53 @@ jobs:
         run: npm run tauri build -- --bundles app --config src-tauri/tauri.mlx-sd.conf.json
       - name: Bundle MLX resource bundles (metallib) + re-sign
         run: ./scripts/bundle-mlx-resources.sh src-tauri/target/release/bundle/macos/Chaty.app
+      # Developer ID signing and notarization: a downloaded Chaty opens with
+      # macOS's ordinary first-open question, not "cannot be verified". Tauri
+      # keeps signing ad hoc ("-" in tauri.macos.conf.json): the MLX bundles
+      # go in after it, so the whole app is signed here, once, at the end.
+      - name: Signing identity (Developer ID)
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: ./scripts/macos-signing-keychain.sh
+      - name: Sign the app (hardened runtime, secure timestamp)
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: ./scripts/sign-macos.sh src-tauri/target/release/bundle/macos/Chaty.app
+      # The app is notarized and stapled on its own first, so a copy dragged
+      # out of the .dmg opens offline too; then the .dmg around it.
+      - name: Notarize the app
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: ./scripts/notarize-macos.sh src-tauri/target/release/bundle/macos/Chaty.app
       - name: Package .dmg (headless hdiutil)
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           VER="${GITHUB_REF_NAME#v}"
           STAGE=$(mktemp -d)
-          cp -R src-tauri/target/release/bundle/macos/Chaty.app "$STAGE/"
+          # ditto: everything the signature and the stapled ticket
+          # (Contents/CodeResources) cover comes across exactly.
+          ditto src-tauri/target/release/bundle/macos/Chaty.app "$STAGE/Chaty.app"
           ln -s /Applications "$STAGE/Applications"
           hdiutil create -volname "Chaty" -srcfolder "$STAGE" -ov -format UDZO \
             "Chaty_${VER}_aarch64.dmg"
+          codesign --force --timestamp --keychain "$SIGN_KEYCHAIN" \
+            --sign "$APPLE_SIGNING_IDENTITY" "Chaty_${VER}_aarch64.dmg"
+      - name: Notarize the .dmg
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: ./scripts/notarize-macos.sh "Chaty_${GITHUB_REF_NAME#v}_aarch64.dmg"
+      - name: Check Gatekeeper takes it, as a download
+        run: ./scripts/gatekeeper-check.sh "Chaty_${GITHUB_REF_NAME#v}_aarch64.dmg"
+      - name: Remove the signing keychain
+        if: always()
+        run: if [ -n "${SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$SIGN_KEYCHAIN" || true; fi
       - uses: actions/upload-artifact@v5
         with:
           name: macos-dmg
@@ -362,7 +401,8 @@ jobs:
 
             ## Fixes
 
-            Qwen3.8-family templates — unsloth's Qwen3.8 GGUFs and Bonsai 2.5's among them — reuse
+            The Mac app is signed with a Developer ID and notarized by Apple: a downloaded Chaty
+            opens without a trip to Terminal. Qwen3.8-family templates — unsloth's Qwen3.8 GGUFs and Bonsai 2.5's among them — reuse
             the last turn with thinking on instead of reading the whole conversation again. A
             picture shows its steps and decoding again instead of "Loading weights" throughout, on
             the image engine updated since November 28. The store no longer downloads two models
@@ -386,18 +426,11 @@ jobs:
             | **macOS (Apple Silicon)** | `Chaty_*_aarch64.dmg` |
             | **Linux x64 (beta)** | `Chaty_*_amd64.AppImage` — `chmod +x` and run |
 
-            ### macOS first launch — "Apple could not verify…" / "damaged"
+            ### macOS first launch
 
-            Chaty is **ad-hoc signed but not notarized** (no paid Apple Developer
-            account), so Gatekeeper flags it on first launch. The app is safe —
-            everything runs locally. Clear the download quarantine once, in Terminal:
-
-            ```sh
-            xattr -dr com.apple.quarantine /Applications/Chaty.app
-            ```
-
-            Then open Chaty normally. (Alternatively: try to open it once, then go to
-            **System Settings → Privacy & Security → Open Anyway**.)
+            Chaty is signed with a Developer ID and notarized by Apple. Drag it to
+            Applications and open it; macOS asks once whether to open an app
+            downloaded from the internet.
 
             ---
       - name: Name the build the installers are, after them

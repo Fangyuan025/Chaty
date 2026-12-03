@@ -192,17 +192,11 @@ Baixe da [versão mais recente](../../releases/latest):
 
 | Plataforma | Arquivo | Observações |
 |---|---|---|
-| macOS (Apple Silicon) | `Chaty_*_aarch64.dmg` | Metal e MLX. Veja a nota da primeira execução abaixo |
+| macOS (Apple Silicon) | `Chaty_*_aarch64.dmg` | Metal e MLX. Assinado e notarizado pela Apple |
 | Windows 10 / 11 (x64) | `Chaty_*_x64-setup.exe` | Vulkan. Instalador por usuário, sem precisar de admin |
 | Linux (x86-64) | `Chaty_*_amd64.AppImage` | Vulkan. Beta — `chmod +x` e execute |
 
-**Primeira execução no macOS.** O Chaty é assinado, mas não notarizado (não há uma conta paga de desenvolvedor Apple por trás), então o Gatekeeper avisa na primeira abertura. Limpe a quarentena do download uma vez e abra o Chaty normalmente:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Chaty.app
-```
-
-Ou abra, dispense o aviso e escolha **Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim**.
+**Primeira execução no macOS.** O Chaty é assinado com um Developer ID e notarizado pela Apple. Arraste-o para Aplicativos e abra; o macOS pergunta uma vez se deve abrir um app baixado da internet.
 
 Modelos de linguagem pequenos e quantizados rodam em 8 GB de memória; modelos de texto para imagem pedem 16 GB ou mais. O Chaty dimensiona o uso da GPU à sua memória e recusa um modelo que não cabe, em vez de travar a máquina. Primeira vez? [Primeiros passos](https://chaty.ca/docs.html#getting-started).
 
