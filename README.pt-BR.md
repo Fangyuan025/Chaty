@@ -46,7 +46,7 @@ com modelos abertos rodando inteiramente no seu Mac ou PC. Sem conta, sem nuvem,
 
 ## Chat
 
-Um chat que mostra o raciocínio. O pensamento aparece num painel que você pode recolher; em modelos com níveis de esforço — low · medium · xhigh do Qwen3.8, os quatro do Muse-Glimmer, os do K2 Horizon — você escolhe o quanto ele pensa, mensagem a mensagem.
+Um chat que mostra o raciocínio. O pensamento aparece num painel que você pode recolher; em modelos com níveis de esforço — low · high · xhigh do Qwen4, low · medium · xhigh do Qwen3.8, os quatro do Muse-Glimmer, os do K2 Horizon — você escolhe o quanto ele pensa, mensagem a mensagem.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/shot-chat-light.jpg" />
@@ -158,6 +158,7 @@ Qualquer GGUF roda no llama.cpp (Metal, ou Vulkan em NVIDIA, AMD e Intel); no Ap
 | Família | O que está integrado |
 |---|---|
 | Qwen 3 · 3.5 · 3.6 · 3.8 | Raciocínio liga/desliga; níveis de esforço do Qwen3.8; visão quando o modelo tem |
+| Qwen4 | Seus três níveis de raciocínio e suas chamadas de ferramenta nos dois motores, visão no llama.cpp, e um contexto do tamanho do que a GPU comporta — no llama.cpp sua tabela de n-gramas fica na CPU |
 | Gemma 3 · 4 | Visão; o formato de chamada e o raciocínio próprios do Gemma 4 |
 | K2 Horizon · MoVA | Seus níveis de esforço e chamadas `<ifm\|arg_key>`, nos dois motores |
 | GLM-4.5 · 4.6 · 4.7 | Suas chamadas `<tool_call>nome<arg_key>…` |

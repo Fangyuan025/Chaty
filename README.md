@@ -46,7 +46,7 @@ on open models running entirely on your own Mac or PC. No account, no cloud, no 
 
 ## Chat
 
-A chat that shows its work. Reasoning streams into a panel you can fold away; on models with an effort ladder — Qwen3.8's low · medium · xhigh, Muse-Glimmer's four rungs, K2 Horizon's — you choose how hard it thinks, message by message.
+A chat that shows its work. Reasoning streams into a panel you can fold away; on models with an effort ladder — Qwen4's low · high · xhigh, Qwen3.8's low · medium · xhigh, Muse-Glimmer's four rungs, K2 Horizon's — you choose how hard it thinks, message by message.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/shot-chat-light.jpg" />
@@ -158,6 +158,7 @@ Any GGUF runs on llama.cpp (Metal, or Vulkan on NVIDIA, AMD and Intel); on Apple
 | Family | What's wired in |
 |---|---|
 | Qwen 3 · 3.5 · 3.6 · 3.8 | Thinking on or off; Qwen3.8's effort ladder; vision where the model has it |
+| Qwen4 | Its three rungs of thinking and its tool calls on both engines, vision on llama.cpp, and a context sized to what the GPU holds — on llama.cpp its n-gram table stays on the CPU |
 | Gemma 3 · 4 | Vision; Gemma 4's own tool-call format and reasoning |
 | K2 Horizon · MoVA | Its effort ladder and `<ifm\|arg_key>` tool calls, on both engines |
 | GLM-4.5 · 4.6 · 4.7 | Its `<tool_call>name<arg_key>…` tool calls |

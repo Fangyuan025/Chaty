@@ -46,7 +46,7 @@
 
 ## 对话
 
-看得见思路的对话。思考过程实时写进一个可以收起的面板；支持思考档位的模型——Qwen3.8 的 low · medium · xhigh、Muse-Glimmer 的四档、K2 Horizon 的档位——每条消息都能选它想多深。
+看得见思路的对话。思考过程实时写进一个可以收起的面板；支持思考档位的模型——Qwen4 的 low · high · xhigh、Qwen3.8 的 low · medium · xhigh、Muse-Glimmer 的四档、K2 Horizon 的档位——每条消息都能选它想多深。
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/shot-chat-zh-light.jpg" />
@@ -158,6 +158,7 @@
 | 家族 | 已接好的能力 |
 |---|---|
 | Qwen 3 · 3.5 · 3.6 · 3.8 | 思考开关；Qwen3.8 的思考档位；模型自带视觉时可看图 |
+| Qwen4 | 三档思考与它的工具调用，两个引擎都支持；llama.cpp 上能看图；上下文按 GPU 实际放得下的算——llama.cpp 上它的 n-gram 表留在 CPU |
 | Gemma 3 · 4 | 视觉；Gemma 4 自己的工具调用格式与推理 |
 | K2 Horizon · MoVA | 思考档位与 `<ifm\|arg_key>` 式工具调用，两个引擎都支持 |
 | GLM-4.5 · 4.6 · 4.7 | `<tool_call>名字<arg_key>…` 式工具调用 |

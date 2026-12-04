@@ -381,37 +381,22 @@ jobs:
           files: dist/*
           generate_release_notes: true
           body: |
-            ## Set up for me, made again
+            ## Qwen4
 
-            Set up for me reads how much memory this computer can give a model and leads with the
-            one that suits it best, the others that fit beneath it — for chat and code, pictures and
-            music. Each card says what its model is best at, what it can do, and how much of the
-            memory it takes; each comes in the sizes and quantisations that fit, the largest that
-            leaves room chosen for you, MLX builds beside GGUF on a Mac. Only models Chaty has run
-            end to end are offered: templates, tool calls, the thinking switch and cache reuse
-            checked on every engine that runs them.
-
-            ## New models
-
-            GigaChat 4 and Aion 1.0 Instruct run on llama.cpp and MLX, with their reasoning and tool
-            calls; Ternary Bonsai 2.5 puts a 27B model in 8 GB, on both engines; Raon-1 mini runs from
-            its release GGUFs with its five rungs of thinking, steered in the engine. FIBO 2.0 draws and
-            edits on the image engine, Edit Turbo in four steps, and Magenta RealTime 2 makes
-            instrumental music from a few words of style.
+            Qwen4 35B-A3B runs on llama.cpp and MLX, with its three rungs of thinking — it starts at
+            high, as its makers set it, until you pick another — and its tool calls in Code mode; on
+            llama.cpp it reads pictures too. Set up for me offers it sized by the memory it takes
+            rather than by its download, and a Mac with 48 GB opens it with a context of 486,144
+            tokens. The bundled llama.cpp moves to upstream b12973, which reads it.
 
             ## Fixes
 
-            The Mac app is signed with a Developer ID and notarized by Apple: a downloaded Chaty
-            opens without a trip to Terminal. Qwen3.8-family templates — unsloth's Qwen3.8 GGUFs and Bonsai 2.5's among them — reuse
-            the last turn with thinking on instead of reading the whole conversation again. A
-            picture shows its steps and decoding again instead of "Loading weights" throughout, on
-            the image engine updated since November 28. The store no longer downloads two models
-            for one choice, nor takes a speculative-decoding draft for the model. A page's picture
-            in chat no longer stays grey: it waits for the page's loader to go. A Windows laptop's
-            built-in graphics are read as shared memory, not a 128 MB card, so Set up for me offers
-            it models again, and every error reads in the interface's language alone. The bundled
-            llama.cpp moves to upstream b12921 with every carried architecture, and llama.cpp engine
-            updates build again.
+            A model downloaded in parts, or a second quantization beside the first, reads pictures
+            again: its vision encoder was left unpaired. A Mac's automatic context counts only what
+            goes on the GPU — the per-layer tables of Gemma 4's E models and Qwen4 stay on the CPU,
+            and a vision encoder, which does not, is now counted. Windows and Linux size a model in
+            parts by all of its parts. Each rung of thinking is offered once, and a model starts at
+            its own rung until you pick one.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

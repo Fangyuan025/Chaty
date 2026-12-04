@@ -1,5 +1,49 @@
 # Changelog
 
+## v2.4.5 — Room to think (2026-12-04)
+
+### Qwen4
+
+- **Qwen4 35B-A3B runs on llama.cpp and on MLX.** Its three rungs of
+  thinking — low, high and xhigh — are in the thinking menu, and it starts
+  at high, as its makers set it, until you pick another; with thinking off it
+  answers straight away. It reads pictures with its vision encoder on
+  llama.cpp, calls tools in Code mode in its own format, and each turn reuses
+  the last, a picture's turn too. On an M4 Pro it writes about 40 tokens a
+  second on llama.cpp and 48 from MLX's 3-bit build, and a Mac with 48 GB
+  opens it with a context of 486,144 tokens on the one and 491,520 on the
+  other. The bundled llama.cpp moves to upstream b12973, which reads it.
+- **Set up for me offers it**, sized by the memory it takes rather than by
+  its download: of the Q4_K_XL's 37 GB, 11.5 are its n-gram table, which
+  llama.cpp reads from the file a row at a time and never holds whole. MLX
+  holds the table whole, and on a Mac its 3-bit and 4-bit builds are in the
+  same list, offered where they fit.
+
+### Fixes
+
+- **A model in parts sees again.** The store downloads a large model as two
+  or more files; their parts were taken for as many models, so the folder
+  looked shared, and the vision encoder beside them was left unpaired — the
+  model loaded unable to read a picture. The same happened to a second
+  quantization of a model downloaded beside the first. Both now pair.
+- **A Mac's automatic context counts only what goes on the GPU.** The
+  per-layer tables of Gemma 4's E models and Qwen4 stay on the CPU and are
+  read from the file as needed, but were counted as if they filled the GPU's
+  share of memory: Qwen4 opened with 88,832 tokens of the 486,144 a 48 GB Mac
+  holds. A vision encoder, which does go on the GPU, was not counted, and a
+  context fitted without it could fail to allocate and be halved.
+- **Windows and Linux size a model in parts by all of its parts.** The
+  memory check and the number of layers put on the graphics card read only
+  the first file of a model split in two, and could offer a card up to twice
+  the layers it holds.
+- **Each rung of thinking is offered once.** The templates of unsloth's
+  Qwen3.8 GGUFs and Bonsai 2.5 read high as xhigh, and the menu offered
+  both; it now offers the one, and a rung picked before lands on the one
+  that thinks as it did.
+- **A model starts at its own rung of thinking until you pick one.** Every
+  model with a ladder started at its top rung, and that was then kept as if
+  chosen.
+
 ## v2.4.4 — Right fit (2026-11-29)
 
 ### Set up for me, made again
