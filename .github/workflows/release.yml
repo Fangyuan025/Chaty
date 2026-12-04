@@ -396,7 +396,8 @@ jobs:
             goes on the GPU — the per-layer tables of Gemma 4's E models and Qwen4 stay on the CPU,
             and a vision encoder, which does not, is now counted. Windows and Linux size a model in
             parts by all of its parts. Each rung of thinking is offered once, and a model starts at
-            its own rung until you pick one.
+            its own rung until you pick one. A model's parameters are counted as its makers count
+            them: Qwen4 35B-A3B no longer shows 56 B, nor Gemma 4 E4B 7.5 B.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

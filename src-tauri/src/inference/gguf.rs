@@ -167,6 +167,11 @@ pub struct Header {
     /// (`audiocpp.weight_type`, e.g. "q4_0").
     pub audiocpp_family: Option<String>,
     pub audiocpp_weight_type: Option<String>,
+    /// `{arch}.block_count` and `{arch}.nextn_predict_layers`: the layers,
+    /// the last `nextn` of them multi-token-prediction heads (Qwen3.5,
+    /// Qwen4, GLM-4.5).
+    pub block_count: Option<u64>,
+    pub nextn_layers: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -219,6 +224,14 @@ pub fn read_header<R: Read>(
             h.audiocpp_family = string(&mut r);
         } else if key == "audiocpp.weight_type" && t == 8 {
             h.audiocpp_weight_type = string(&mut r);
+        } else if (key.ends_with(".block_count") || key.ends_with(".nextn_predict_layers")) && (t == 4 || t == 10) {
+            let v = if t == 4 { u32le(&mut r).map(u64::from) } else { u64le(&mut r) };
+            let v = v.ok_or(Malformed)?;
+            if key.ends_with(".block_count") {
+                h.block_count = Some(v);
+            } else {
+                h.nextn_layers = Some(v);
+            }
         } else {
             skip_value(&mut r, t).ok_or(Malformed)?;
         }
@@ -356,6 +369,41 @@ pub fn per_layer_table_bytes(path: &std::path::Path) -> u64 {
 pub fn layer_weight_bytes(path: &std::path::Path) -> u64 {
     let total: u64 = model_files(path).iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
     total.saturating_sub(per_layer_table_bytes(path))
+}
+
+/// The parameters a GGUF model is known by, over all its shards: every
+/// tensor's elements, less its per-layer embedding tables
+/// (`per_layer_token_embd`: a lookup, not part of the count its makers give —
+/// Gemma 4's E4B is "4B effective", Qwen4 35B-A3B holds 56.4B, 20.5 of them
+/// its n-gram table) and its multi-token-prediction layers (the last
+/// `nextn_predict_layers` blocks: a draft head beside the model, which a
+/// model's count leaves out too). None when a shard's header cannot be read.
+pub fn named_params(path: &std::path::Path) -> Option<u64> {
+    let (mut blocks, mut nextn) = (None, None);
+    let mut tensors = Vec::new();
+    for p in model_files(path) {
+        let h = read_header_file(&p, true, false).ok()?;
+        blocks = blocks.or(h.block_count);
+        nextn = nextn.or(h.nextn_layers);
+        tensors.extend(h.tensors);
+    }
+    let draft = match (blocks, nextn) {
+        (Some(b), Some(n)) if n <= b => b - n..b,
+        _ => 0..0,
+    };
+    let in_draft = |name: &str| {
+        name.strip_prefix("blk.")
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|i| i.parse::<u64>().ok())
+            .is_some_and(|i| draft.contains(&i))
+    };
+    Some(
+        tensors
+            .iter()
+            .filter(|t| !t.name.starts_with("per_layer_token_embd.") && !in_draft(&t.name))
+            .map(|t| t.dims.iter().product::<u64>())
+            .sum(),
+    )
 }
 
 /// [`read_header`] on a file, buffered.
@@ -501,6 +549,62 @@ pub(crate) mod tests {
         }
         b.resize(b.len().div_ceil(32) * 32 + data as usize, 0);
         b
+    }
+
+    /// A model's count leaves out its per-layer tables and its MTP layers,
+    /// wherever its shards put them; a model with neither is every tensor.
+    #[test]
+    fn a_models_count_leaves_out_its_lookup_tables_and_draft_layers() {
+        let file = |kv: &[(&str, u32)], tensors: &[(&str, &[u64])]| {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"GGUF");
+            b.extend_from_slice(&3u32.to_le_bytes());
+            b.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+            b.extend_from_slice(&(kv.len() as u64).to_le_bytes());
+            let s = |b: &mut Vec<u8>, v: &str| {
+                b.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                b.extend_from_slice(v.as_bytes());
+            };
+            for (k, v) in kv {
+                s(&mut b, k);
+                b.extend_from_slice(&4u32.to_le_bytes());
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            for (name, dims) in tensors {
+                s(&mut b, name);
+                b.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+                for d in *dims {
+                    b.extend_from_slice(&d.to_le_bytes());
+                }
+                b.extend_from_slice(&0u32.to_le_bytes());
+                b.extend_from_slice(&0u64.to_le_bytes());
+            }
+            b
+        };
+        let dir = std::env::temp_dir().join(format!("chaty-gguf-params-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Qwen4's shape: three blocks, the last an MTP layer; the n-gram
+        // table alone in the second shard.
+        let one = dir.join("q-00001-of-00002.gguf");
+        let two = dir.join("q-00002-of-00002.gguf");
+        std::fs::write(
+            &one,
+            file(
+                &[("qwen4exp.block_count", 3), ("qwen4exp.nextn_predict_layers", 1)],
+                &[("token_embd.weight", &[8, 10]), ("blk.0.ffn_up.weight", &[8, 4]), ("blk.1.ffn_up.weight", &[8, 4]), ("blk.2.ffn_up.weight", &[8, 4]), ("blk.2.nextn.eh_proj.weight", &[16, 8])],
+            ),
+        )
+        .unwrap();
+        std::fs::write(&two, file(&[], &[("per_layer_token_embd.weight", &[128, 1000])])).unwrap();
+        assert_eq!(named_params(&one), Some(80 + 32 + 32), "the embedding and blocks 0 and 1");
+        // No MTP layers, no per-layer table: every tensor.
+        let plain = dir.join("plain.gguf");
+        std::fs::write(&plain, file(&[("llama.block_count", 2)], &[("blk.0.w", &[3, 3]), ("blk.1.w", &[3, 3]), ("output.weight", &[2])])).unwrap();
+        assert_eq!(named_params(&plain), Some(20));
+        std::fs::write(&plain, b"GGUX").unwrap();
+        assert_eq!(named_params(&plain), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A split model is all of its shards, named by any of them; its

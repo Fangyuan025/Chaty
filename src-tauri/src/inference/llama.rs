@@ -1161,7 +1161,8 @@ impl LlamaEngine {
             loaded: true,
             arch: (!arch.is_empty()).then(|| arch.clone()),
             size_mb: Some(model.size() / (1024 * 1024)),
-            params_b: Some(model.n_params() as f64 / 1e9),
+            // As its makers count it: not its per-layer tables nor MTP layers.
+            params_b: Some(super::gguf::named_params(Path::new(path)).unwrap_or_else(|| model.n_params()) as f64 / 1e9),
             n_ctx_train: Some(n_ctx_train),
             n_ctx: Some(n_ctx),
             ctx_fit: ctx_fit(

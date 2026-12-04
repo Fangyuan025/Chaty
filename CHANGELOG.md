@@ -21,6 +21,12 @@
 
 ### Fixes
 
+- **A model's parameters are counted as its makers count them.** The model
+  information panel added in tables a model only looks up and the layers it
+  drafts with: Qwen4 35B-A3B showed 56.38 B, its n-gram table and
+  multi-token-prediction layer among them, and Gemma 4 E4B 7.5 B, its
+  per-layer tables among them. Both engines now leave them out: 35.04 B and
+  4.70 B.
 - **A model in parts sees again.** The store downloads a large model as two
   or more files; their parts were taken for as many models, so the folder
   looked shared, and the vision encoder beside them was left unpaired — the

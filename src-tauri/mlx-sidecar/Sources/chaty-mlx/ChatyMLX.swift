@@ -254,6 +254,8 @@ struct ModelMeta {
     var quantBits: Int?
     var quantGroup: Int = 64
     var sizeBytes: UInt64 = 0
+    /// Of `sizeBytes`, the tensors a model's count leaves out (`uncountedBytes`).
+    var uncountedBytes: UInt64 = 0
     var multimodal = false
     /// Image/video placeholder token ids from config.json — needed to find
     /// where the media embeddings sit inside the expanded token sequence.
@@ -325,9 +327,11 @@ struct ModelMeta {
         return Double(b) + 32.0 / Double(max(quantGroup, 1))
     }
 
+    /// As its makers count it: Qwen4 35B-A3B, not the 56B its n-gram table
+    /// makes of it (see `uncountedBytes`).
     var paramsB: Double {
         guard sizeBytes > 0 else { return 0 }
-        return Double(sizeBytes) * 8.0 / bitsPerWeight / 1e9
+        return Double(sizeBytes - min(uncountedBytes, sizeBytes)) * 8.0 / bitsPerWeight / 1e9
     }
 }
 
@@ -1282,6 +1286,32 @@ func readJSON(_ url: URL) -> [String: Any]? {
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
 
+/// The bytes of a checkpoint file's tensors that a model's parameter count
+/// leaves out: its per-layer embedding tables — a lookup, not weights a token
+/// runs through (Gemma's E models' `embed_tokens_per_layer`: "E4B" is 4B
+/// effective; Qwen4's n-gram table, 20.5B of the 56B its 35B-A3B holds) — and
+/// multi-token-prediction layers, a draft head beside the model. Read from the
+/// safetensors header; 0 when it cannot be.
+func uncountedBytes(_ file: URL) -> UInt64 {
+    guard let h = try? FileHandle(forReadingFrom: file) else { return 0 }
+    defer { try? h.close() }
+    guard let lenData = try? h.read(upToCount: 8), lenData.count == 8 else { return 0 }
+    let len = lenData.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
+    guard len > 0, len < 200_000_000, let json = try? h.read(upToCount: Int(len)),
+        let header = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
+    else { return 0 }
+    var bytes: UInt64 = 0
+    for (key, value) in header where key != "__metadata__" {
+        let lookup = key.contains("embed_tokens_per_layer") || key.contains("ngram_embedding")
+        let draft = key.hasPrefix("mtp.") || key.contains(".mtp.")
+        guard lookup || draft, let t = value as? [String: Any],
+            let o = t["data_offsets"] as? [NSNumber], o.count == 2, o[1].uint64Value >= o[0].uint64Value
+        else { continue }
+        bytes += o[1].uint64Value - o[0].uint64Value
+    }
+    return bytes
+}
+
 func inspectModelDir(_ dir: URL) -> ModelMeta {
     var meta = ModelMeta()
     let cfg = readJSON(dir.appendingPathComponent("config.json")) ?? [:]
@@ -1308,6 +1338,7 @@ func inspectModelDir(_ dir: URL) -> ModelMeta {
         for f in files where f.pathExtension == "safetensors" {
             let size = (try? f.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             meta.sizeBytes += UInt64(size)
+            meta.uncountedBytes += uncountedBytes(f)
         }
     }
 
