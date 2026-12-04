@@ -559,6 +559,13 @@ describe("run-check through the real loop", () => {
     expect(final).toContain("Done: wrote a.py");
   });
 
+  it("an answer that only says what it will do is intercepted too", async () => {
+    for (const said of ["I'll create the file hello.txt with the specified content.", "我先读取 config.json 确认当前内容。"]) {
+      const { injects } = await runRounds([said, call("write_file", { path: "hello.txt", content: "hi" }), "Done: wrote hello.txt."]);
+      expect(injects.some((i) => i.includes("planning/inner monologue") || i.includes("计划/内心过程")), said).toBe(true);
+    }
+  });
+
   it("permission error → sandbox-vs-TCC attribution note, twice max", async () => {
     const { injects } = await runRounds([
       call("write_file", { path: "a.py", content: "print(1)" }),

@@ -49,6 +49,37 @@
 - **A model starts at its own rung of thinking until you pick one.** Every
   model with a ladder started at its top rung, and that was then kept as if
   chosen.
+- **Code mode says where a failed command went wrong.** A command sent again
+  after it failed was always answered "the error lives in the code — open
+  the file at the line it names", even when it named none and the command
+  itself was wrong. flint 1.1 sent the same `sed -i 's/…/'` back three times
+  over it. A build or a test that went red, or an error that names a line,
+  still points at the code; anything else is told to change the command or
+  use edit_file. GNU's `sed -i`, which a Mac's sed refuses with a message
+  that says nothing of why, is answered the first time with the form a Mac
+  takes.
+- **A call with its arguments wrapped once more runs.** A model that put a
+  call's arguments under one more `args` or `arguments`, as flint 1.1 now and
+  then does, was told the command was missing and wrote it the same way
+  again. A call to one of Chaty's own tools whose only argument is such a
+  wrapper is read for what is inside it; a tool from an MCP server is taken
+  as written.
+- **Code mode stops a call that never ends.** flint 1.1 with thinking off
+  sometimes opened a call, wrote a result of its own making where the
+  arguments go, and opened another, a hundred times and more, until four
+  minutes later the step ran into its token limit. Six calls opened and none
+  closed now ends the step there and samples it again, as a character
+  repeated to no end already did.
+- **An answer that only says what it is about to do is sent back to do
+  it.** A turn could end on "I'll create the file hello.txt…" with no call
+  made. Answers that open with "I'll", "I will", 「我先」 or 「我来」 are now
+  caught with those that open with "Let me" and 「让我」.
+- **MLX leaves the rest of a model's files as they were.** Where Chaty adds
+  what a model's config leaves out — the bits of a layer packed wider than
+  the rest, the tokenizer's spacing default — it rewrote the whole file, and
+  `0.0` came back as `0`: RecursiveSI's flint-v1.1-int4 then failed to load in
+  mlx-lm and apps built on it, for a folder they share. Only the lines Chaty
+  adds now change.
 
 ## v2.4.4 — Right fit (2026-11-29)
 

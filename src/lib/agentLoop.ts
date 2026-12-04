@@ -130,6 +130,43 @@ import { platform } from "@tauri-apps/plugin-os";
 let currentLang: "zh" | "en" = "zh";
 const isZh = () => currentLang === "zh";
 
+/** Does a command's output point at a line of source — `src/app.ts:12`,
+ *  `main.rs:4:5`, tsc's `a.ts(3,5)`, Python's `File "x.py", line 3`? */
+export function namesSourceLine(output: string): boolean {
+  return (
+    /(?:^|[\s"'(])[\w./\\-]*\w\.[A-Za-z]\w*(?::\d+|\(\d+,\d+\))/m.test(output) ||
+    /File "[^"\n]+", line \d+/.test(output)
+  );
+}
+
+/** Is a failed command's fault in the code rather than in the command? Its
+ *  output names a line of source, or it builds, tests or checks — a build
+ *  that went red is usually right, whatever it printed ("error: build
+ *  failed", "1 failed"). Anything else that failed without naming a line is
+ *  the command's own: BSD sed refusing GNU's `-i`, a mistyped path. */
+export function failureIsInCode(command: string, output: string): boolean {
+  return (
+    namesSourceLine(output) ||
+    /\b(?:build|test|tests|check|lint|tsc|pytest|jest|vitest|mocha|make|cmake|ninja|gradlew?|mvn|xcodebuild|cargo|rustc|gcc|g\+\+|clang|javac|go\s+(?:vet|run)|swift\s+run|npm\s+run|npx|pnpm|yarn|bun)\b/.test(command)
+  );
+}
+
+/** GNU's `sed -i 's/a/b/' f` on a Mac, whose sed is BSD's: `-i` takes the
+ *  next word as the backup suffix, the script as a file, and fails with a
+ *  message that says nothing of why — "command c expects \ followed by text"
+ *  for config.json, "unterminated substitute pattern" for a file starting
+ *  with s. Models trained on Linux write it as a matter of course (flint 1.1
+ *  three times in a row). GNU sed takes the same command without a word, so
+ *  only a sed that failed on it is BSD's: no platform check is needed. */
+export function bsdSedInPlaceHint(cmd: string, stderr: string, code: number | null | undefined): string | null {
+  // `-i` with the script straight after it: no suffix given.
+  if (!code || !/\bsed\s+(?:-[a-zA-Z]+\s+)*-i\s+['"]/.test(cmd)) return null;
+  if (!/^sed: \d+: /m.test(stderr)) return null;
+  return isZh()
+    ? "提示:这台机器的 sed 是 macOS 自带的 BSD 版,-i 后面必须跟一个备份后缀参数:就地修改要写 sed -i '' 's/旧/新/' 文件。改文件内容更稳妥的是直接用 edit_file。"
+    : "Note: this machine's sed is macOS's BSD sed, where -i takes a backup suffix as its own argument: edit in place with sed -i '' 's/old/new/' file. To change a file's contents, edit_file is the surer way.";
+}
+
 export const IS_WINDOWS = (() => {
   try {
     return platform() === "windows";
@@ -702,6 +739,46 @@ export function looksDegenerate(text: string): boolean {
   // letter in it ("very very very") is still left alone.
   for (let n = 5; n <= 16; n++) {
     if (periodic(n) && !/\p{L}/u.test(tail.slice(0, n))) return true;
+  }
+  return false;
+}
+
+/** Each call format's opener and the closer that ends it. */
+const CALL_SPANS: [string, string][] = [
+  ["<tool_call>", "</tool_call>"],
+  ["<|tool_call>", "<tool_call|>"],
+  ["<|tool_call|>", "<|/tool_call|>"],
+  ["<|tool_call_start|>", "<|tool_call_end|>"],
+  ["<ifm|tool_call>", "</ifm|tool_call>"],
+  ["<ifm|tool_calls>", "</ifm|tool_calls>"],
+  ["<｜GCML｜tool_calls>", "</｜GCML｜tool_calls>"],
+  ["<function=", "</function>"],
+  ["<function name=", "</function>"],
+];
+
+/**
+ * Has the model opened a call six times without ever closing one?
+ *
+ * A call is opened, written and closed; then the engine returns the result.
+ * flint 1.1 with thinking off sometimes opened `<tool_call>`, wrote a result
+ * of its own making in place of the arguments, and opened another: 84 opens
+ * and not one close in 12,288 tokens, the tail settling into
+ * `<arg_key>tool_result></arg_value>` going round. Another time it opened the
+ * same `<tool_call>tool_use>{…}` some two hundred times. Neither has a short
+ * cycle in it, so looksDegenerate never fired, and each ran four minutes to
+ * the token cap. Nothing that comes after a call reopened that way can be
+ * run, and six opens with no close is no call being written. Only what follows
+ * the thought counts: a model is free to think about calls.
+ */
+export function callKeepsReopening(raw: string, opens = 6): boolean {
+  const region = callRegion(raw);
+  for (const [open, close] of CALL_SPANS) {
+    const at = region.lastIndexOf(close);
+    const since = at === -1 ? region : region.slice(at + close.length);
+    let n = 0;
+    for (let i = since.indexOf(open); i !== -1; i = since.indexOf(open, i + open.length)) {
+      if (++n >= opens) return true;
+    }
   }
   return false;
 }
@@ -1945,7 +2022,32 @@ function parseArgKeyCall(text: string, ns: "ifm|" | ""): ToolCall | null {
  *  tool-call shapes real local models actually emit. */
 export function parseToolCall(text: string): ToolCall | null {
   const call = parseAnyCall(text);
-  return call && { ...call, args: tidyKeys(call.args) };
+  return call && { ...call, args: tidyKeys(unwrappedArgs(call.name, call.args)) };
+}
+
+/** The arguments a model wrapped in one more — `<arg_key>args</arg_key>
+ *  <arg_value>{"path": …, "old_string": …}</arg_value>`, the shape the tool
+ *  list itself writes them in (`args: { … }`) — taken out of the wrapper.
+ *  flint 1.1 sent edit_file so three times, each read as a call with no
+ *  arguments, until the tool was switched off. Only Chaty's own tools: none
+ *  of them takes an argument by these names, and another server's might. */
+const ARG_WRAPPERS = new Set(["args", "arguments", "parameters", "params", "input"]);
+function unwrappedArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (!args || typeof args !== "object" || !NATIVE_TOOL_NAMES.includes(name as AgentToolName)) return args;
+  const keys = Object.keys(args).filter((k) => k !== "note");
+  if (keys.length !== 1 || !ARG_WRAPPERS.has(keys[0])) return args;
+  let inner = args[keys[0]];
+  if (typeof inner === "string") {
+    try {
+      inner = JSON.parse(inner);
+    } catch {
+      return args;
+    }
+  }
+  if (!inner || typeof inner !== "object" || Array.isArray(inner)) return args;
+  const out = { ...(inner as Record<string, unknown>) };
+  if (args.note !== undefined && !("note" in out)) out.note = args.note;
+  return out;
 }
 
 /** Argument names as the tools know them: `" new_string"` — a key a model
@@ -2777,6 +2879,8 @@ async function execTool(
         return { result: parts.join("\n") };
       }
       parts.push(`[exit ${r.code}${r.timedOut ? (isZh() ? " · 超时" : " · timed out") : ""}]`);
+      const bsdSed = bsdSedInPlaceHint(cmd, r.stderr ?? "", r.code);
+      if (bsdSed) parts.push(bsdSed);
       return { result: parts.join("\n") };
     }
     case "bash_bg": {
@@ -4620,12 +4724,13 @@ export async function runAgentTurn(
               }
             }
             // ── Degenerate output (mid-stream) ── output with nothing in it,
-            // one character or a short cycle. Waiting for the token cap costs
-            // minutes at a big model's speed and cannot produce anything, so
-            // cut it here. (The think limit and a thought going round are the
+            // one character or a short cycle, or a call opened again and
+            // again and never closed. Waiting for the token cap costs minutes
+            // at a big model's speed and cannot produce anything, so cut it
+            // here. (The think limit and a thought going round are the
             // engine's: it closes the thought and the step goes on.) Checked
             // periodically to stay cheap.
-            if (!degenerated && liveTokens % 48 === 0 && looksDegenerate(raw)) {
+            if (!degenerated && liveTokens % 48 === 0 && (looksDegenerate(raw) || callKeepsReopening(raw))) {
               degenerated = true;
               void cancelGeneration().catch(() => {});
             }
@@ -4734,8 +4839,8 @@ export async function runAgentTurn(
         if (degenStreak >= 2) {
           cb.onFinal(
             lang === "zh"
-              ? "模型连续两步输出退化(反复输出同一字符),已暂停以免空转。点「继续」会保留上下文重新采样;若仍如此,多半是这个模型在这段上下文上不稳,换一个模型再试。"
-              : 'The model degenerated into repeating one character twice in a row — paused instead of spinning. "Continue" keeps the context and samples again; if it repeats, this model is unsteady on this context and another one is worth trying.',
+              ? "模型连续两步输出退化(同样的内容反复输出、停不下来),已暂停以免空转。点「继续」会保留上下文重新采样;若仍如此,多半是这个模型在这段上下文上不稳,换一个模型再试。"
+              : 'Twice in a row the model ran on repeating itself — paused instead of spinning. "Continue" keeps the context and samples again; if it repeats, this model is unsteady on this context and another one is worth trying.',
             undefined,
             "steps",
             { kind: "repeat", tool: "generate", key: "generate:degenerate", count: degenStreak },
@@ -4978,14 +5083,15 @@ export async function runAgentTurn(
         // ── Plan-prose final breaker ── an "answer" that opens with
         // first-person process narration is leaked deliberation, not a
         // deliverable (rounds 12/19/20/22: "用户选择…我需要…/The user wants
-        // me to…/让我先…" shipped as the final). Intercept once: act or
+        // me to…/让我先…" shipped as the final; flint 1.1 ended a turn on
+        // "I'll create the file hello.txt…" with no call). Intercept once: act or
         // rewrite as a real summary. Before the wrap-up gate, so gate shots
         // aren't spent on a non-answer.
         if (
           answer &&
           planProseIntercepts < 2 &&
           step < maxSteps - 1 &&
-          /^(用户(选择|提醒|要求|想)|让我|我需要|我现在|接下来我(要|将)|当前(的)?(编译错误|问题|错误)|解决方案|剩余(的)?(问题|错误)|The user (wants|chose|asked)|Let me|I need to|I will now|The (problem|issue|error) (is|here)|Currently,)/.test(
+          /^(用户(选择|提醒|要求|想)|让我|我需要|我现在|我先|我来|接下来我(要|将)|当前(的)?(编译错误|问题|错误)|解决方案|剩余(的)?(问题|错误)|The user (wants|chose|asked)|Let me|I need to|I will now|I'll |I will |The (problem|issue|error) (is|here)|Currently,)/.test(
             answer.trim().slice(0, 40),
           )
         ) {
@@ -5366,6 +5472,11 @@ export async function runAgentTurn(
       // identical failed builds paused the turn at 11 steps).
       const failedBashRepeat =
         call.name === "bash" && /\[exit (?!0\])-?\d+/.test(lastResultText);
+      // A failure whose output names a file and line, or a build's, is the
+      // code's; any other is the command's own — BSD sed's `-i`, a bad path.
+      // "The error lives in the code, open the file:line" sent flint 1.1 back
+      // to the same `sed -i` until the turn paused.
+      const failureNamesSource = failureIsInCode(asStr(call.args.command), lastResultText);
       // Re-reading an unchanged file is a no-op too (wave 9: read_file ×3
       // killed the turn right before packaging).
       // A write or a read repeated after it FAILED is not a no-op on
@@ -5473,6 +5584,10 @@ export async function runAgentTurn(
                 ? lang === "zh"
                   ? `同一条失败的命令已重发 ${repeatCount + 1} 次,再跑结果也一样。计划模式下不用去修:把这个错误、以及你打算怎么修,写进方案,然后把方案写成回答。`
                   : `This identical failed command has now been sent ${repeatCount + 1} times; running it again ends the same way. Planning, there is nothing to fix yet: put the error, and how you'd fix it, in the plan — and write the plan as your answer.`
+              : !failureNamesSource
+                ? lang === "zh"
+                  ? `命令已锁定:同一条失败的命令已重发 ${repeatCount + 1} 次,结果不会变。上面的报错没有指向代码里的哪一行,问题出在命令本身:按报错改写命令再运行;要改文件内容,直接用 edit_file。原样重发不会被执行。`
+                  : `Command LOCKED: this identical FAILED command has now been sent ${repeatCount + 1} times and ends the same way. Its error points at no line of code, so the command itself is wrong: rewrite it per the error and run that; to change a file's contents, use edit_file. It will not execute again unchanged.`
               : lang === "zh"
                 ? `命令已锁定:同一条失败的命令已重发 ${repeatCount + 1} 次——错误在代码里,不在命令里。按上面输出的 文件:行号 打开文件(read_file),修复那个错误(edit_file),然后再运行。修复之前这条命令不会被执行。`
                 : `Command LOCKED: this identical FAILED command has now been sent ${repeatCount + 1} times — the error lives in the code, not the command. Open the file at the file:line the output names (read_file), fix it (edit_file), then run again. It will not execute until something changes.`;
@@ -5605,7 +5720,11 @@ export async function runAgentTurn(
         // The fix lives in the CODE at the file:line the error names.
         const failedBuildRepeat =
           call.name === "bash" && /\[exit (?!0\])\d+/.test(lastResultText);
-        const note = failedBuildRepeat
+        const note = failedBuildRepeat && !failureIsInCode(asStr(call.args.command), lastResultText)
+          ? lang === "zh"
+            ? "调用被拦截:同样的命令刚刚已经失败,原样重跑结果不会变。上面的报错没有指向代码里的哪一行,问题出在命令本身——按报错改写命令再运行;要改文件内容,直接用 edit_file。"
+            : "Intercepted: this exact command just FAILED — re-running it unchanged ends the same way. Its error points at no line of code, so the command itself is wrong: rewrite it per the error and run that; to change a file's contents, use edit_file."
+          : failedBuildRepeat
           ? lang === "zh"
             ? "调用被拦截:同样的命令刚刚已经失败,原样重跑不会变绿。错误在代码里——按上面输出的 文件:行号 打开出错文件(read_file),修复那个错误(edit_file),然后再运行构建。"
             : "Intercepted: this exact command just FAILED — re-running it unchanged cannot go green. The error lives in the code: open the file at the file:line the output names (read_file), fix that error (edit_file), then run the build again."

@@ -612,6 +612,112 @@ func backUpOriginal(_ url: URL, _ data: Data) {
     try? data.write(to: URL(fileURLWithPath: url.path + ".chaty-orig"), options: .atomic)
 }
 
+/// A string as JSON text: quoted and escaped, slashes left alone.
+func jsonString(_ s: String) -> String? {
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.withoutEscapingSlashes]
+    return (try? enc.encode(s)).flatMap { String(data: $0, encoding: .utf8) }
+}
+
+/// Where a top-level key's value starts in a JSON object's text, and where
+/// the object itself opens — found by walking the text, strings and escapes
+/// respected, so nothing else in it is parsed or rewritten. Nil for text that
+/// is not an object.
+private func jsonTopLevel(_ raw: [UInt8], key: String?) -> Int? {
+    var i = 0
+    while i < raw.count, raw[i] != UInt8(ascii: "{") {
+        guard [9, 10, 13, 32].contains(raw[i]) || i < 3 else { return nil }  // a BOM at most
+        i += 1
+    }
+    guard i < raw.count else { return nil }
+    guard let key else { return i }
+    var depth = 0
+    var expectKey = false
+    var p = i
+    while p < raw.count {
+        let c = raw[p]
+        if c == UInt8(ascii: "\"") {
+            var q = p + 1
+            while q < raw.count, raw[q] != UInt8(ascii: "\"") { q += raw[q] == UInt8(ascii: "\\") ? 2 : 1 }
+            guard q < raw.count else { return nil }
+            if depth == 1, expectKey {
+                let name = (try? JSONSerialization.jsonObject(
+                    with: Data(raw[p...q]), options: .fragmentsAllowed)) as? String
+                var v = q + 1
+                while v < raw.count, raw[v] != UInt8(ascii: ":") { v += 1 }
+                v += 1
+                while v < raw.count, [9, 10, 13, 32].contains(raw[v]) { v += 1 }
+                if name == key { return v < raw.count ? v : nil }
+                expectKey = false
+                p = v
+                continue
+            }
+            p = q + 1
+            continue
+        }
+        switch c {
+        case UInt8(ascii: "{"), UInt8(ascii: "["):
+            depth += 1
+            expectKey = depth == 1
+        case UInt8(ascii: "}"), UInt8(ascii: "]"):
+            depth -= 1
+        case UInt8(ascii: ","):
+            if depth == 1 { expectKey = true }
+        default: break
+        }
+        p += 1
+    }
+    return nil
+}
+
+/// The JSON text with `entries` — names and their values as JSON text — added
+/// to the object at the top (`key` nil) or under a top-level key, every other
+/// byte as it was. A heal that parsed the file and wrote it back out changed
+/// what it never meant to: `0.0` came back `0`, which transformers' typed
+/// configs refuse (`router_aux_loss_coef` expected float), so a model folder
+/// another app shares stopped loading there. Nil when the text cannot be
+/// edited in place or would not parse after.
+func jsonInserting(_ text: String, under key: String?, _ entries: [(String, String)]) -> String? {
+    guard !entries.isEmpty else { return text }
+    var raw = Array(text.utf8)
+    guard let open = jsonTopLevel(raw, key: key), raw[open] == UInt8(ascii: "{") else { return nil }
+    // Laid out the way the object's first member is.
+    var w = open + 1
+    while w < raw.count, [9, 10, 13, 32].contains(raw[w]) { w += 1 }
+    guard w < raw.count else { return nil }
+    let lead = String(decoding: raw[(open + 1)..<w], as: UTF8.self)
+    let empty = raw[w] == UInt8(ascii: "}")
+    let sep = lead.contains("\n") ? lead : " "
+    var members: [String] = []
+    for (name, value) in entries {
+        guard let n = jsonString(name) else { return nil }
+        members.append("\(n): \(value)")
+    }
+    let joined = members.joined(separator: "," + sep)
+    let insert = empty ? sep + joined + (lead.contains("\n") ? "\n" : " ") : sep + joined + ","
+    raw.replaceSubrange((open + 1)..<(empty ? w : open + 1), with: Array(insert.utf8))
+    let out = String(decoding: raw, as: UTF8.self)
+    guard (try? JSONSerialization.jsonObject(with: Data(out.utf8))) != nil else { return nil }
+    return out
+}
+
+/// The JSON text with a top-level key's string value replaced, every other
+/// byte as it was. Nil when the key holds no string or the text cannot be
+/// edited in place.
+func jsonReplacingString(_ text: String, key: String, with value: String) -> String? {
+    var raw = Array(text.utf8)
+    guard let start = jsonTopLevel(raw, key: key), raw[start] == UInt8(ascii: "\""),
+        let encoded = jsonString(value)
+    else { return nil }
+    var q = start + 1
+    while q < raw.count, raw[q] != UInt8(ascii: "\"") { q += raw[q] == UInt8(ascii: "\\") ? 2 : 1 }
+    guard q < raw.count else { return nil }
+    raw.replaceSubrange(start...q, with: Array(encoded.utf8))
+    let out = String(decoding: raw, as: UTF8.self)
+    guard (try? JSONSerialization.jsonObject(with: Data(out.utf8))) != nil else { return nil }
+    return out
+}
+
 /// The bits each quantized layer was packed with, where a mixed checkpoint's
 /// config names only the default. mlx-lm reads them off the tensors' shapes;
 /// mlx-swift-lm quantizes every layer at the config's bits, and a layer
@@ -665,12 +771,22 @@ func healMixedQuantization(dir: URL) {
         layers[path] = ["group_size": group, "bits": b]
     }
     guard !layers.isEmpty else { return }
+    // Into the file's own text; a full rewrite only where that cannot be done.
+    var text: String? = String(data: raw, encoding: .utf8)
     for k in ["quantization", "quantization_config"] {
         guard var entry = cfg[k] as? [String: Any] else { continue }
-        for (path, layer) in layers where entry[path] == nil { entry[path] = layer }
+        let added = layers.keys.filter { entry[$0] == nil }.sorted()
+        var members: [(String, String)] = []
+        for path in added {
+            let layer = layers[path]!
+            entry[path] = layer
+            members.append((path, "{\"bits\": \(layer["bits"]!), \"group_size\": \(layer["group_size"]!)}"))
+        }
         cfg[k] = entry
+        text = text.flatMap { jsonInserting($0, under: k, members) }
     }
-    guard let out = try? JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted, .sortedKeys])
+    guard let out = text.map({ Data($0.utf8) })
+        ?? (try? JSONSerialization.data(withJSONObject: cfg, options: [.prettyPrinted, .sortedKeys]))
     else { return }
     backUpOriginal(cfgURL, raw)
     if (try? out.write(to: cfgURL, options: .atomic)) != nil {
@@ -701,20 +817,25 @@ func healTokenizerConfig(dir: URL, healTemplate: Bool) {
     else { return }
 
     var notes: [String] = []
-    if obj["clean_up_tokenization_spaces"] == nil {
-        obj["clean_up_tokenization_spaces"] = false
-        notes.append("clean_up_tokenization_spaces=false (was absent)")
-    }
+    // Edited in the file's own text (see `jsonInserting`); rewritten whole
+    // only where that cannot be done.
+    var text: String? = String(data: raw, encoding: .utf8)
     if healTemplate, let template = obj["chat_template"] as? String,
         let healed = healedJinja(template)
     {
         obj["chat_template"] = healed
+        text = text.flatMap { jsonReplacingString($0, key: "chat_template", with: healed) }
         notes.append(
             "jinja comment whitespace semantics (\(template.count) → \(healed.count) chars)")
     }
+    if obj["clean_up_tokenization_spaces"] == nil {
+        obj["clean_up_tokenization_spaces"] = false
+        text = text.flatMap { jsonInserting($0, under: nil, [("clean_up_tokenization_spaces", "false")]) }
+        notes.append("clean_up_tokenization_spaces=false (was absent)")
+    }
     guard !notes.isEmpty,
-        let out = try? JSONSerialization.data(
-            withJSONObject: obj, options: [.prettyPrinted, .sortedKeys])
+        let out = text.map({ Data($0.utf8) })
+            ?? (try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]))
     else { return }
     backUpOriginal(cfg, raw)
     guard (try? out.write(to: cfg, options: .atomic)) != nil else { return }

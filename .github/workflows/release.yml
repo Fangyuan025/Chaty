@@ -397,7 +397,13 @@ jobs:
             and a vision encoder, which does not, is now counted. Windows and Linux size a model in
             parts by all of its parts. Each rung of thinking is offered once, and a model starts at
             its own rung until you pick one. A model's parameters are counted as its makers count
-            them: Qwen4 35B-A3B no longer shows 56 B, nor Gemma 4 E4B 7.5 B.
+            them: Qwen4 35B-A3B no longer shows 56 B, nor Gemma 4 E4B 7.5 B. Code mode says
+            whether a failed command's fault is in the code or in the command, and answers GNU's
+            `sed -i` with the form a Mac takes. A call with its arguments wrapped once more runs,
+            and a call opened again and again without closing is stopped and sampled anew rather
+            than left to run four minutes to the token limit; an answer that only says what it is
+            about to do is sent back to do it. MLX changes only the lines it adds to a model's
+            config, so a folder shared with mlx-lm keeps loading there.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

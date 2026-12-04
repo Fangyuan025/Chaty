@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 (globalThis as Record<string, unknown>).window = globalThis;
 const { mockIPC } = await import("@tauri-apps/api/mocks");
 mockIPC(() => Promise.resolve(null));
-const { looksDegenerate } = await import("./agentLoop");
+const { looksDegenerate, callKeepsReopening } = await import("./agentLoop");
 
 /** The guard has to catch a stream that has stopped saying anything without
  *  ever cutting one that is merely repetitive — a false positive here kills a
@@ -63,5 +63,50 @@ describe("things a model writes on purpose, which must survive", () => {
 
   test("only the TAIL decides — a clean answer after a long rule survives", () => {
     expect(looksDegenerate("=".repeat(500) + "\n\nAnd here is the actual answer to your question.")).toBe(false);
+  });
+});
+
+/** A call opened again and again and never closed — flint 1.1 with thinking
+ *  off, twice, each to the 12,288-token cap. */
+describe("a call that keeps reopening", () => {
+  test("results of its own making in place of arguments", () => {
+    const loop =
+      "I'll locate config.json and check its current contents." +
+      '<tool_call>bash<arg_key>tool_result>{"paths":["config.json"]}</tool_result>' +
+      '<tool_call>bash<arg_key>tool_result>{"pattern":"port"}</arg_value><arg_key>tool_result>{"path":"."}</tool_result>'.repeat(5);
+    expect(callKeepsReopening(loop)).toBe(true);
+    expect(looksDegenerate(loop)).toBe(false);
+  });
+
+  test("the same call opened over and over", () => {
+    const one = '<tool_call>tool_use>{"name":"bash","note":"查看 config.json 内容。","path":"/tmp/ws/config.json"}';
+    expect(callKeepsReopening(one.repeat(6))).toBe(true);
+    expect(callKeepsReopening(one.repeat(5))).toBe(false);
+  });
+
+  test("in every format's own markup", () => {
+    expect(callKeepsReopening("<|tool_call>call:read_file{".repeat(6))).toBe(true);
+    expect(callKeepsReopening('<|tool_call_start|>[read_file(path="a")'.repeat(6))).toBe(true);
+    expect(callKeepsReopening("<tool_call>\n<function=read_file>\n<parameter=path>a".repeat(6))).toBe(true);
+  });
+
+  test("calls that close are calls, however many", () => {
+    const calls = Array.from({ length: 10 }, (_, i) =>
+      `<tool_call>read_file<arg_key>path</arg_key><arg_value>src/f${i}.ts</arg_value></tool_call>`,
+    ).join("\n");
+    expect(callKeepsReopening(calls)).toBe(false);
+    const xml = "<tool_call>\n<function=read_file>\n<parameter=path>\na.ts\n</parameter>\n</function>\n</tool_call>\n";
+    expect(callKeepsReopening(xml.repeat(8))).toBe(false);
+    expect(callKeepsReopening('<|tool_call>call:read_file{path:<|"|>a<|"|>}<tool_call|>'.repeat(8))).toBe(false);
+  });
+
+  test("a file being written that shows the format once is left be", () => {
+    const content = 'const call = `<tool_call>${JSON.stringify(c)}</tool_call>`;\nconst open = "<tool_call>";\n';
+    expect(callKeepsReopening(`<tool_call>write_file<arg_key>path</arg_key><arg_value>a.ts</arg_value><arg_key>content</arg_key><arg_value>${content.repeat(3)}`)).toBe(false);
+  });
+
+  test("a thought may talk about calls as much as it likes", () => {
+    const thought = "<think>" + "Maybe <tool_call> with bash, or <tool_call> with read_file. ".repeat(6) + "</think>";
+    expect(callKeepsReopening(thought + "<tool_call>read_file<arg_key>path</arg_key>")).toBe(false);
   });
 });

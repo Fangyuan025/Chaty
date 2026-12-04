@@ -225,3 +225,28 @@ describe("repairUnclosedJson", () => {
     expect(repairUnclosedJson('{"a":1}')).toBeNull();
   });
 });
+
+describe("parseToolCall — arguments wrapped in one more", () => {
+  // flint 1.1, thinking off, three times running: the tool list writes a
+  // tool's arguments as `args: { … }`, and it wrote them so.
+  it("takes a native tool's arguments out of an args wrapper", () => {
+    const raw =
+      '<tool_call>edit_file<arg_key>args</arg_key><arg_value>{"path": "config.json", "old_string": "\\"port\\": 3000", "new_string": "\\"port\\": 8080"}</arg_value><arg_key>note</arg_key><arg_value>把 port 改成 8080。</arg_value></tool_call>';
+    expect(parseToolCall(raw)).toEqual({
+      name: "edit_file",
+      args: { path: "config.json", old_string: '"port": 3000', new_string: '"port": 8080', note: "把 port 改成 8080。" },
+    });
+  });
+
+  it("does the same for a JSON call whose arguments hold arguments", () => {
+    const raw = '<tool_call>{"name": "read_file", "arguments": {"arguments": {"path": "a.ts"}}}</tool_call>';
+    expect(parseToolCall(raw)?.args).toEqual({ path: "a.ts" });
+  });
+
+  it("leaves a wrapper beside real arguments, and another server's tools, as they are", () => {
+    const beside = '<tool_call>bash<arg_key>command</arg_key><arg_value>ls</arg_value><arg_key>args</arg_key><arg_value>{"x": 1}</arg_value></tool_call>';
+    expect(parseToolCall(beside)?.args).toEqual({ command: "ls", args: { x: 1 } });
+    const mcp = '<tool_call>{"name": "notion_search", "arguments": {"input": {"query": "q"}}}</tool_call>';
+    expect(parseToolCall(mcp)?.args).toEqual({ input: { query: "q" } });
+  });
+});
