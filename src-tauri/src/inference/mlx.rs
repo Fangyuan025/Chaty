@@ -513,6 +513,16 @@ impl MlxEngine {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "MLX model".into());
         let n_layer = loaded["nLayer"].as_u64().map(|v| v as u32);
+        let effort_levels: Vec<String> = loaded["effortLevels"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        // Merged and defaulted as the GGUF side does, from the folder's own
+        // template; a ladder the template does not render is left as reported.
+        let (effort_levels, effort_default) = match mlx_chat_template(&dir_path) {
+            Some(t) => super::jinja::effort_ladder(&t, effort_levels),
+            None => (effort_levels, None),
+        };
         let info = ModelInfo {
             name: name.clone(),
             path: dir.to_string(),
@@ -540,10 +550,8 @@ impl MlxEngine {
             // never the `/no_think` prompt-suffix switch.
             think_switch: false,
             // The sidecar reports the ladder its chat template accepts.
-            effort_levels: loaded["effortLevels"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                .unwrap_or_default(),
+            effort_levels,
+            effort_default,
             tool_role: loaded["toolRole"].as_bool().unwrap_or(false),
             reasoning_field: loaded["reasoningField"].as_bool().unwrap_or(false),
             // Read from the folder's own template, like the GGUF side reads

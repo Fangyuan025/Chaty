@@ -84,6 +84,9 @@ export interface ModelInfo {
   /** Native reasoning-effort ladder, weakest first (Qwen3.8:
    *  ["low","medium","xhigh"]). Empty ⇒ plain on/off thinking. */
   effortLevels?: string[];
+  /** The rung the template uses when asked for none (Qwen4 "high", Qwen3.8
+   *  "xhigh") — where the menu starts until the user picks a rung. */
+  effortDefault?: string | null;
   /** The chat template renders a tool result under its own role AND keeps the
    *  assistant reasoning before it — probed at load, never assumed. */
   toolRole?: boolean;

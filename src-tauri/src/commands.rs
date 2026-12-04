@@ -1419,7 +1419,7 @@ pub fn canvas_session_load(app: tauri::AppHandle, key: String) -> Result<Option<
 /// Multi-part GGUFs: only the first shard is loadable (llama.cpp pulls in the
 /// rest), so later shards must not show up as their own models. Returns the
 /// shard number of a `…-00002-of-00003.gguf` name.
-fn gguf_shard_index(name: &str) -> Option<u32> {
+pub(crate) fn gguf_shard_index(name: &str) -> Option<u32> {
     let stem = name.strip_suffix(".gguf").unwrap_or(name);
     // The cut is a BYTE offset, and a name outside ASCII can put it inside a
     // character — slicing there panics (中aaaaaaaaaaaaa.gguf lands on byte 1

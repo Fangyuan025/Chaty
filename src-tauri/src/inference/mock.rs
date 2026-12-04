@@ -114,6 +114,7 @@ pub fn mock_info(n_ctx: Option<u32>) -> super::ModelInfo {
         supports_thinking: false,
         think_switch: false,
         effort_levels: Vec::new(),
+        effort_default: None,
         tool_role: false,
         reasoning_field: false,
         tool_format: None,

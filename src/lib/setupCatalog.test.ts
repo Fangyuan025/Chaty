@@ -30,3 +30,18 @@ describe("Set up for me off a Mac", () => {
     expect(defaultBuild(byId("qwen3.8-27b"), 48, true)?.format).toBe("gguf");
   });
 });
+
+describe("Set up for me and Qwen4's n-gram table", () => {
+  it("sizes a Qwen4 build by what it holds, not by what it downloads", () => {
+    const q = byId("qwen4-35b-a3b");
+    // A 48 GB Mac's working set: 37.4 GB. Q4_K_XL downloads 37.1 GB, 11.5 of
+    // it the n-gram table the engine reads from the file a row at a time.
+    expect(defaultBuild(q, 37.4, true)?.quant).toBe("Q4_K_XL");
+    expect(buildsThatFit(q, 37.4, true).map((b) => b.label)).toEqual(["Q3_K_XL", "IQ4_XS", "Q4_K_XL", "Q5_K_XL", "MLX 3-bit"]);
+    // MLX reads the table whole, so its 4-bit (31.3 GB) is too big for this Mac.
+    expect(buildsThatFit(q, 37.4, false).map((b) => b.label)).toEqual(["Q3_K_XL", "IQ4_XS", "Q4_K_XL", "Q5_K_XL"]);
+    // Counted whole, the same memory would have been offered no GGUF of it.
+    const whole = { ...q, builds: q.builds.map((b) => ({ ...b, mapped: undefined })) };
+    expect(defaultBuild(whole, 37.4, false)).toBeNull();
+  });
+});

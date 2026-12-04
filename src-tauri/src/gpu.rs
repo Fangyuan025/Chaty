@@ -802,7 +802,9 @@ pub fn auto_gpu_layers(path: &Path, n_layer: u32, vram_mb: u64) -> i32 {
     if vram_mb == 0 || n_layer == 0 {
         return 0;
     }
-    let file_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    // Every shard of a split model, less the per-layer tables llama.cpp keeps
+    // on the CPU: the first shard alone took a two-shard model for half of it.
+    let file_bytes = crate::inference::gguf::layer_weight_bytes(path);
     if file_bytes == 0 {
         return 0;
     }

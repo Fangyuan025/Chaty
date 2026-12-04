@@ -1750,6 +1750,7 @@ final class Engine: @unchecked Sendable {
             await DoryRegistration.register()
             await AionRegistration.register()
             await GigaChat4Registration.register()
+            await Qwen4Registration.register()
             let loadText: @Sendable () async throws -> ModelContainer = {
                 try await LLMModelFactory.shared.loadContainer(
                     from: dir, using: #huggingFaceTokenizerLoader())

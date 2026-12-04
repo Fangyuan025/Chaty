@@ -849,21 +849,31 @@ export default function App() {
   const chatMark = chatGen ? "busy" : chatTabNews ? "done" : "";
   /** Native reasoning-effort rung for models with a ladder (Qwen3.8). Kept
    *  even while thinking is off, so toggling back restores the choice; models
-   *  without a ladder never send it. */
+   *  without a ladder never send it. Empty until the user picks one: until
+   *  then each model starts at its own default rung. */
   const [effort, setEffort] = useState(() => {
     try {
-      return localStorage.getItem("chaty.effort") || "xhigh";
+      const picked = localStorage.getItem("chaty.effortPick");
+      if (picked !== null) return picked;
+      // Until 2.4.5 the rung was saved whether it was picked or not, "xhigh"
+      // when it was not: only another value there was someone's pick.
+      const before = localStorage.getItem("chaty.effort") || "";
+      return before === "xhigh" ? "" : before;
     } catch {
-      return "xhigh";
+      return "";
     }
   });
   /** The rung this model will actually use — the remembered one while it
-   *  offers it, clamped to its own ladder otherwise. Both the menu and the
-   *  request read this, so what is ticked is what the model is asked for. */
-  const effortRung = useMemo(
-    () => clampRung(model?.effortLevels ?? [], effort),
-    [model?.effortLevels, effort],
-  );
+   *  offers it, clamped to its own ladder otherwise, and the model's own
+   *  default before anything was picked (Qwen4 starts at "high", not at the
+   *  top of its ladder). Both the menu and the request read this, so what is
+   *  ticked is what the model is asked for. */
+  const effortRung = useMemo(() => {
+    const levels = model?.effortLevels ?? [];
+    const own = model?.effortDefault;
+    if (!effort && own && levels.includes(own)) return own;
+    return clampRung(levels, effort || "xhigh");
+  }, [model?.effortLevels, model?.effortDefault, effort]);
   const [thinkEnabled, setThinkEnabled] = useState(() => {
     try {
       return localStorage.getItem("chaty.think") !== "0";
@@ -1841,7 +1851,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localSave("chaty.effort", effort);
+      if (effort) localSave("chaty.effortPick", effort);
     } catch {
       /* ignore */
     }

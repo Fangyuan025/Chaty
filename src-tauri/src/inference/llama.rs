@@ -321,8 +321,10 @@ fn probe_mtp_layers(backend: &LlamaBackend, path: &str) -> u32 {
 /// Convention: a vision model lives in its own folder together with its
 /// `mmproj*.gguf` (that's the layout the in-app downloader creates). To avoid
 /// mispairing in a flat `models/` folder holding many models, a same-dir
-/// mmproj is only paired when the model is the *only* main GGUF there, or the
-/// mmproj filename mentions the model's stem.
+/// mmproj is only paired when the model is the *only* main GGUF there (a split
+/// model's shards one model), when every main GGUF there is a quantization of
+/// it (the same `general.name`), or the mmproj filename mentions the model's
+/// stem.
 pub fn find_mmproj(model_path: &str) -> Option<std::path::PathBuf> {
     let path = Path::new(model_path);
     let dir = path.parent()?;
@@ -332,7 +334,7 @@ pub fn find_mmproj(model_path: &str) -> Option<std::path::PathBuf> {
         return None; // the mmproj itself is not a chat model
     }
 
-    let mut mains = 0usize;
+    let mut mains: Vec<std::path::PathBuf> = Vec::new();
     let mut projs: Vec<std::path::PathBuf> = Vec::new();
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let p = e.path();
@@ -342,8 +344,11 @@ pub fn find_mmproj(model_path: &str) -> Option<std::path::PathBuf> {
         }
         if is_mmproj(n) {
             projs.push(p);
-        } else {
-            mains += 1;
+        } else if crate::commands::gguf_shard_index(n).is_none_or(|i| i == 1) {
+            // A split model's later shards are the same model: counted, a
+            // store download's `mmproj-F16.gguf` beside a two-shard Qwen4
+            // was taken for a crowded folder's and left unpaired.
+            mains.push(p);
         }
     }
     if projs.is_empty() {
@@ -352,8 +357,20 @@ pub fn find_mmproj(model_path: &str) -> Option<std::path::PathBuf> {
     // Prefer smaller-precision projections (F16 over F32) — visually
     // indistinguishable, half the memory.
     projs.sort_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(u64::MAX));
-    if mains <= 1 {
+    if mains.len() <= 1 {
         return projs.into_iter().next();
+    }
+    // Quantizations of one model, as the store keeps them: one folder per
+    // repository, every quantization downloaded from it beside the repo's
+    // one `mmproj-F16.gguf`. A second quantization made the folder look
+    // crowded, and the vision of both went quietly missing. They say they
+    // are one model in their `general.name`; models of different names are
+    // still paired by file name alone.
+    let model_name = |p: &Path| super::gguf::read_header_file(p, false, true).ok().and_then(|h| h.name);
+    if let Some(own) = model_name(path) {
+        if mains.iter().all(|m| model_name(m).as_deref() == Some(own.as_str())) {
+            return projs.into_iter().next();
+        }
     }
     // Crowded folder: require a filename affinity (first stem token).
     let stem = name.trim_end_matches(".gguf").to_lowercase();
@@ -719,7 +736,9 @@ impl LlamaEngine {
         // during a feasible load is handled by the synchronous eject, the KV
         // context clamp and the OOM back-off instead.
         {
-            let weights = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            // Every shard, less the per-layer tables read a row at a time
+            // from the mapped file — never all in memory at once.
+            let weights = super::gguf::layer_weight_bytes(Path::new(path));
             let mut sys = sysinfo::System::new();
             sys.refresh_memory();
             let gib = |b: u64| b as f64 / (1024.0 * 1024.0 * 1024.0);
@@ -1123,7 +1142,8 @@ impl LlamaEngine {
 
         // A ladder the template names, else one the model steers between
         // itself (Raon-1 mini's low … max, applied as steering vectors).
-        let mut effort_levels = effort_levels_of(template.as_deref().unwrap_or(""));
+        let (mut effort_levels, effort_default) =
+            super::jinja::effort_ladder(template.as_deref().unwrap_or(""), effort_levels_of(template.as_deref().unwrap_or("")));
         if effort_levels.is_empty() {
             effort_levels = model.reasoning_efforts().into_iter().map(|(name, _)| name).collect();
         }
@@ -1164,6 +1184,7 @@ impl LlamaEngine {
             supports_thinking,
             think_switch,
             effort_levels,
+            effort_default,
             tool_role,
             reasoning_field,
             tool_format,
@@ -3254,15 +3275,27 @@ pub(crate) fn preopened_think_tag(prompt: &str) -> Option<&str> {
 /// text silently did nothing. Thinking could not be turned off on that model at
 /// all, in either mode, and the only sign was a slow reply.
 pub(crate) fn is_think_paradigm_arch(arch_lc: &str) -> bool {
-    arch_lc.starts_with("qwen3")
+    arch_lc.starts_with("qwen3") || is_qwen4_plus_arch(arch_lc)
 }
 
 pub(crate) fn is_qwen3_5_plus_arch(arch_lc: &str) -> bool {
+    if is_qwen4_plus_arch(arch_lc) {
+        return true;
+    }
     let Some(rest) = arch_lc.strip_prefix("qwen3") else { return false };
     match rest.chars().next() {
         Some(d) if d.is_ascii_digit() => d >= '5',
         _ => false,
     }
+}
+
+/// Qwen4 and later: `qwen4exp` (Qwen3.8-Flash-Next, and Qwen4 itself, which
+/// llama.cpp loads as the same architecture), and whatever `qwen4…`/`qwen5…`
+/// comes next. They carry on the 3.5 paradigm — a template that pre-opens the
+/// thought, no soft switch — with the block written without newlines.
+fn is_qwen4_plus_arch(arch_lc: &str) -> bool {
+    let Some(rest) = arch_lc.strip_prefix("qwen") else { return false };
+    matches!(rest.chars().next(), Some(d) if d.is_ascii_digit() && d >= '4')
 }
 
 /// The three sentences Qwen3.8's chat template injects for its
@@ -4167,7 +4200,7 @@ fn fit_n_ctx(model: &LlamaModel, path: &Path, wanted: u32, auto: bool, gpu_layer
         // the weights.
         let free_vram = crate::gpu::gpu_free_mb()
             .map(|mb| mb * 1024 * 1024)
-            .or_else(|| crate::gpu::detect_gpu().map(|g| (g.vram_mb * 1024 * 1024).saturating_sub(model.size())))
+            .or_else(|| crate::gpu::detect_gpu().map(|g| (g.vram_mb * 1024 * 1024).saturating_sub(gpu_weights(model, path))))
             .unwrap_or(0);
         let fit = ctx_for_free_vram(wanted, kv, free_vram);
         let base = known.map_or(fit, |k| wanted.min(k));
@@ -4264,7 +4297,7 @@ fn kv_bytes_per_token(model: &LlamaModel, path: &Path) -> u64 {
     let arch = model.meta_val_str("general.architecture").unwrap_or_default();
     let arrays = super::gguf::read_number_arrays(
         path,
-        &["attention.head_count", "attention.head_count_kv", "attention.recurrent_layers", "attention.sliding_window_pattern"]
+        &["attention.head_count", "attention.head_count_kv", "attention.recurrent_layers", "attention.sliding_window_pattern", "attention.compress_ratios"]
             .map(|k| format!("{arch}.{k}")),
     );
     // A looped model's lists name its physical layers; llama.cpp gives every
@@ -4308,7 +4341,9 @@ fn looped_list(v: &str, n: usize, start: usize, end: usize) -> String {
 /// sliding-window layers (Gemma 4: 64 there, 128 elsewhere); not the last
 /// layers of a model that shares their cache with earlier ones (Gemma 4's
 /// `shared_kv_layers`). Sliding-window layers count in full: llama.cpp gives
-/// them a full-size cache by default.
+/// them a full-size cache by default. A sparse-attention indexer's key cache
+/// counts with its layer (Qwen4: 5 KiB a token beside 20 of KV — left out,
+/// the 48 GB Mac's automatic context did not allocate and was halved).
 /// Counting every layer at n_embd / n_head made Qwen3.5's cache 2.5 times what
 /// it is and LFM3's 9 times, and an automatic context that much shorter than
 /// the memory held. Checked against llama.cpp's own allocation on real files
@@ -4364,14 +4399,36 @@ fn kv_bytes_from_meta(n_layer: u32, n_embd: u32, meta: impl Fn(&str) -> Option<S
     let v_swa = scalar("attention.value_length_swa").unwrap_or(v_len);
     // The last layers may read an earlier layer's cache instead of their own.
     let own_kv = n - (scalar("attention.shared_kv_layers").unwrap_or(0) as usize).min(n);
+    // Sparse attention's indexer (Qwen4's) caches keys of its own on each
+    // attention layer: one head of its key length, and the pooled key beside
+    // it where the layers pool blocks of tokens (`compress_ratios`).
+    let pooled = nums("attention.compress_ratios").is_some_and(|r| r.iter().any(|&x| x > 0));
+    let indexer = scalar("attention.indexer.key_length").unwrap_or(0) * if pooled { 2 } else { 1 };
 
     (0..own_kv)
         .filter(|&i| !recurrent.as_ref().is_some_and(|r| r[i]))
         .map(|i| {
             let (k, v) = if sliding.as_ref().is_some_and(|s| s[i]) { (k_swa, v_swa) } else { (k_len, v_len) };
-            kv_heads[i] * (k + v) * 2 /* f16 bytes */
+            (kv_heads[i] * (k + v) + indexer) * 2 /* f16 bytes */
         })
         .sum()
+}
+
+/// The weights that sit on the GPU — in a Mac's working set — with every
+/// layer offloaded: all of the model's but its per-layer embedding tables,
+/// which llama.cpp keeps on the CPU and reads from the mapped file a row per
+/// token (`gguf::per_layer_table_bytes`), and the vision encoder paired with
+/// it (`find_mmproj`), which goes on the GPU beside them. Qwen4's 11.5 GB
+/// n-gram table counted in, a 48 GB Mac's automatic context was 88832 tokens
+/// of the 486144 it holds; its 0.9 GB encoder left out, the context fitted
+/// did not allocate, and was halved.
+fn gpu_weights(model: &LlamaModel, path: &Path) -> u64 {
+    let encoder = path
+        .to_str()
+        .and_then(find_mmproj)
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map_or(0, |m| m.len());
+    model.size().saturating_sub(super::gguf::per_layer_table_bytes(path)) + encoder
 }
 
 /// Cap the context length so weights + KV cache fit in the memory budget.
@@ -4393,7 +4450,8 @@ fn mem_safe_n_ctx(model: &LlamaModel, path: &Path, n_ctx: u32) -> u32 {
         let budget = gpu.vram_mb * 1024 * 1024; // Metal working-set size
         // Headroom for compute buffers, the app, WebView and the OS.
         let headroom = 2u64 * 1024 * 1024 * 1024;
-        let avail = budget.saturating_sub(model.size()).saturating_sub(headroom);
+        let weights = gpu_weights(model, path);
+        let avail = budget.saturating_sub(weights).saturating_sub(headroom);
         let fit = (avail / per_tok) as u32;
         // Round down to a 256 boundary; never go below a usable minimum.
         let fit = (fit / 256 * 256).max(2048);
@@ -4401,7 +4459,7 @@ fn mem_safe_n_ctx(model: &LlamaModel, path: &Path, n_ctx: u32) -> u32 {
             eprintln!(
                 "clamping n_ctx {n_ctx} -> {fit} to fit unified memory \
                  (weights {} MiB + KV {} KiB/token, budget {} MiB)",
-                model.size() / (1024 * 1024),
+                weights / (1024 * 1024),
                 per_tok / 1024,
                 budget / (1024 * 1024),
             );
@@ -4874,6 +4932,25 @@ mod tests {
         // Recurrent layers listed outright (booleans as llama.cpp's arrays read).
         let listed = meta(&[("attention.head_count", "8"), ("attention.head_count_kv", "2"), ("attention.key_length", "128"), ("attention.recurrent_layers", "[1, 1, 1, 0, 1, 1, 1, 0]")]);
         assert_eq!(super::kv_bytes_from_meta(8, 1024, listed), 2 * 2 * 256 * 2);
+        // Qwen4-35B-A3B: one attention layer in four, each with QSA's indexer
+        // keys beside its cache — a key of 128 and its pooled key. llama.cpp
+        // made 12725 + 3181.25 MiB of them at 651520 tokens.
+        let ratios = format!("[{}]", (0..41).map(|i| if i % 4 == 3 { "4" } else { "0" }).collect::<Vec<_>>().join(", "));
+        let recurrent = format!("[{}]", (0..41).map(|i| if i % 4 == 3 || i == 40 { "0" } else { "1" }).collect::<Vec<_>>().join(", "));
+        let qwen4 = |k: &str| -> Option<String> {
+            Some(match k {
+                "attention.head_count" => "16".into(),
+                "attention.head_count_kv" => "2".into(),
+                "attention.key_length" | "attention.value_length" => "256".into(),
+                "attention.indexer.key_length" => "128".into(),
+                "attention.compress_ratios" => ratios.clone(),
+                "attention.recurrent_layers" => recurrent.clone(),
+                _ => return None,
+            })
+        };
+        let per = super::kv_bytes_from_meta(40, 2048, qwen4);
+        assert_eq!(per, 10 * (2 * 512 + 256) * 2);
+        assert_eq!(per * 651520, (12725 << 20) + (3181 << 20) + (1 << 18));
     }
 
     #[test]
@@ -4990,8 +5067,9 @@ mod tests {
     /// not (they still use the `/no_think` soft switch).
     #[test]
     fn qwen3_family_predicate_reads_the_minor_version() {
-        for a in ["qwen35", "qwen35moe", "qwen36", "qwen38", "qwen39moe"] {
+        for a in ["qwen35", "qwen35moe", "qwen36", "qwen38", "qwen39moe", "qwen4exp", "qwen4moe"] {
             assert!(super::is_qwen3_5_plus_arch(a), "{a} should be 3.5+");
+            assert!(super::is_think_paradigm_arch(a), "{a} reasons in <think>");
         }
         for a in ["qwen3", "qwen3moe", "qwen2", "qwen34", "llama", "qwen"] {
             assert!(!super::is_qwen3_5_plus_arch(a), "{a} should NOT be 3.5+");
@@ -5007,7 +5085,7 @@ mod tests {
             assert!(super::guards_thought(a, None), "{a}");
             assert!(!super::guards_thought(a, Some(false)), "{a} with reasoning off");
         }
-        for a in ["qwen35", "qwen36", "qwen38", "qwen35moe", "qwen2", "llama", "gemma4", "lfm2", "glm4", "deepseek2"] {
+        for a in ["qwen35", "qwen36", "qwen38", "qwen35moe", "qwen4exp", "qwen2", "llama", "gemma4", "lfm2", "glm4", "deepseek2"] {
             assert!(!super::guards_thought(a, Some(true)), "{a}");
         }
     }
@@ -5021,7 +5099,7 @@ mod tests {
             assert!(super::tool_turn_unknown(a, false), "{a}");
             assert!(!super::tool_turn_unknown(a, true), "{a} through its own template");
         }
-        for a in ["qwen35", "qwen35moe", "qwen36", "qwen38", "qwen2", "llama", "gemma4", "lfm2", "glm4"] {
+        for a in ["qwen35", "qwen35moe", "qwen36", "qwen38", "qwen4exp", "qwen2", "llama", "gemma4", "lfm2", "glm4"] {
             assert!(!super::tool_turn_unknown(a, false), "{a}");
         }
     }
@@ -5325,6 +5403,43 @@ mod tests {
         // the unrelated model must NOT pair with it
         let other = find_mmproj(&d.join("OtherModel-Q4.gguf").to_string_lossy());
         assert_eq!(other, None);
+    }
+
+    /// A split model is one model: the store's two shards of Qwen4 and the
+    /// repo's `mmproj-F16.gguf` beside them pair as a lone model's would. Two
+    /// split models in one folder are still two.
+    #[test]
+    fn a_split_models_shards_are_one_model() {
+        let d = tmp("split");
+        mk(&d, "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        mk(&d, "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf");
+        mk(&d, "mmproj-F16.gguf");
+        let got = find_mmproj(&d.join("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf").to_string_lossy());
+        assert_eq!(got, Some(d.join("mmproj-F16.gguf")));
+        mk(&d, "Other-Q8_0-00001-of-00002.gguf");
+        mk(&d, "Other-Q8_0-00002-of-00002.gguf");
+        assert_eq!(find_mmproj(&d.join("Other-Q8_0-00001-of-00002.gguf").to_string_lossy()), None);
+    }
+
+    /// Two quantizations of one model, as the store downloads them into one
+    /// folder beside the repo's one encoder: both see. Two models of other
+    /// names in a folder still need the encoder to name them.
+    #[test]
+    fn quantizations_of_one_model_share_its_encoder() {
+        use crate::inference::gguf::tests::gguf_bytes;
+        let d = tmp("quants");
+        let named = |n: &str| gguf_bytes(&[("general.architecture", "qwen4exp"), ("general.name", n)], &[]);
+        std::fs::write(d.join("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"), named("Qwen4-35B-A3B")).unwrap();
+        mk(&d, "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf");
+        std::fs::write(d.join("Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf"), named("Qwen4-35B-A3B")).unwrap();
+        mk(&d, "mmproj-F16.gguf");
+        for q in ["Q4_K_XL", "Q3_K_XL"] {
+            let got = find_mmproj(&d.join(format!("Qwen4-35B-A3B-UD-{q}-00001-of-00002.gguf")).to_string_lossy());
+            assert_eq!(got, Some(d.join("mmproj-F16.gguf")), "{q}");
+        }
+        std::fs::write(d.join("Other-Q8_0.gguf"), named("Other")).unwrap();
+        assert_eq!(find_mmproj(&d.join("Other-Q8_0.gguf").to_string_lossy()), None);
+        assert_eq!(find_mmproj(&d.join("Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf").to_string_lossy()), None);
     }
 
     #[test]

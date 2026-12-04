@@ -102,7 +102,7 @@ for (let n = 0; n < QS.length; n++) {
   const sent = [{ role: "system", content: sys.content + (comp ? "\n\n【前情摘要】" + comp.summary : "") },
                 ...(comp ? comp.tail : hist)];
   const sentRaw = messageTokens(sent);
-  const r = await gen(sent, true, 2048);
+  const r = await gen(sent, true, Number(process.env.MAXTOK ?? 2048));
   if (r.stats?.promptTokens) { calibrate(sentRaw, r.stats.promptTokens); charged = r.stats.promptTokens; }
   const reasoned = REASONED.test(norm(r.text));
   const ans = answerPart(r.text);
@@ -113,6 +113,12 @@ for (let n = 0; n < QS.length; n++) {
   else if (!ans) console.error(`  ⚠ 第${n + 1}轮 空答复 stop=${r.stats?.stopReason} 生成=${r.stats?.completionTokens} 思考=${reasoned}${tag}`);
   else if (!reasoned) console.error(`  ⚠ 第${n + 1}轮 无思考 stop=${r.stats?.stopReason} 生成=${r.stats?.completionTokens}${tag} 答:${ans.replace(/\s+/g," ").slice(0,60)}`);
   else console.error(`  · 第${n + 1}轮${tag} prompt=${r.stats?.promptTokens} 复用=${r.stats?.reused ?? "?"} (${Math.round(100 * (r.stats?.reused ?? 0) / Math.max(1, r.stats?.promptTokens ?? 1))}%)`);
+  // DUMP=dir: what each turn sent and what came back, to replay one turn alone.
+  if (process.env.DUMP) {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    mkdirSync(process.env.DUMP, { recursive: true });
+    writeFileSync(`${process.env.DUMP}/turn${n + 1}.json`, JSON.stringify({ sent, reply: r.text, stats: r.stats }, null, 1));
+  }
   ui.push({ role: "assistant", content: r.text });
 }
 console.error(`  十轮: ${flags.join(" ")}   (T=有思考 -=无思考 !=空答复 E=报错)`);

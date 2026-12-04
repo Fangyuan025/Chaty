@@ -37,6 +37,10 @@ export interface Build {
   label: string;
   /** Download size, GB — everything the store's Get brings. */
   gb: number;
+  /** Of `gb`, the GB llama.cpp leaves on the CPU and reads from the mapped
+   *  file a row per token — Qwen4's n-gram table — never all in memory at
+   *  once, so not part of what the model takes while it runs. */
+  mapped?: number;
 }
 
 export interface SetupModel {
@@ -57,6 +61,9 @@ export interface SetupModel {
 
 const gguf = (repo: string, quant: string, gb: number, label = quant): Build => ({ format: "gguf", repo, quant, label, gb });
 const mlx = (repo: string, bits: string, gb: number): Build => ({ format: "mlx", repo, quant: "MLX", label: `MLX ${bits}`, gb });
+/** A Qwen4 GGUF: of its download, the n-gram table (the second shard) stays
+ *  on the CPU. */
+const ngram = (b: Build, mapped: number): Build => ({ ...b, mapped });
 
 export const SETUP_MODELS: SetupModel[] = [
   {
@@ -76,6 +83,26 @@ export const SETUP_MODELS: SetupModel[] = [
       gguf("unsloth/Qwen3.8-27B-GGUF", "Q8_0", 30.0),
       mlx("lmstudio-community/Qwen3.8-27B-MLX-4bit", "4-bit", 16.1),
       mlx("lmstudio-community/Qwen3.8-27B-MLX-6bit", "6-bit", 22.8),
+    ],
+  },
+  {
+    id: "qwen4-35b-a3b",
+    kind: "chat",
+    name: "Qwen4 35B-A3B",
+    maker: "Qwen · 35B MoE",
+    bestZh: "新一代千问：3B 的速度，多步任务和编程更稳，思考深浅三档可调，能看图，能读很长的文档",
+    bestEn: "The new generation of Qwen at the speed of 3B: steadier at multi-step work and code, three depths of thinking, vision and very long documents",
+    caps: ["code", "vision", "think", "fast", "long", "zh", "multi"],
+    rank: 98,
+    builds: [
+      ngram(gguf("unsloth/Qwen4-35B-A3B-GGUF", "Q3_K_XL", 31.8), 11.5),
+      ngram(gguf("unsloth/Qwen4-35B-A3B-GGUF", "IQ4_XS", 32.9), 11.5),
+      ngram(gguf("unsloth/Qwen4-35B-A3B-GGUF", "Q4_K_XL", 37.1), 11.5),
+      ngram(gguf("unsloth/Qwen4-35B-A3B-GGUF", "Q5_K_XL", 44.1), 15.4),
+      ngram(gguf("unsloth/Qwen4-35B-A3B-GGUF", "Q6_K_XL", 53.1), 21.8),
+      // MLX holds the n-gram table whole: 9 of the 3-bit's 24.3 GB.
+      mlx("mlx-community/Qwen4-35B-A3B-3bit-text", "3-bit", 24.3),
+      mlx("mlx-community/Qwen4-35B-A3B-4bit-text", "4-bit", 31.3),
     ],
   },
   {
@@ -356,7 +383,7 @@ export const SETUP_MODELS: SetupModel[] = [
 /** Memory a build needs while it runs, GB: its weights plus room for the
  *  context (chat) or the working buffers (pictures, music). */
 export function runGb(m: SetupModel, b: Build): number {
-  if (m.kind === "chat") return b.gb * 1.04 + 1.2;
+  if (m.kind === "chat") return (b.gb - (b.mapped ?? 0)) * 1.04 + 1.2;
   return b.gb * 1.1 + 1;
 }
 

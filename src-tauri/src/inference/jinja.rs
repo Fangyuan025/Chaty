@@ -59,6 +59,41 @@ pub struct Compiled {
     reasoning_field_only: bool,
 }
 
+/// A template's ladder as it behaves: each rung rendered once, rungs that
+/// render the same prompt merged under the strongest name (unsloth's Qwen3.8
+/// template takes `high` as another name for `xhigh`; the menu listed both),
+/// and the rung the template settles on when asked for none — the one whose
+/// prompt is the prompt rendered without the kwarg. Read from what the
+/// template does, not from its text: Qwen4 defaults to `high`, Qwen3.8 to
+/// `xhigh`, and the UI starts a model there rather than at a rung of Chaty's
+/// choosing. A template that does not render leaves the ladder as named, with
+/// no default.
+pub fn effort_ladder(template: &str, levels: Vec<String>) -> (Vec<String>, Option<String>) {
+    if levels.is_empty() || !template.contains("reasoning_effort") {
+        return (levels, None);
+    }
+    let Ok(t) = Compiled::new(template, "", "") else { return (levels, None) };
+    let turns = [Turn { role: "user", content: "q", reasoning: None }];
+    let Ok(base) = t.render_with(&turns, true, Kwargs::default()) else { return (levels, None) };
+    let renders: Vec<Option<String>> = levels
+        .iter()
+        .map(|lvl| t.render_with(&turns, true, Kwargs { reasoning_effort: Some(lvl.as_str()), ..Default::default() }).ok())
+        .collect();
+    let kept: Vec<String> = levels
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| renders[*i].is_none() || !renders[i + 1..].contains(&renders[*i]))
+        .map(|(_, l)| l.clone())
+        .collect();
+    let default = levels
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(i, _)| renders[*i].as_deref() == Some(base.as_str()))
+        .map(|(_, l)| l.clone());
+    (kept, default)
+}
+
 /// One message as a template sees it.
 pub struct Turn<'a> {
     pub role: &'a str,
@@ -1257,5 +1292,58 @@ mod tests {
         assert!(next.starts_with(&format!("{first}{wrote}<|im_end|>")), "{first}\n---\n{next}");
         // Qwen's own templates take the thought out themselves: left alone.
         assert!(!Compiled::new("{%- if '</think>' in content %}<think>{{ reasoning_content }}{% endif %}", "", "").unwrap().reasoning_field_only);
+    }
+
+    /// Qwen4's template (unsloth's GGUF; the official tokenizer-compat one
+    /// renders the same text): the rung is a sentence the system block always
+    /// carries, the thought is written with no newlines around it, a turn's
+    /// thought is read from the field, and a tool result has a role of its own.
+    #[test]
+    fn qwen4_renders_its_rung_compact_thought_and_tool_turn() {
+        let t = Compiled::new(include_str!("testdata/qwen4.jinja"), "", "<|im_end|>").unwrap();
+        assert!(t.reasoning_field_only);
+        let q = || Turn { role: "user", content: "q", reasoning: None };
+        let first = t.render(&[q()], true).unwrap();
+        assert_eq!(first, "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n<think>");
+        let rung = |on: Option<bool>, effort: Option<&str>| {
+            t.render_with(&[q()], true, Kwargs { enable_thinking: on, reasoning_effort: effort }).unwrap()
+        };
+        assert!(rung(Some(true), Some("xhigh")).starts_with("<|im_start|>system\nReasoning effort is set to xhigh."));
+        assert!(rung(Some(true), Some("low")).starts_with("<|im_start|>system\nReasoning effort is set to low."));
+        let off = rung(Some(false), None);
+        assert!(off.starts_with("<|im_start|>system\nReasoning effort is set to off."), "{off}");
+        assert!(off.ends_with("<|im_start|>assistant\n<think></think>"), "{off}");
+        // What the model wrote after the opened thought is where the next
+        // prompt picks up, with a tool result after it.
+        let wrote = "R</think>A<tool_call>\n<function=f>\n</function>\n</tool_call>";
+        let stored = format!("<think>{wrote}");
+        let next = t
+            .render(
+                &[q(), Turn { role: "assistant", content: &stored, reasoning: None }, Turn { role: "tool", content: "out", reasoning: None }],
+                true,
+            )
+            .unwrap();
+        assert_eq!(next, format!("{first}{wrote}<|im_end|>\n<|im_start|>tool\nout\n<|im_end|>\n<|im_start|>assistant\n<think>"));
+        let levels = crate::inference::llama::effort_levels_of(include_str!("testdata/qwen4.jinja"));
+        assert_eq!(levels, vec!["low", "high", "xhigh"]);
+        assert_eq!(effort_ladder(include_str!("testdata/qwen4.jinja"), levels.clone()), (levels, Some("high".to_string())));
+    }
+
+    /// The rung a model starts at is the one its template falls back to, and
+    /// two names for one rung are one rung.
+    #[test]
+    fn the_ladder_is_read_off_the_render() {
+        let q38 = include_str!("testdata/qwen38.jinja");
+        let levels = crate::inference::llama::effort_levels_of(q38);
+        assert_eq!(levels, vec!["low", "medium", "high", "xhigh"]);
+        let (kept, default) = effort_ladder(q38, levels);
+        assert_eq!(kept, vec!["low", "medium", "xhigh"]);
+        assert_eq!(default.as_deref(), Some("xhigh"));
+        let bonsai = include_str!("testdata/bonsai.jinja");
+        let (kept, default) = effort_ladder(bonsai, crate::inference::llama::effort_levels_of(bonsai));
+        assert_eq!(kept, vec!["low", "medium", "xhigh"]);
+        assert_eq!(default.as_deref(), Some("xhigh"));
+        assert_eq!(effort_ladder("{{ messages[0].content }}", vec!["low".into()]), (vec!["low".to_string()], None));
+        assert_eq!(effort_ladder(q38, vec![]), (vec![], None));
     }
 }

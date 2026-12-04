@@ -151,6 +151,9 @@ pub struct Tensor {
 pub struct Header {
     /// `general.architecture`, when present and a string.
     pub arch: Option<String>,
+    /// `general.name`, when present and a string: the same for every
+    /// quantization of one model.
+    pub name: Option<String>,
     /// Every metadata key read, in file order.
     pub keys: Vec<String>,
     /// The tensor table — empty unless it was asked for, and never read when
@@ -210,6 +213,8 @@ pub fn read_header<R: Read>(
         }
         if key == "general.architecture" && t == 8 {
             h.arch = string(&mut r);
+        } else if key == "general.name" && t == 8 {
+            h.name = string(&mut r);
         } else if key == "audiocpp.model_spec.family" && t == 8 {
             h.audiocpp_family = string(&mut r);
         } else if key == "audiocpp.weight_type" && t == 8 {
@@ -238,6 +243,119 @@ pub fn read_header<R: Read>(
         }
     }
     Ok(h)
+}
+
+/// Every file of a GGUF model on disk: the file itself, or each shard of a
+/// split one (`…-00001-of-00003.gguf`, named by any of its shards) —
+/// llama.cpp opens the first and reads the rest with it.
+pub fn model_files(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let stem = name.strip_suffix(".gguf").unwrap_or(name);
+    // -DDDDD-of-DDDDD: ASCII, so a cut off a character boundary is not one.
+    let split = (stem.len() > 15 && stem.is_char_boundary(stem.len() - 15))
+        .then(|| (&stem[..stem.len() - 15], &stem[stem.len() - 15..]))
+        .filter(|(_, t)| {
+            let b = t.as_bytes();
+            b[0] == b'-' && b[1..6].iter().all(u8::is_ascii_digit) && &t[6..10] == "-of-" && b[10..].iter().all(u8::is_ascii_digit)
+        })
+        .and_then(|(head, t)| Some((head, t[11..].parse::<u32>().ok()?)));
+    match split {
+        Some((head, n)) if n > 0 && n <= 999 => (1..=n)
+            .map(|i| path.with_file_name(format!("{head}-{i:05}-of-{n:05}.gguf")))
+            .filter(|p| p.is_file())
+            .collect(),
+        _ => vec![path.to_path_buf()],
+    }
+}
+
+/// A reader that counts what is read through it.
+struct Counted<R> {
+    inner: R,
+    n: u64,
+}
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let k = self.inner.read(buf)?;
+        self.n += k as u64;
+        Ok(k)
+    }
+}
+
+/// The bytes each tensor's data takes in one GGUF file, from its tensor table:
+/// a tensor runs from its offset to the next one's, the last to the end of the
+/// file — so no table of ggml types is needed, and a type newer than this code
+/// is measured all the same. Alignment padding counts with the tensor before it.
+fn tensor_spans(path: &std::path::Path) -> Option<Vec<(String, u64)>> {
+    let f = std::fs::File::open(path).ok()?;
+    let file_len = f.metadata().ok()?.len();
+    let mut r = Counted { inner: std::io::BufReader::with_capacity(1 << 16, f), n: 0 };
+    if take(&mut r, 4)? != b"GGUF" {
+        return None;
+    }
+    let _version = u32le(&mut r)?;
+    let n_tensors = u64le(&mut r)?;
+    let n_kv = u64le(&mut r)?;
+    if n_kv > 100_000 || n_tensors > 1_000_000 {
+        return None;
+    }
+    let mut alignment = 32u64;
+    for _ in 0..n_kv {
+        let key = string(&mut r)?;
+        let t = u32le(&mut r)?;
+        if key == "general.alignment" && t == 4 {
+            alignment = u64::from(u32le(&mut r)?).max(1);
+        } else {
+            skip_value(&mut r, t)?;
+        }
+    }
+    let mut table = Vec::with_capacity(n_tensors as usize);
+    for _ in 0..n_tensors {
+        let name = string(&mut r)?;
+        let n_dims = u32le(&mut r)?;
+        if n_dims > 8 {
+            return None;
+        }
+        skip_bytes(&mut r, 8 * u64::from(n_dims))?;
+        let _ggml_type = u32le(&mut r)?;
+        let offset = u64le(&mut r)?;
+        table.push((name, offset));
+    }
+    let data_len = file_len.checked_sub(r.n.div_ceil(alignment) * alignment)?;
+    let mut starts: Vec<u64> = table.iter().map(|(_, o)| *o).collect();
+    starts.sort_unstable();
+    Some(
+        table
+            .into_iter()
+            .map(|(name, at)| {
+                let end = starts.get(starts.partition_point(|&s| s <= at)).copied().unwrap_or(data_len);
+                (name, end.saturating_sub(at))
+            })
+            .collect(),
+    )
+}
+
+/// The bytes of a model's per-layer embedding tables (`per_layer_token_embd`:
+/// Gemma 3n's and Gemma 4's E models, Qwen4's n-gram table), over all its
+/// shards. llama.cpp keeps them with the input layer — on the CPU, read
+/// straight from the mapped file a row per token — never on the GPU, so they
+/// are not weights a GPU or a Mac's working set has to hold: Qwen4's is 11.5 GB
+/// of its 36 GB, Gemma 4 E4B's 2.2 of its 5.3.
+pub fn per_layer_table_bytes(path: &std::path::Path) -> u64 {
+    model_files(path)
+        .iter()
+        .filter_map(|p| tensor_spans(p))
+        .flatten()
+        .filter(|(name, _)| name.starts_with("per_layer_token_embd."))
+        .map(|(_, b)| b)
+        .sum()
+}
+
+/// The bytes of a GGUF model that go where its layers go: every shard (the
+/// first alone is half of a split model, or less), less the per-layer tables
+/// that stay on the CPU (`per_layer_table_bytes`).
+pub fn layer_weight_bytes(path: &std::path::Path) -> u64 {
+    let total: u64 = model_files(path).iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
+    total.saturating_sub(per_layer_table_bytes(path))
 }
 
 /// [`read_header`] on a file, buffered.
@@ -357,6 +475,61 @@ pub(crate) mod tests {
         // Cut short inside the array: malformed, not a hang or an allocation.
         b.truncate(1000);
         assert_eq!(read_header(Cursor::new(b), false, false).unwrap_err(), HeaderError::Malformed);
+    }
+
+    /// A GGUF with tensors at the given offsets and `data` bytes of tensor
+    /// data after the header, aligned to 32.
+    fn gguf_with_data(tensors: &[(&str, u64)], data: u64) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"GGUF");
+        b.extend_from_slice(&3u32.to_le_bytes());
+        b.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+        b.extend_from_slice(&1u64.to_le_bytes());
+        let s = |b: &mut Vec<u8>, v: &str| {
+            b.extend_from_slice(&(v.len() as u64).to_le_bytes());
+            b.extend_from_slice(v.as_bytes());
+        };
+        s(&mut b, "general.architecture");
+        b.extend_from_slice(&8u32.to_le_bytes());
+        s(&mut b, "qwen4exp");
+        for (name, offset) in tensors {
+            s(&mut b, name);
+            b.extend_from_slice(&1u32.to_le_bytes());
+            b.extend_from_slice(&1u64.to_le_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(&offset.to_le_bytes());
+        }
+        b.resize(b.len().div_ceil(32) * 32 + data as usize, 0);
+        b
+    }
+
+    /// A split model is all of its shards, named by any of them; its
+    /// per-layer table — wherever it is, whatever its type — is measured from
+    /// the tensor table and left out of what goes on the GPU.
+    #[test]
+    fn a_split_model_counts_every_shard_and_its_per_layer_table_apart() {
+        let dir = std::env::temp_dir().join(format!("chaty-gguf-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = dir.join("m-Q4_K_M-00001-of-00002.gguf");
+        let two = dir.join("m-Q4_K_M-00002-of-00002.gguf");
+        std::fs::write(&one, gguf_with_data(&[("output.weight", 64), ("blk.0.attn_q.weight", 0)], 96)).unwrap();
+        std::fs::write(&two, gguf_with_data(&[("per_layer_token_embd.weight", 0), ("per_layer_token_embd.scale", 128)], 132)).unwrap();
+        let total = std::fs::metadata(&one).unwrap().len() + std::fs::metadata(&two).unwrap().len();
+
+        assert_eq!(model_files(&two), vec![one.clone(), two.clone()]);
+        assert_eq!(per_layer_table_bytes(&one), 132, "128 to the next tensor, 4 to the end");
+        assert_eq!(layer_weight_bytes(&one), total - 132);
+
+        // One file, no table: the file. A shard missing on disk is left out.
+        let single = dir.join("solo.gguf");
+        std::fs::write(&single, gguf_with_data(&[("blk.0.attn_q.weight", 0)], 40)).unwrap();
+        assert_eq!(model_files(&single), vec![single.clone()]);
+        assert_eq!(per_layer_table_bytes(&single), 0);
+        assert_eq!(layer_weight_bytes(&single), std::fs::metadata(&single).unwrap().len());
+        std::fs::remove_file(&two).unwrap();
+        assert_eq!(model_files(&one), vec![one.clone()]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

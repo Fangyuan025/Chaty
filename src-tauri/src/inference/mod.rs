@@ -845,6 +845,11 @@ pub struct ModelInfo {
     /// no effort control and the UI keeps its plain thinking toggle.
     #[serde(default)]
     pub effort_levels: Vec<String>,
+    /// The rung the template uses when asked for none (Qwen4: `high`, Qwen3.8:
+    /// `xhigh`) — what the UI starts from until the user picks one. None ⇒ no
+    /// rung renders the same as no request (or there is no ladder).
+    #[serde(default)]
+    pub effort_default: Option<String>,
     /// The chat template renders a tool result under its own role AND keeps
     /// the assistant reasoning that preceded it — which a result posing as a
     /// user turn discards. Probed at load; false ⇒ results stay user turns and
