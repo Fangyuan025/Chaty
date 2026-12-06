@@ -71,11 +71,16 @@ def newest(engine):
     return gh(f"repos/{repo}/commits/{branch}")["sha"]
 
 
-# stable-diffusion.cpp made its C API opaque (options, pictures and results set
-# and read by key) in 532d2c1; a wrapper from before that cannot build against
-# it. The header's marker, and the wrapper's, for the opaque form.
-SD_OPAQUE_HEADER = "sd_ctx_opt_create"
-SD_OPAQUE_WRAPPER = "CHATY_SD_OPT_API"
+# stable-diffusion.cpp's C API has moved past the wrapper more than once; a
+# wrapper from before a move cannot build against it. Each move as the header's
+# marker and the wrapper's, newest first: progress and previews registered on
+# the context (2759cb0) and the log callback's thread (825c96f), both 2026-12-05;
+# options, pictures and results made opaque, set and read by key (532d2c1).
+SD_API_MOVES = [
+    ("use_output_thread", "CHATY_SD_LOG_THREAD"),
+    ("sd_ctx_set_progress_callback", "CHATY_SD_CTX_PROGRESS"),
+    ("sd_ctx_opt_create", "CHATY_SD_OPT_API"),
+]
 
 
 def file_at(repo, path, ref):
@@ -88,28 +93,30 @@ def file_at(repo, path, ref):
 def sd_rev_for(source, rev):
     """The newest stable-diffusion.cpp commit the release's wrapper builds
     against: `rev`, unless upstream's API moved past the wrapper — then the
-    commit before the move. A release from before the opaque API keeps its
-    packs coming, not a build that fails every day until the next release."""
+    commit before the move. A release from before a move keeps its packs
+    coming, not a build that fails every day until the next release."""
     repo = os.environ.get("GITHUB_REPOSITORY", "Fangyuan025/Chaty")
     upstream = UPSTREAM["sd"][0]
-    if SD_OPAQUE_WRAPPER in file_at(repo, "src-tauri/sd-sidecar/main.cpp", source):
-        return rev
-    if SD_OPAQUE_HEADER not in file_at(upstream, "include/stable-diffusion.h", rev):
-        return rev
-    # The commit that brought the opaque header in: the oldest of the header's
-    # recent changes that has it. Its parent is the newest without.
-    changes = gh(f"repos/{upstream}/commits?path=include/stable-diffusion.h&sha={rev}&per_page=30")
-    introduced = None
-    for c in changes:
-        if SD_OPAQUE_HEADER in file_at(upstream, "include/stable-diffusion.h", c["sha"]):
-            introduced = c
-        else:
-            break
-    if introduced is None or not introduced.get("parents"):
-        return rev
-    before = introduced["parents"][0]["sha"]
-    print(f"sd: {source}'s wrapper predates upstream's opaque API ({introduced['sha'][:7]}); building {before[:7]}", file=sys.stderr)
-    return before
+    wrapper = file_at(repo, "src-tauri/sd-sidecar/main.cpp", source)
+    for header_marker, wrapper_marker in SD_API_MOVES:
+        if wrapper_marker in wrapper:
+            continue
+        if header_marker not in file_at(upstream, "include/stable-diffusion.h", rev):
+            continue
+        # The commit that brought the marker in: the oldest of the header's
+        # recent changes that has it. Its parent is the newest without.
+        changes = gh(f"repos/{upstream}/commits?path=include/stable-diffusion.h&sha={rev}&per_page=30")
+        introduced = None
+        for c in changes:
+            if header_marker in file_at(upstream, "include/stable-diffusion.h", c["sha"]):
+                introduced = c
+            else:
+                break
+        if introduced is None or not introduced.get("parents"):
+            continue
+        rev = introduced["parents"][0]["sha"]
+        print(f"sd: {source}'s wrapper predates upstream's {header_marker} ({introduced['sha'][:7]}); building {rev[:7]}", file=sys.stderr)
+    return rev
 
 
 def main():

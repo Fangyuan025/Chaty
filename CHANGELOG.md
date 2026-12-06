@@ -80,6 +80,14 @@
   `0.0` came back as `0`: RecursiveSI's flint-v1.1-int4 then failed to load in
   mlx-lm and apps built on it, for a folder they share. Only the lines Chaty
   adds now change.
+- **Image engine updates come again.** stable-diffusion.cpp now takes a
+  picture's progress and previews through one callback set on the loaded
+  model, where it took two set for the whole program, and from December 5
+  the image engine updates in Settings → Runtimes failed to build on it,
+  leaving the one of December 4. The image engine builds on either form, a
+  picture the same to the byte with its steps and previews reported as
+  before; and a release from before such a change is built on the newest
+  upstream it still compiles against, rather than on none.
 
 ## v2.4.4 — Right fit (2026-11-29)
 

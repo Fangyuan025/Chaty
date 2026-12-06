@@ -355,6 +355,9 @@ static void on_log(enum sd_log_level_t level, const char* text, void*) {
     }
 }
 
+#if !CHATY_SD_CTX_PROGRESS
+// The process-wide progress callback, gone since upstream 2759cb0: weight
+// loads and sampler steps as bare counts.
 static void on_progress(int step, int steps, float time, void*) {
     std::lock_guard<std::mutex> lk(g_state_mu);
     if (g_job == Job::Load) {
@@ -393,15 +396,35 @@ static void on_progress(int step, int steps, float time, void*) {
     }
     emit({{"event", "progress"}, {"id", g_job_id}, {"stage", g_stage}, {"step", step}, {"steps", steps}, {"time", std::isfinite(time) ? time : 0.0f}});
 }
+#endif
 
 #if CHATY_SD_GEN_PROGRESS
 // Upstream runs each generation as a program (6cd0ef1, 2026-11-22) and names
 // its phases through this callback rather than in its log: the weights it
 // loads on first use (making a context no longer loads them), each model run,
 // the sampler's steps (one pass per picture) and each decode.
+#if CHATY_SD_CTX_PROGRESS
+// Since 2759cb0 a sampling event carries its pass and its preview frames.
+static void preview_frame(int step, const sd_tensor_t* frame);
+#endif
 static void on_generation_progress(const sd_generation_progress_t* p, void*) {
     if (p == nullptr || p->stage == nullptr)
         return;
+#if CHATY_SD_CTX_PROGRESS
+    const auto* sampling = std::strcmp(p->stage, "sampling") == 0 ? static_cast<const sd_sampling_progress_t*>(p->stage_data) : nullptr;
+    const int sample_pass = sampling != nullptr ? sampling->sample_pass : 1;
+    // The preview is sent once the state lock is let go (emit_preview takes it).
+    struct PreviewAfter {
+        const sd_sampling_progress_t* s;
+        int step;
+        ~PreviewAfter() {
+            if (s != nullptr && s->denoised.frame_count > 0 && s->denoised.frames != nullptr)
+                preview_frame(step, s->denoised.frames[0]);
+        }
+    } preview_after{sampling, (int)p->completed};
+#else
+    const int sample_pass = p->sample_pass;
+#endif
     std::lock_guard<std::mutex> lk(g_state_mu);
     if (g_job != Job::Generate)
         return;
@@ -423,8 +446,8 @@ static void on_generation_progress(const sd_generation_progress_t* p, void*) {
         }
     } else if (stage == "sampling") {
         if (g_pass_base < 0)
-            g_pass_base = p->sample_pass;
-        const int index = std::clamp(p->sample_pass - g_pass_base, 0, std::max(0, g_batch_count - 1));
+            g_pass_base = sample_pass;
+        const int index = std::clamp(sample_pass - g_pass_base, 0, std::max(0, g_batch_count - 1));
         if (g_stage != "sample" || index != g_batch_index) {
             g_stage       = "sample";
             g_batch_index = index;
@@ -588,7 +611,11 @@ static void emit_preview(int step, const Pix& img) {
           {"data", "data:image/jpeg;base64," + base64(jpg)}});
 }
 
-#if CHATY_SD_OPT_API
+#if CHATY_SD_CTX_PROGRESS
+static void preview_frame(int step, const sd_tensor_t* frame) {
+    emit_preview(step, pix_of(frame));
+}
+#elif CHATY_SD_OPT_API
 static void on_preview(int step, int frame_count, const sd_tensor_t* const* frames, bool is_noisy, void*) {
     if (frames == nullptr || frame_count <= 0 || is_noisy)
         return;
@@ -896,7 +923,11 @@ static void do_load(json cmd) {
         return;
     }
     g_ctx = ctx;
-#if CHATY_SD_GEN_PROGRESS
+#if CHATY_SD_CTX_PROGRESS
+    // No previews until a generation asks for them (handle_generate).
+    sd_ctx_set_progress_callback(ctx, on_generation_progress, nullptr, nullptr);
+    g_structured = true;
+#elif CHATY_SD_GEN_PROGRESS
     sd_set_generation_progress_callback(ctx, on_generation_progress, nullptr);
     g_structured = true;
 #endif
@@ -1127,11 +1158,28 @@ static void do_generate(json cmd) {
             sd_tensor_free(t);
     }
     // A mode the engine does not know keeps the projection preview.
+#if CHATY_SD_CTX_PROGRESS
+    {
+        // Registered again while idle, with this generation's previews; the
+        // engine's own progress bars stay off.
+        sd_progress_options_t po{};
+        po.console_progress = false;
+        po.preview.mode     = preview.c_str();
+        po.preview.interval = preview_interval;
+        po.preview.denoised = true;
+        po.preview.noisy    = false;
+        if (sd_ctx_set_progress_callback(g_ctx, on_generation_progress, nullptr, &po) != SD_STATUS_OK) {
+            po.preview.mode = "proj";
+            sd_ctx_set_progress_callback(g_ctx, on_generation_progress, nullptr, &po);
+        }
+    }
+#else
     if (preview == "none") {
         sd_set_preview_callback(nullptr, "none", 1, false, false, nullptr);
     } else if (sd_set_preview_callback(on_preview, preview.c_str(), preview_interval, true, false, nullptr) != SD_STATUS_OK) {
         sd_set_preview_callback(on_preview, "proj", preview_interval, true, false, nullptr);
     }
+#endif
 #else
     sd_img_gen_params_t gp;
     sd_img_gen_params_init(&gp);
@@ -1336,8 +1384,14 @@ int main(int argc, char** argv) {
         return 3;
     }
 
+#if CHATY_SD_LOG_THREAD
+    sd_set_log_callback(on_log, nullptr, true);
+#else
     sd_set_log_callback(on_log, nullptr);
+#endif
+#if !CHATY_SD_CTX_PROGRESS
     sd_set_progress_callback(on_progress, nullptr);
+#endif
 
     json devices = json::array();
     {

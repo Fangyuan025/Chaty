@@ -102,8 +102,18 @@ endif()
 # Since 6cd0ef1 (2026-11-22) a generation runs as a program and its log no
 # longer names its phases; its progress callback (older beside the log) is
 # then the one report of them.
-if (CHATY_SD_HEADER MATCHES "sd_dgl_run" AND CHATY_SD_HEADER MATCHES "sd_set_generation_progress_callback")
+# Since 2759cb0 (2026-12-05) that report and the previews are one
+# registration on the context, made while it is idle, and the process-wide
+# progress and preview callbacks are gone.
+if (CHATY_SD_HEADER MATCHES "sd_ctx_set_progress_callback")
+    target_compile_definitions(chaty-sd PRIVATE CHATY_SD_GEN_PROGRESS=1 CHATY_SD_CTX_PROGRESS=1)
+elseif (CHATY_SD_HEADER MATCHES "sd_dgl_run" AND CHATY_SD_HEADER MATCHES "sd_set_generation_progress_callback")
     target_compile_definitions(chaty-sd PRIVATE CHATY_SD_GEN_PROGRESS=1)
+endif()
+# Since 825c96f the log callback is told whether to run on the library's
+# output thread, which is where it always ran before.
+if (CHATY_SD_HEADER MATCHES "use_output_thread")
+    target_compile_definitions(chaty-sd PRIVATE CHATY_SD_LOG_THREAD=1)
 endif()
 if (MSVC)
     target_compile_options(chaty-sd PRIVATE /utf-8 /EHsc)

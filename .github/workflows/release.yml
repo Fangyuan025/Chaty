@@ -403,7 +403,8 @@ jobs:
             and a call opened again and again without closing is stopped and sampled anew rather
             than left to run four minutes to the token limit; an answer that only says what it is
             about to do is sent back to do it. MLX changes only the lines it adds to a model's
-            config, so a folder shared with mlx-lm keeps loading there.
+            config, so a folder shared with mlx-lm keeps loading there. Image engine updates come
+            again, built on stable-diffusion.cpp's new way of reporting progress and previews.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a
