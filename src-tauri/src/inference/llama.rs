@@ -1785,22 +1785,11 @@ fn speculate(
     // Draw at each position with the real sampler, in order, stopping at the
     // first draw the guess did not predict. `ids` is the accepted run plus the
     // model's own token at the position the run ended — always at least one.
-    let mut ids: Vec<LlamaToken> = Vec::with_capacity(drafts.len() + 1);
-    for (i, d) in drafts.iter().enumerate() {
+    let ids = verify_run(&drafts, |i| {
         let id = sampler.sample(dec.ctx(), i as i32);
         sampler.accept(id);
-        ids.push(id);
-        if id != *d {
-            break;
-        }
-    }
-    if ids.len() == drafts.len() {
-        // Every guess held: the position after the last one is a token the
-        // model just produced for free.
-        let id = sampler.sample(dec.ctx(), drafts.len() as i32);
-        sampler.accept(id);
-        ids.push(id);
-    }
+        id
+    });
 
     // Past this point the round has happened: the model read the batch and drew
     // every token in `ids` itself, so the run is what the reply is made of
@@ -1821,6 +1810,31 @@ fn speculate(
         None => {}
     }
     Ok(Some((ids, drafts.len())))
+}
+
+/// The run one verification pass settles: the model's own draw at each
+/// guessed position in turn, until a draw differs from the guess — that draw
+/// is kept and the run ends on it. Only when every guess held is the position
+/// after the last one drawn as well.
+///
+/// Whether every guess held cannot be read off the run's length: a run that
+/// ends on the last guess's replacement is exactly as long as the guesses.
+/// Read that way, with one guess a round, every refused guess passed for an
+/// accepted one: the model drew one more token after a guess it had refused,
+/// and the refused guess stayed in its cache in place of the token shown.
+/// Qwen4 35B-A3B then stopped counting at 1 and summed the first 15 primes
+/// to 330.
+fn verify_run<T: Copy + PartialEq>(drafts: &[T], mut draw: impl FnMut(usize) -> T) -> Vec<T> {
+    let mut ids = Vec::with_capacity(drafts.len() + 1);
+    for (i, d) in drafts.iter().enumerate() {
+        let id = draw(i);
+        ids.push(id);
+        if id != *d {
+            return ids;
+        }
+    }
+    ids.push(draw(drafts.len()));
+    ids
 }
 
 /// A side generation's context (GenParams::scratch): its own KV, so the
@@ -2378,8 +2392,11 @@ fn run_turn(
             && !super::THINK_SKIP.load(Ordering::Relaxed)
             && !looped
             && (budget_spent || n_decoded < think_budget)
-            // The head's guesses are checked by a draw the floor does not see.
+            // The head's guesses are checked by a draw the floor does not see,
+            // nor the thought guard, nor a hold on thinking.
             && !floor.holding()
+            && thought_guard.is_none()
+            && no_thought.is_empty()
             && dec.spec_mut().is_some()
             && n_past + n_extra + 1 + MTP_DRAFT_MAX < n_ctx as i32;
         let round = if room {
@@ -4735,6 +4752,29 @@ fn build_sampler(model: &LlamaModel, params: &GenParams) -> LlamaSampler {
 
 #[cfg(test)]
 mod tests {
+
+    /// A refused guess ends the run on the model's own draw, and nothing is
+    /// drawn after it; only a run whose every guess held gets the next token.
+    #[test]
+    fn a_refused_guess_ends_the_run_on_the_models_draw() {
+        let run = |drafts: &[i32], draws: &[i32]| {
+            let mut calls = 0;
+            let ids = super::verify_run(drafts, |i| {
+                calls += 1;
+                draws[i]
+            });
+            (ids, calls)
+        };
+        // One guess, refused: the model's token alone — not one more after it.
+        assert_eq!(run(&[5], &[7, 9]), (vec![7], 1));
+        // One guess, held: the guess and the token after it.
+        assert_eq!(run(&[5], &[5, 9]), (vec![5, 9], 2));
+        // Refused at the last of several, then at the first.
+        assert_eq!(run(&[5, 6], &[5, 8, 9]), (vec![5, 8], 2));
+        assert_eq!(run(&[5, 6], &[4, 6, 9]), (vec![4], 1));
+        // All held.
+        assert_eq!(run(&[5, 6], &[5, 6, 9]), (vec![5, 6, 9], 3));
+    }
 
     /// A GGUF with reasoning effort steering vectors is told by its own
     /// `<arch>.reasoning_effort.names`; one without, or whose key belongs to

@@ -21,6 +21,15 @@
 
 ### Fixes
 
+- **Speculative decoding gives the reply it promises.** With it switched on,
+  a guess from a GGUF model's prediction head that the model turned down
+  was taken for one it accepted: the model went on from a token it had
+  refused, and replies came out with words missing or said twice — Qwen4
+  35B-A3B stopped counting to 80 at 1 and summed the first 15 primes to 330.
+  A refused guess now ends the run on the model's own token. With greedy
+  sampling, five test prompts of six and every second turn come out the same
+  token for token as with the switch off, the sixth parting at a near tie,
+  and replies still arrive up to a quarter faster, prose the least.
 - **A model's parameters are counted as its makers count them.** The model
   information panel added in tables a model only looks up and the layers it
   drafts with: Qwen4 35B-A3B showed 56.38 B, its n-gram table and
