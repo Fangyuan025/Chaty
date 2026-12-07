@@ -30,6 +30,17 @@
   sampling, five test prompts of six and every second turn come out the same
   token for token as with the switch off, the sixth parting at a near tie,
   and replies still arrive up to a quarter faster, prose the least.
+- **The speed shown is the speed of the reply.** Code mode's running figure
+  counted from the moment a step was sent, the wait for the prompt with it,
+  and on a short step that wait was much of the time: with speculative
+  decoding on, Qwen4 35B-A3B read about 28 tokens a second while a step ran
+  and 50 when it ended, step after step. With it off, llama.cpp's own figure
+  took in the end of the prompt, still running on the GPU when its clock
+  started, and read 20 to 38 where the model wrote 42. Both now count only
+  the time spent writing: on an M4 Pro, 48 to 51 while a step runs and 52 to
+  56 at its end with the switch on, 37 to 41 and 42 with it off. Chat's
+  running figure no longer counts the prompt read after a thought the
+  template opens.
 - **A model's parameters are counted as its makers count them.** The model
   information panel added in tables a model only looks up and the layers it
   drafts with: Qwen4 35B-A3B showed 56.38 B, its n-gram table and

@@ -2194,6 +2194,13 @@ fn run_turn(
     // the next token. This never drops a byte (the old streaming decoder could
     // silently swallow a char at a token boundary).
     let mut pending: Vec<u8> = Vec::new();
+    // The rate this reply reports is its own: tokens over the time spent
+    // making them. llama.cpp hands a decode back before the GPU has finished
+    // it, so without this wait the end of the prompt is still running when
+    // the clock starts and is charged to the reply — with the head on, its
+    // first read of the prompt had already waited, so the two read alike only
+    // once both wait here. Nothing is lost: the first draw would wait anyway.
+    dec.ctx().synchronize();
     let start = Instant::now();
     let mut n_decoded: u32 = 0;
     let mut n_past = n_prompt_pos;

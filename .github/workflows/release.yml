@@ -393,7 +393,9 @@ jobs:
 
             Speculative decoding gives the reply it promises: on a GGUF model a guess the model had
             turned down was taken for one it accepted, and replies came out with words missing or
-            said twice. A model downloaded in parts, or a second quantization beside the first, reads pictures
+            said twice. The speed shown is the speed of the reply: Code mode's running figure, and
+            llama.cpp's own with speculative decoding off, counted the wait for the prompt too, and
+            with it on the figure leapt from about 28 to 50 at every step's end. A model downloaded in parts, or a second quantization beside the first, reads pictures
             again: its vision encoder was left unpaired. A Mac's automatic context counts only what
             goes on the GPU — the per-layer tables of Gemma 4's E models and Qwen4 stay on the CPU,
             and a vision encoder, which does not, is now counted. Windows and Linux size a model in

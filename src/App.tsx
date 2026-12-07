@@ -5,6 +5,7 @@ import { platform } from "@tauri-apps/plugin-os";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { attachmentName, pastedFile } from "./lib/paste";
+import { liveRate } from "./lib/liveRate";
 import { getCurrent as getDeepLinks, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { AssistantMessage } from "./components/AssistantMessage";
 import { ContextRing } from "./components/ContextRing";
@@ -3443,9 +3444,9 @@ ${pdf ? ready : ""}
      *  down at the token, a frame before the text it carried, it left a
      *  bare cursor between the two. */
     let ringDone = false;
-    /** Tokens of this reply so far, and when the first came: its live rate. */
+    /** Tokens of this reply so far, and its live rate. */
     let liveTokens = 0;
-    let firstAt = 0;
+    const rate = liveRate();
     let liveTps = 0;
     const renderMsg = () => {
       if (ringDone) {
@@ -3496,11 +3497,7 @@ ${pdf ? ready : ""}
             }
             acc.text += ev.text;
             liveTokens++;
-            const now = performance.now();
-            if (!firstAt) firstAt = now;
-            // Meaningless for the first fraction of a second (one token over
-            // next to nothing): held until the measurement has some time in it.
-            if (now - firstAt >= 350) liveTps = (liveTokens - 1) / ((now - firstAt) / 1000);
+            liveTps = rate(performance.now()) ?? liveTps;
             scheduleRender();
             pumpSpeech(false);
           } else if (ev.type === "prefill") {

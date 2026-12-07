@@ -107,6 +107,7 @@ import {
 } from "./wrapupGate";
 import { isReadOnlyCommand, isSymbolicCheck } from "./readOnlyCmd";
 import { changeCounts } from "./diff";
+import { liveRate } from "./liveRate";
 import {
   compactValue,
   callAt,
@@ -4613,7 +4614,7 @@ export async function runAgentTurn(
           },
         );
       };
-      const t0 = performance.now();
+      const rate = liveRate();
       // After an intercepted repeat, sample hotter once to escape the pattern.
       const baseTemp = opts.temperature ?? 0.3;
       const stepTemp = hotNext ? Math.max(0.7, baseTemp) : baseTemp;
@@ -4673,11 +4674,10 @@ export async function runAgentTurn(
             }
             raw += ev.text;
             liveTokens++;
-            // The live rate is meaningless for the first fraction of a second
-            // (1 token / ~0ms ⇒ absurd tok/s) — hold the last real value until
-            // the measurement has warmed up.
-            const secs = (performance.now() - t0) / 1000;
-            if (secs >= 0.35) lastTps = liveTokens / secs;
+            // Until the live rate has time in it, the last real value stands —
+            // the previous step's, as the engine measured it.
+            const tps = rate(performance.now());
+            if (tps != null) lastTps = tps;
             // Tokens already in flight keep arriving for a moment after the
             // user stops a turn. Reporting them put the thinking panel back up
             // — spinner and all — over a turn that had been told to stop.
