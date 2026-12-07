@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL,
     pinned      INTEGER NOT NULL DEFAULT 0,
-    last_stats  TEXT NOT NULL DEFAULT ''
+    last_stats  TEXT NOT NULL DEFAULT '',
+    branches    TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id              TEXT PRIMARY KEY,
@@ -177,6 +178,10 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
     // One conversation can go through several (issue #25: after a few
     // switches, which said what could not be told).
     let _ = conn.execute("ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT ''", []);
+    // Migration for DBs created before v2.4.6: the versions of a turn that a
+    // regenerate or an edit set aside. Before it, either one threw the turn
+    // it replaced away.
+    let _ = conn.execute("ALTER TABLE conversations ADD COLUMN branches TEXT NOT NULL DEFAULT ''", []);
     migrate_image_sessions(&conn);
     // Sweep messages left behind by a conversation that is already gone. No
     // screen can reach one — every read goes through a conversation id — so
@@ -569,6 +574,34 @@ pub fn code_session_save(
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The versions of a conversation's turns that a regenerate or an edit set
+/// aside, as the frontend keeps them (`src/lib/branches.ts`); empty when it
+/// has none. The messages table holds only the versions on screen.
+#[tauri::command]
+pub fn conversation_branches_get(db: State<'_, Db>, id: String) -> Result<String, String> {
+    let conn = lock(&db)?;
+    branches_get(&conn, &id).map_err(|e| e.to_string())
+}
+
+/// Keep a conversation's set-aside versions. A conversation already deleted
+/// is left alone, as its messages are.
+#[tauri::command]
+pub fn conversation_branches_set(db: State<'_, Db>, id: String, data: String) -> Result<(), String> {
+    let conn = lock(&db)?;
+    branches_set(&conn, &id, &data).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn branches_get(conn: &Connection, id: &str) -> rusqlite::Result<String> {
+    match conn.query_row("SELECT branches FROM conversations WHERE id = ?1", params![id], |r| r.get(0)) {
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(String::new()),
+        other => other,
+    }
+}
+
+fn branches_set(conn: &Connection, id: &str, data: &str) -> rusqlite::Result<usize> {
+    conn.execute("UPDATE conversations SET branches = ?2 WHERE id = ?1", params![id, data])
 }
 
 /// Which table's `last_stats` a stats command touches. A fixed set, so the
@@ -1914,7 +1947,7 @@ pub fn data_stats(app: tauri::AppHandle, db: State<'_, Db>) -> Result<DataStats,
 #[cfg(test)]
 mod tests {
     use rusqlite::{params, Connection};
-    use super::{put_message, search_terms, session_hits, session_mentions, sources_from_json, stats_get, stats_set, stats_table, MsgSource};
+    use super::{branches_get, branches_set, put_message, search_terms, session_hits, session_mentions, sources_from_json, stats_get, stats_set, stats_table, MsgSource};
 
     /// What happened on the owner's machine: a copy of `chaty.db` with a Code
     /// session deleted was put over the file while the app had it open and
@@ -2302,6 +2335,41 @@ mod tests {
         let left: i64 =
             conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0, "no orphan may be created");
+    }
+
+    /// The versions a regenerate set aside stay with their conversation, an
+    /// older database gains the column, and a deleted conversation takes none.
+    #[test]
+    fn set_aside_versions_stay_with_their_conversation() {
+        let conn = db();
+        conv(&conn, "c1");
+        assert_eq!(branches_get(&conn, "c1").unwrap(), "");
+        assert_eq!(branches_set(&conn, "c1", r#"{"u1":{"tails":[[]],"active":0}}"#).unwrap(), 1);
+        assert_eq!(branches_get(&conn, "c1").unwrap(), r#"{"u1":{"tails":[[]],"active":0}}"#);
+        conn.execute("DELETE FROM conversations WHERE id = 'c1'", []).unwrap();
+        assert_eq!(branches_set(&conn, "c1", "{}").unwrap(), 0, "nothing to keep them on");
+        assert_eq!(branches_get(&conn, "c1").unwrap(), "");
+
+        // A database from before the column: opened, it has one.
+        let dir = std::env::temp_dir().join(format!("chaty-branches-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chaty.db");
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, model_path TEXT,
+                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO conversations VALUES ('c2', 't', NULL, 0, 0);",
+            )
+            .unwrap();
+        }
+        let opened = super::init_db(&path).unwrap();
+        let conn = opened.0.lock().unwrap();
+        assert_eq!(branches_get(&conn, "c2").unwrap(), "");
+        assert_eq!(branches_set(&conn, "c2", "{}").unwrap(), 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn image_round(id: &str, session: &str, prompt: &str, at: i64) -> super::ImageRecord {

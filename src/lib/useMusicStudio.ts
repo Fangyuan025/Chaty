@@ -27,6 +27,7 @@ import {
   type MusicSession,
 } from "./ipc";
 import { convTitle } from "./fmt";
+import type { FinishedRound } from "./useImageStudio";
 import { EMPTY_DRAFT, type MusicDraft, type MusicProgress } from "./musicGen";
 
 /** A piece being made, as the studio shows it. */
@@ -138,12 +139,16 @@ export function useMusicStudio({
   onBusy,
   notify,
   stoppedText,
+  onFinished,
 }: {
   /** A music model is loaded — the studio is on screen. */
   active: boolean;
   onBusy: (busy: boolean) => void;
   notify: (kind: "warn" | "error", text: string) => void;
   stoppedText: string;
+  /** A round finished or failed (not one stopped): for a notification
+   *  when Chaty is not in front. */
+  onFinished?: (f: FinishedRound) => void;
 }) {
   const [sessions, setSessions] = useState<MusicSession[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -158,6 +163,8 @@ export function useMusicStudio({
   sessionRef.current = sessionId;
   const busyRef = useRef(onBusy);
   busyRef.current = onBusy;
+  const finishedRef = useRef(onFinished);
+  finishedRef.current = onFinished;
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const pendingDraft = useRef<{ session: string | null; json: string } | null>(null);
@@ -234,6 +241,7 @@ export function useMusicStudio({
       } else if (ev.type === "done") {
         const rec = ev.record;
         if (rec) {
+          finishedRef.current?.({ sessionId: rec.sessionId, prompt: rec.prompt });
           if (rec.sessionId === sessionRef.current) {
             setRounds((rs) => [...rs.filter((x) => x.id !== rec.id), rec]);
             setFresh(rec.id);
@@ -247,6 +255,12 @@ export function useMusicStudio({
         setRun(null);
         busyRef.current(false);
       } else if (ev.type === "error") {
+        const failed = runRef.current?.request;
+        finishedRef.current?.({
+          sessionId: failed?.sessionId ?? null,
+          prompt: failed?.prompt ?? "",
+          error: ev.message.slice(0, 400),
+        });
         const req = runRef.current?.request;
         if (req && (req.sessionId ?? null) === sessionRef.current) setDraft((d) => restored(d, req));
         setRun(null);

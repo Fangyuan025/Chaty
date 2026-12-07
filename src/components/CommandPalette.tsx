@@ -1,9 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { imeEnter } from "../lib/ime";
 import { createPortal } from "react-dom";
-import { useI18n } from "../lib/i18n";
+import { useI18n, type TKey } from "../lib/i18n";
 import { Icon } from "./Icon";
 import { useExitTransition } from "../lib/useExit";
+
+/** Where a command is listed: things to do, models to load, conversations
+ *  (or studio sessions) to open, settings to go to. */
+export type CmdGroup = "action" | "model" | "chat" | "setting";
 
 export interface Command {
   id: string;
@@ -12,21 +16,51 @@ export interface Command {
   hint?: string;
   /** Extra text matched by the filter (not shown). */
   keywords?: string;
+  /** An Icon name. */
+  icon?: string;
+  group?: CmdGroup;
   run: () => void;
 }
 
+const GROUPS: CmdGroup[] = ["action", "model", "chat", "setting"];
+const GROUP_LABEL: Record<CmdGroup, TKey> = {
+  action: "cmdkGroupActions",
+  model: "cmdkGroupModels",
+  chat: "cmdkGroupChats",
+  setting: "cmdkGroupSettings",
+};
+/** With nothing typed, the most recent conversations only. */
+const IDLE_CHATS = 6;
+
+/** Best first: a label that starts with the query, one with a word that
+ *  does, one that holds it, then one matched by its keywords. Every word of
+ *  the query must be found somewhere. */
+function score(c: Command, q: string, words: string[]): number | null {
+  const label = c.label.toLowerCase();
+  const hay = `${label} ${(c.keywords ?? "").toLowerCase()} ${(c.hint ?? "").toLowerCase()}`;
+  if (!words.every((w) => hay.includes(w))) return null;
+  if (label.startsWith(q)) return 0;
+  if (label.split(/[\s·›/_-]+/).some((w) => w.startsWith(words[0]))) return 1;
+  if (label.includes(q)) return 2;
+  return 3;
+}
+
 /**
- * ⌘K / Ctrl+K command palette: a single fuzzy-filtered list over app actions,
- * loaded models and recent conversations. Fully keyboard-driven.
+ * ⌘K / Ctrl+K command palette: one filtered list over app actions, models,
+ * conversations and — once something is typed — every setting, in groups.
+ * Fully keyboard-driven.
  */
 export function CommandPalette({
   open,
   onClose,
   commands,
+  searchSettings,
 }: {
   open: boolean;
   onClose: () => void;
   commands: Command[];
+  /** The settings matching a query, as commands that go to them. */
+  searchSettings?: (query: string) => Command[];
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
@@ -42,15 +76,35 @@ export function CommandPalette({
     return () => cancelAnimationFrame(id);
   }, [open]);
 
+  /** In display order, group by group. */
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return commands;
-    return commands.filter((c) =>
-      `${c.label} ${c.keywords ?? ""}`.toLowerCase().includes(q),
-    );
-  }, [query, commands]);
+    const words = q.split(/\s+/).filter(Boolean);
+    // Settings come already matched (in either language) and ranked.
+    const found = q ? (searchSettings?.(query) ?? []) : [];
+    const all = [...commands, ...found];
+    const byGroup = new Map<CmdGroup, { c: Command; s: number; i: number }[]>();
+    all.forEach((c, i) => {
+      const s = !q || i >= commands.length ? 0 : score(c, q, words);
+      if (s == null) return;
+      const g = c.group ?? "action";
+      if (!byGroup.has(g)) byGroup.set(g, []);
+      byGroup.get(g)!.push({ c, s, i });
+    });
+    const out: Command[] = [];
+    for (const g of GROUPS) {
+      const list = (byGroup.get(g) ?? []).sort((a, b) => a.s - b.s || a.i - b.i);
+      const kept = !q && g === "chat" ? list.slice(0, IDLE_CHATS) : list;
+      out.push(...kept.map((x) => ({ ...x.c, group: g })));
+    }
+    return out;
+  }, [query, commands, searchSettings]);
 
-  // Keep the selection in range as the list shrinks.
+  // Keep the selection in range as the list shrinks; a new query starts at
+  // its best match.
+  useEffect(() => {
+    setActive(0);
+  }, [query]);
   useEffect(() => {
     setActive((a) => Math.min(a, Math.max(0, filtered.length - 1)));
   }, [filtered.length]);
@@ -104,16 +158,21 @@ export function CommandPalette({
             <div className="cmdk-empty">{t("cmdkEmpty")}</div>
           ) : (
             filtered.map((c, i) => (
-              <button
-                key={c.id}
-                ref={i === active ? activeRef : undefined}
-                className={`cmdk-item ${i === active ? "active" : ""}`}
-                onMouseMove={() => setActive(i)}
-                onClick={() => run(c)}
-              >
-                <span className="cmdk-label">{c.label}</span>
-                {c.hint && <span className="cmdk-hint">{c.hint}</span>}
-              </button>
+              <Fragment key={c.id}>
+                {(i === 0 || filtered[i - 1].group !== c.group) && (
+                  <div className="cmdk-group">{t(GROUP_LABEL[c.group ?? "action"])}</div>
+                )}
+                <button
+                  ref={i === active ? activeRef : undefined}
+                  className={`cmdk-item ${i === active ? "active" : ""}`}
+                  onMouseMove={() => setActive(i)}
+                  onClick={() => run(c)}
+                >
+                  <span className="cmdk-ico">{c.icon && <Icon name={c.icon} size={15} strokeWidth={1.7} />}</span>
+                  <span className="cmdk-label">{c.label}</span>
+                  {c.hint && <span className="cmdk-hint">{c.hint}</span>}
+                </button>
+              </Fragment>
             ))
           )}
         </div>

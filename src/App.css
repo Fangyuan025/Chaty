@@ -663,8 +663,151 @@ body {
   min-width: 0;
   flex: 0 1 auto;
 }
-.tb-main > :not(.model-wrap):not(.tb-slot):not(.tb-title) {
+.tb-main > :not(.model-wrap):not(.tb-slot):not(.tb-title):not(.tb-title-wrap) {
   flex-shrink: 0;
+}
+/* A conversation's title, clicked, lists what you said in it (ConvOutline):
+   the title as before, a quiet caret after it, and a ground only under the
+   pointer — nothing that reads as a button until it is one. */
+.tb-title-wrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  /* The words where the plain title's are; the ground reaches past them. */
+  margin-left: -4px;
+}
+.tb-title-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 4px 7px 4px 8px;
+  border: 0;
+  border-radius: var(--r-sm, 6px);
+  background: transparent;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease);
+}
+.tb-title-btn:hover,
+.tb-title-btn.open {
+  background: var(--ink-faint);
+}
+.tb-title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tb-title-caret {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  transition: transform var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.tb-title-btn:hover .tb-title-caret,
+.tb-title-btn.open .tb-title-caret {
+  color: var(--text-dim);
+}
+.tb-title-btn.open .tb-title-caret {
+  transform: rotate(180deg);
+}
+.outline-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: -4px;
+  z-index: 60;
+  width: 380px;
+  max-width: min(70vw, 520px);
+  padding: 5px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-3);
+  animation: ctxin 0.1s ease-out;
+  transform-origin: top left;
+  outline: none;
+}
+.outline-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 9px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+  user-select: none;
+}
+.outline-keys {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+.outline-list {
+  max-height: min(420px, 60vh);
+  overflow-y: auto;
+}
+.outline-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.outline-item.sel {
+  background: var(--ink-faint);
+  color: var(--text);
+}
+/* Where the view is now: said by weight, not by a mark. */
+.outline-item.here {
+  color: var(--text);
+  font-weight: 500;
+}
+.outline-n {
+  flex-shrink: 0;
+  min-width: 1.6em;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--text-faint);
+}
+.outline-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The message jumped to: its bubble takes the accent a moment and gives it back. */
+.msg.user.msg-landed .bubble {
+  animation: msg-landed 1.6s var(--ease);
+}
+@keyframes msg-landed {
+  0%,
+  30% {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    background-color: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg.user.msg-landed .bubble {
+    animation-duration: 0.01s;
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  }
 }
 .model-chip {
   max-width: 100%;
@@ -828,8 +971,22 @@ body {
 }
 
 .model-menu-list {
-  max-height: 320px;
+  max-height: min(380px, 52vh);
   overflow-y: auto;
+}
+/* The folder's models by kind: a quiet caption over each, a hairline between. */
+.mm-group + .mm-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.mm-group-head {
+  padding: 6px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+  user-select: none;
 }
 .model-menu-empty {
   padding: 14px 10px;
@@ -1496,6 +1653,52 @@ body.resizing-x {
   transition: transform 0.16s ease, background 0.16s, border-color 0.16s, color 0.16s;
   animation: rise-in 420ms var(--ease-out) both;
 }
+/* What kind of task a card is, a quiet word over it, in the interface's voice. */
+.suggestion {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.suggestion-kind {
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  transition: color 0.16s;
+}
+.suggestion:hover .suggestion-kind {
+  color: var(--accent);
+}
+.suggestions-more {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 6px;
+  margin: 12px auto 0;
+  padding: 5px 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  position: relative;
+  z-index: 1;
+  transition: color 0.16s, background 0.16s;
+  animation: rise-in 420ms var(--ease-out) both;
+  animation-delay: 360ms;
+}
+.suggestions-more:hover {
+  color: var(--text-dim);
+  background: var(--ink-faint);
+}
+.suggestions-more svg {
+  transition: transform 0.4s var(--ease);
+}
+.suggestions-more:active svg {
+  transform: rotate(-120deg);
+}
 /* One orchestrated entrance, not a loop: the greeting, then the cards. */
 .empty-greeting,
 .empty-sub {
@@ -1593,6 +1796,48 @@ body.resizing-x {
 }
 .msg.assistant:hover .msg-model {
   opacity: 1;
+}
+
+/* ‹ 2 / 3 ›: the versions of a reply or a question that a regenerate or an
+   edit set aside. Always shown — it says the others are there. */
+.version-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.user-actions .version-nav {
+  margin-top: 0;
+  margin-right: 2px;
+}
+.version-count {
+  min-width: 34px;
+  text-align: center;
+}
+.version-step {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.version-step:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+}
+.version-step:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .msg-action {
@@ -2882,6 +3127,111 @@ html[data-motion="reduce"] .sw.quick {
   color: var(--text);
   padding: 6px 12px 12px;
 }
+/* Searching the settings: a field under the title; while it holds a query
+   the categories give way to what it found, each with the category it is in. */
+.settings-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 2px 10px;
+  padding: 0 8px 0 10px;
+  height: 32px;
+  color: var(--text-dim);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  transition: border-color 0.12s;
+}
+.settings-search:focus-within {
+  border-color: var(--border-strong);
+}
+.settings-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  outline: none;
+}
+.settings-search input::placeholder {
+  color: var(--faint);
+}
+.settings-search-clear {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: var(--text-dim);
+  background: var(--surface-2);
+  border: none;
+  border-radius: var(--r-full);
+  cursor: pointer;
+}
+.settings-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.settings-hits-empty {
+  padding: 8px 12px;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+.settings-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 12px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.settings-hit:hover,
+.settings-hit.active {
+  background: var(--surface);
+}
+.settings-hit-label {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.35;
+}
+.settings-hit-cat {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+/* The row a search went to: lit, then let go. */
+/* Over the pane's own card cascade (.settings-pane-body > *), which would
+   otherwise win: the row it lands on is already in. */
+.settings-pane-body .field-flash.field-flash {
+  position: relative;
+  z-index: 1;
+  animation: field-flash 1.8s var(--ease);
+  animation-delay: 0ms;
+}
+/* No closing keyframe: the row eases back to its own colours, whatever they are. */
+@keyframes field-flash {
+  0%,
+  40% {
+    background-color: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-pane-body .field-flash.field-flash {
+    animation-duration: 0.01s;
+    outline: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+}
 /* Categories come in groups — the app, chat, the model, Code, your data —
    set apart by a hairline rather than a heading each: the items name
    themselves, and a heading over "Chat" reading "Chat" says nothing. */
@@ -3867,6 +4217,27 @@ html[data-motion="reduce"] .sw.quick {
 .cmdk-item.active {
   background: var(--ink-soft);
   color: var(--text);
+}
+/* A group's name over its first item: actions, models, recent, settings. */
+.cmdk-group {
+  padding: 10px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--faint);
+}
+.cmdk-group:first-child {
+  padding-top: 4px;
+}
+.cmdk-ico {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  color: var(--faint);
+}
+.cmdk-item.active .cmdk-ico {
+  color: var(--text-dim);
 }
 .cmdk-label {
   flex: 1;
@@ -6005,6 +6376,48 @@ body:has(.live-overlay) .win-btn.close:hover {
   animation: ui-fade-in var(--t-fast) var(--ease) both;
 }
 
+/* Every other hover tip (lib/tooltip.ts): what a button's title says, in the
+   settings' tip's look, a size down. Over everything, the settings and
+   their tips included; never in the pointer's way. */
+.app-tip {
+  position: fixed;
+  z-index: 3000;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 5px 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  /* Faded out, then out of the way. */
+  transition: opacity 0.12s var(--ease), transform 0.12s var(--ease), visibility 0s linear 0.12s;
+  visibility: hidden;
+}
+.app-tip[data-side="below"] {
+  transform: translateY(-2px);
+}
+.app-tip.on {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  transition: opacity 0.12s var(--ease), transform 0.12s var(--ease), visibility 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-tip {
+    transition: none;
+    transform: none;
+  }
+}
+
 /* First-launch setup: hero CTA + recommendation modal. */
 .setup-cta {
   margin-top: 18px;
@@ -6751,6 +7164,19 @@ body:has(.live-overlay) .win-btn.close:hover {
 }
 .msg.user:hover .user-actions,
 .user-actions:focus-within {
+  opacity: 1;
+}
+/* A question with versions shows its ‹ 1 / 2 › at all times; the rest of its
+   actions still wait for the pointer. */
+.user-actions.has-versions {
+  opacity: 1;
+}
+.user-actions.has-versions > :not(.version-nav) {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.msg.user:hover .user-actions.has-versions > *,
+.user-actions.has-versions:focus-within > * {
   opacity: 1;
 }
 .user-actions .user-edit {

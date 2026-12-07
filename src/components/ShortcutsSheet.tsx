@@ -9,6 +9,7 @@ export function ShortcutsSheet({ mac, onClose }: { mac: boolean; onClose: () => 
   const { t } = useI18n();
   const mod = mac ? "⌘" : "Ctrl";
   const shift = mac ? "⇧" : "Shift";
+  const alt = mac ? "⌥" : "Alt";
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -39,6 +40,9 @@ export function ShortcutsSheet({ mac, onClose }: { mac: boolean; onClose: () => 
         [[mod, "F"], "skFind"],
         [[mod, shift, "F"], "skSearchSide"],
         [["↑"], "skEditLast"],
+        [[alt, "↑ ↓"], "skOwnMsg"],
+        [["Ctrl", "Tab"], "skNextConv"],
+        [["Ctrl", shift, "Tab"], "skPrevConv"],
         [["Esc"], "skStop"],
         [[shift, "Enter"], "skNewline"],
         [[mod, "V"], "skPaste"],

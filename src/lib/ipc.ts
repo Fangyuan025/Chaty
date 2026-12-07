@@ -2452,3 +2452,29 @@ export async function skillsImport(path: string): Promise<UserSkill> {
 export async function skillsDeleteUser(path: string): Promise<void> {
   await invoke("skills_delete_user", { path });
 }
+
+/** The versions of a conversation's turns that a regenerate or an edit set
+ *  aside (src/lib/branches.ts); "" when it has none. */
+export async function conversationBranchesGet(id: string): Promise<string> {
+  return invoke<string>("conversation_branches_get", { id });
+}
+
+export async function conversationBranchesSet(id: string, data: string): Promise<void> {
+  await invoke("conversation_branches_set", { id, data });
+}
+
+/** What a system notification opens when clicked ("" id for the store). */
+export interface NotifyTarget {
+  kind: "chat" | "code" | "image" | "music" | "store";
+  id: string;
+}
+
+/** Say that something finished — sent only when Chaty is not in front
+ *  (src-tauri notify.rs). A click on it comes back as `notify-open`. */
+export async function notifyDone(title: string, body: string, target: NotifyTarget): Promise<boolean> {
+  try {
+    return await invoke<boolean>("notify_done", { title, body, target });
+  } catch {
+    return false;
+  }
+}

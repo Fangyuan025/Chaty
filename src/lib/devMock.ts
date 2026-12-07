@@ -1202,6 +1202,11 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "export_pdf":
       (window as unknown as { __lastExport?: string }).__lastExport = String(args?.html ?? "");
       return null;
+    case "conversation_branches_get":
+      return SESSION_STATS.get(`branches:${args?.id}`) ?? "";
+    case "conversation_branches_set":
+      SESSION_STATS.set(`branches:${args?.id}`, String(args?.data ?? ""));
+      return null;
     case "session_stats_get":
       return SESSION_STATS.get(`${args?.kind}:${args?.id}`) ?? "";
     case "session_stats_set":
@@ -1212,7 +1217,11 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "replace_messages":
     case "rename_conversation":
     case "set_conversation_pinned":
-    case "delete_conversation":
+    case "delete_conversation": {
+      const i = CONVERSATIONS.findIndex((c) => c.id === (args as { id?: string })?.id);
+      if (i >= 0) CONVERSATIONS.splice(i, 1);
+      return null;
+    }
     case "clear_all_conversations":
       return null;
 

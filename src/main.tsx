@@ -15,6 +15,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ConfirmProvider } from "./components/ConfirmModal";
 import { noteFrontendReady } from "./lib/ipc";
 import { installTopBandDrag } from "./lib/windowDrag";
+import { installTooltips } from "./lib/tooltip";
 
 // One call per page load. The backend counts them: a second one without the app
 // restarting is the webview having been reloaded under us, which is how an
@@ -23,6 +24,9 @@ void noteFrontendReady().catch(() => {});
 
 // The window moves from its top edge even under Live mode or a dialog.
 installTopBandDrag();
+
+// Hover tips drawn by the app rather than the system (see tooltip.ts).
+installTooltips();
 
 // Don't let async failures vanish silently — at least surface them in the
 // console/devtools. (Nothing leaves the machine.)

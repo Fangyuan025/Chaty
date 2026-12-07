@@ -156,6 +156,10 @@ raw-window-handle = "0.6"
 # crates the app's web view is, through tauri/wry.
 webkit2gtk = "2.0"
 gtk = "0.18"
+# A notification when something finishes out of sight (src/notify.rs): the
+# desktop's notification service over D-Bus — the zbus ashpd is built on.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+futures-util = "0.3"
 
 # GPU VRAM detection (DXGI) for auto-tuning n_gpu_layers â€” cross-vendor on Windows.
 [target.'cfg(windows)'.dependencies]
@@ -169,6 +173,13 @@ windows = { version = "0.61", features = [
     "Win32_System_Power",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
+    # A toast when something finishes out of sight (src/notify.rs), named for
+    # the user under the app's AppUserModelID.
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_System_Registry",
+    "Win32_Security",
 ] }
 # A chat printed to PDF by WebView2 itself (src/pdfexport.rs): wry's own.
 webview2-com = "0.38"

@@ -174,12 +174,21 @@ function freshRun(id: string, request: ImageRequest, startedAt: number): ImageRu
   };
 }
 
+/** What a finished round tells the app: where it is and what was asked. */
+export interface FinishedRound {
+  sessionId: string | null;
+  prompt: string;
+  /** Set when the round failed. */
+  error?: string;
+}
+
 export function useImageStudio({
   active,
   onBusy,
   notify,
   stoppedText,
   autoChain,
+  onFinished,
 }: {
   /** An image model is loaded — the studio is on screen. */
   active: boolean;
@@ -190,6 +199,9 @@ export function useImageStudio({
   /** Carry each round's picture into the next as the one to edit (an
    *  editing model, with the setting on). */
   autoChain: boolean;
+  /** A round finished or failed (not one stopped): for a notification
+   *  when Chaty is not in front. */
+  onFinished?: (f: FinishedRound) => void;
 }) {
   const [sessions, setSessions] = useState<ImageSession[]>([]);
   /** The open session; null = a new one, not started yet. */
@@ -204,6 +216,8 @@ export function useImageStudio({
   sessionRef.current = sessionId;
   const busyRef = useRef(onBusy);
   busyRef.current = onBusy;
+  const finishedRef = useRef(onFinished);
+  finishedRef.current = onFinished;
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const chainRef = useRef(autoChain);
@@ -287,6 +301,7 @@ export function useImageStudio({
       } else if (ev.type === "done") {
         const rec = ev.record;
         if (rec) {
+          finishedRef.current?.({ sessionId: rec.sessionId, prompt: rec.prompt });
           if (rec.sessionId === sessionRef.current) {
             setRounds((rs) => [...rs.filter((x) => x.id !== rec.id), rec]);
             // Multi-turn editing: the next prompt edits this picture, unless
@@ -304,6 +319,12 @@ export function useImageStudio({
         setRun(null);
         busyRef.current(false);
       } else if (ev.type === "error") {
+        const failed = runRef.current?.request;
+        finishedRef.current?.({
+          sessionId: failed?.sessionId ?? null,
+          prompt: failed?.prompt ?? "",
+          error: ev.message.slice(0, 300),
+        });
         setRun(null);
         busyRef.current(false);
         notifyRef.current("error", ev.message.slice(0, 300));

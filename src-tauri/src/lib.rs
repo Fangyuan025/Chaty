@@ -20,6 +20,7 @@ pub mod http;
 pub mod imagegen;
 pub mod inference;
 pub mod musicgen;
+pub mod notify;
 pub mod errlog;
 pub mod mcp;
 pub mod ocr;
@@ -509,6 +510,9 @@ pub fn run() {
                 let _ = w.eval("location.reload()");
             }
 
+            // ---- a system notification when something finishes out of sight ----
+            notify::init(app.handle());
+
             // ---- macOS: a mouse wheel that glides (see smooth_wheel.rs) ----
             #[cfg(target_os = "macos")]
             smooth_wheel::install();
@@ -593,6 +597,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            notify::notify_done,
             commands::load_model,
             errlog::log_app_error,
             errlog::open_error_log,
@@ -775,6 +780,8 @@ pub fn run() {
             store::rename_conversation,
             store::code_session_save,
             store::session_stats_get,
+            store::conversation_branches_get,
+            store::conversation_branches_set,
             store::session_stats_set,
             store::code_session_list,
             store::code_session_load,

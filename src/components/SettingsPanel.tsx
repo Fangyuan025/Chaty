@@ -3,6 +3,7 @@ import { IS_MAC, MOD } from "../lib/modKey";
 import { imeEnter } from "../lib/ime";
 import { createPortal } from "react-dom";
 import { LANGS, agentLang, useI18n } from "../lib/i18n";
+import { CAT_LABEL_KEY, flashSetting, searchSettings, settingsCatGroups } from "../lib/settingsIndex";
 import { chatyFacts, chatyPrompt } from "../lib/chatyPrompt";
 import { startUpdateDownload, useUpdateDownload } from "../lib/updateDownload";
 import { useExitTransition } from "../lib/useExit";
@@ -197,6 +198,9 @@ export interface GenSettings extends ImageSettings, MusicSettings {
   autoTitle: boolean;
   /** Load the last-used model automatically on startup. */
   autoLoadLast: boolean;
+  /** A system notification when a reply, a Code turn, a picture, a piece or
+   *  a download finishes while Chaty is not in front. */
+  notifyDone: boolean;
   /** HuggingFace endpoint for search/downloads — the official host or a
    *  path-compatible mirror (e.g. https://hf-mirror.com for mainland China). */
   hfEndpoint: string;
@@ -268,6 +272,7 @@ export const defaultSettings: GenSettings = {
   answerSize: "md",
   autoTitle: true,
   autoLoadLast: true,
+  notifyDone: true,
   hfEndpoint: "https://huggingface.co",
 };
 
@@ -308,7 +313,7 @@ export function parseStops(raw: string): string[] {
     .filter(Boolean);
 }
 
-type CatId =
+export type CatId =
   | "general"
   | "appearance"
   | "chat"
@@ -360,20 +365,9 @@ const CAT_ICONS: Record<CatId, string> = {
   runtimes: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
 };
 
-/** The nav, group by group. An image model loaded makes the app the image
- *  studio, and the panel shows the studio's categories in place of those
- *  only a language model reads. */
+/** The nav, group by group (lib/settingsIndex). */
 function catGroupsFor(mode: "chat" | "image" | "music"): CatId[][] {
-  if (mode === "music") return [["general", "appearance"], ["musicGen", "musicModel"], ["data", "runtimes", "about"]];
-  return mode === "image"
-    ? [["general", "appearance"], ["imageGen", "imageModel"], ["data", "runtimes", "about"]]
-    : [
-        ["general", "appearance"],
-        ["chat", "knowledge", "voice"],
-        ["model", "sampling"],
-        ["code", "extensions"],
-        ["data", "runtimes", "about"],
-      ];
+  return settingsCatGroups(mode) as CatId[][];
 }
 
 /** Modifier-key glyph for the current platform (send-shortcut labels). */
@@ -720,6 +714,7 @@ export function SettingsPanel({
   mode = "chat",
   imageModel,
   focusCat,
+  focusRow,
   onManageComponents,
   onImageHistoryCleared,
   musicModel,
@@ -759,7 +754,10 @@ export function SettingsPanel({
    *  choices, and its companion files are listed. */
   imageModel?: ModelInfo | null;
   /** Open on this category (the studio's "more settings" link). */
-  focusCat?: "imageGen" | "imageModel" | "musicGen" | "musicModel" | null;
+  focusCat?: CatId | null;
+  /** A row to show once the category is open — its label, as the search
+   *  found it (⌘K). */
+  focusRow?: string | null;
   /** Show the loaded image model's companion files dialog. */
   onManageComponents?: () => void;
   /** The image history was cleared here. */
@@ -932,6 +930,21 @@ export function SettingsPanel({
   useEffect(() => {
     if (open && focusCat) setCat(focusCat);
   }, [open, focusCat]);
+  // A row a search found: shown once its category has drawn.
+  const [flash, setFlash] = useState<{ label: string; n: number } | null>(null);
+  useEffect(() => {
+    if (open && focusRow) setFlash({ label: focusRow, n: Date.now() });
+  }, [open, focusRow]);
+  useEffect(() => {
+    if (!flash) return;
+    const id = window.setTimeout(() => flashSetting(bodyRef.current, flash.label), 120);
+    return () => window.clearTimeout(id);
+  }, [flash, cat]);
+  // Searching the settings, from the top of the nav.
+  const [sq, setSq] = useState("");
+  useEffect(() => {
+    if (!open) setSq("");
+  }, [open]);
   useEffect(() => {
     if (!catGroupsFor(mode).some((g) => g.includes(cat))) setCat("general");
   }, [mode, cat]);
@@ -1180,25 +1193,17 @@ export function SettingsPanel({
   // reads (sampling, context, thinking, tools, voice, Code). Categories come
   // in groups — the app, chat, the model, Code, the image studio, your data —
   // and the groups are set apart in the nav.
-  const catLabel: Record<CatId, string> = {
-    general: t("setCatGeneral"),
-    appearance: t("setCatAppearance"),
-    chat: t("setCatChat"),
-    knowledge: t("setCatKnowledge"),
-    voice: t("setCatVoice"),
-    model: t("setCatModel"),
-    sampling: t("setCatSampling"),
-    code: t("modeCode"),
-    extensions: t("setCatExtensions"),
-    imageGen: t("setCatImageGen"),
-    imageModel: t("setCatImageModel"),
-    musicGen: t("setCatMusicGen"),
-    musicModel: t("setCatMusicModel"),
-    data: t("setCatData"),
-    runtimes: t("setCatRuntimes"),
-    about: t("setCatAbout"),
-  };
+  const catLabel = Object.fromEntries(Object.entries(CAT_LABEL_KEY).map(([k, v]) => [k, t(v)])) as Record<CatId, string>;
   const catGroups = catGroupsFor(mode);
+  const hits = useMemo(
+    () => searchSettings(sq, lang, catGroups.flat(), (c) => catLabel[c as CatId] ?? c),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sq, lang, mode],
+  );
+  const goTo = (h: { cat: string; label: string }) => {
+    setCat(h.cat as CatId);
+    if (h.label) setFlash({ label: h.label, n: Date.now() });
+  };
   const musInfo = musicModel?.music ?? null;
   const musParams = useMemo(() => (musInfo ? familyParams(musInfo.family, musInfo.requestOptions) : []), [musInfo]);
   const musSession = useMemo(() => sessionParams(musInfo?.sessionOptions), [musInfo]);
@@ -1322,7 +1327,50 @@ export function SettingsPanel({
       <div className="settings-modal" ref={modalRef} onMouseDown={(e) => e.stopPropagation()}>
         <aside className="settings-nav">
           <div className="settings-nav-title">{t("settingsTitle")}</div>
-          {catGroups.map((group, gi) => (
+          <div className="settings-search">
+            <Icon name="search" size={13} strokeWidth={1.9} />
+            <input
+              type="text"
+              value={sq}
+              placeholder={t("setSearch")}
+              aria-label={t("setSearch")}
+              onChange={(e) => setSq(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && sq) {
+                  e.stopPropagation();
+                  setSq("");
+                } else if (e.key === "Enter" && !imeEnter(e) && hits[0]) {
+                  e.preventDefault();
+                  goTo(hits[0]);
+                }
+              }}
+            />
+            {sq && (
+              <button type="button" className="settings-search-clear" onClick={() => setSq("")} aria-label={t("cancel")} title={t("cancel")}>
+                <Icon name="x" size={10} strokeWidth={2.2} />
+              </button>
+            )}
+          </div>
+          {sq.trim() ? (
+            <div className="settings-hits">
+              {hits.length === 0 ? (
+                <div className="settings-hits-empty">{t("noMatches")}</div>
+              ) : (
+                hits.map((h, i) => (
+                  <button
+                    key={`${h.cat}:${h.label}:${i}`}
+                    type="button"
+                    className={`settings-hit ${cat === h.cat && flash?.label === h.label ? "active" : ""}`}
+                    onClick={() => goTo(h)}
+                    title={h.hint}
+                  >
+                    <span className="settings-hit-label">{h.label || catLabel[h.cat as CatId]}</span>
+                    <span className="settings-hit-cat">{h.label ? catLabel[h.cat as CatId] : t("setSearchCategory")}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          ) : catGroups.map((group, gi) => (
             <div key={group[0]} className="settings-nav-group">
               {gi > 0 && <div className="settings-nav-sep" aria-hidden="true" />}
               {group.map((id) => (
@@ -1373,6 +1421,9 @@ export function SettingsPanel({
               </SetRow>
               <SetRow label={t("setAutoLoadLast")} hint={t("setAutoLoadLastHint")}>
                 <Switch on={value.autoLoadLast} onToggle={() => set("autoLoadLast", !value.autoLoadLast)} />
+              </SetRow>
+              <SetRow label={t("setNotifyDone")} hint={t("setNotifyDoneHint")}>
+                <Switch on={value.notifyDone} onToggle={() => set("notifyDone", !value.notifyDone)} />
               </SetRow>
             </>
           )}

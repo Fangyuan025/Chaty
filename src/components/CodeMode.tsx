@@ -32,6 +32,7 @@ import { TurnChangesCard } from "./TurnChangesCard";
 import { BUILTIN_SKILLS } from "../lib/skills";
 import { copyToClipboard } from "../lib/clipboard";
 import { cleanTitle } from "../lib/voiceText";
+import { notePreview } from "../lib/notifyText";
 import { DiffView } from "./DiffView";
 import { Icon } from "./Icon";
 import { PermModePicker } from "./PermModePicker";
@@ -1046,6 +1047,7 @@ export function CodeMode({
   engineHeld = null,
   onActivity,
   onGoChat,
+  onNotify,
 }: {
   model: ModelInfo | null;
   active: boolean;
@@ -1113,11 +1115,18 @@ export function CodeMode({
   onActivity?: (a: CodeActivity) => void;
   /** To the chat whose reply holds the engine. */
   onGoChat?: () => void;
+  /** A turn ended, or waits on you: for a notification when Chaty is not in
+   *  front — the session, its title and what to say. */
+  onNotify?: (sid: string, title: string, body: string) => void;
 }) {
   const { t, lang } = useI18n();
   const confirm = useConfirm();
   const choose = useChoice();
   const [sessions, setSessions] = useState<CodeSessionMeta[]>([]);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
   const [sid, setSid] = useState<string>(() => uid());
   /** The session on screen, for callbacks that outlive a render: a run's
    *  numbers belong to the session it started in, not whichever is open. */
@@ -2470,6 +2479,13 @@ export function CodeMode({
     // that window left the turn writing the OLD session's messages under the
     // NEW session's id and workspace.
     const turnSid = bodyRef.current.sid;
+    /** Tell the user, if Chaty is not in front, about this turn. */
+    const ping = (body: string) =>
+      notifyRef.current?.(
+        turnSid,
+        sessionsRef.current.find((x) => x.id === turnSid)?.title || t("cmNewSession"),
+        body,
+      );
     // Sending expresses interest in the newest output — re-arm the follow.
     followRef.current = true;
     // Snapshot point: everything the agent writes/edits this turn is journaled
@@ -2579,6 +2595,8 @@ export function CodeMode({
     for (const b of boxesRef.current) if (b.sid === turnSid) b.msgs = base;
     boxesRef.current.add(box);
     let endedPaused = false;
+    /** The turn's answer, for its notification. */
+    let finalSaid = "";
     setRunSid(turnSid);
     setRunningNow(true);
     // A run in flight, recorded outside React state. The webview reloads on its
@@ -2665,11 +2683,16 @@ export function CodeMode({
       signal,
       // Out-of-workspace access always asks — even in bypass mode: bypass
       // covers per-step approvals, not widening the sandbox boundary itself.
-      approveDir: (dir: string) => new Promise<boolean>((resolve) => setDirAsk({ dir, resolve })),
+      approveDir: (dir: string) => {
+        ping(t("notifyCodeAskDir", { dir }));
+        return new Promise<boolean>((resolve) => setDirAsk({ dir, resolve }));
+      },
       // `sudo` is privileged/dangerous — ALWAYS ask with a dedicated dialog
       // (with optional secure password entry), even under bypass/allowlist.
-      approveSudo: (cmd: string) =>
-        new Promise<{ ok: boolean; password?: string }>((resolve) => setSudoAsk({ cmd, resolve })),
+      approveSudo: (cmd: string) => {
+        ping(t("notifyCodeAsk", { what: cmd }));
+        return new Promise<{ ok: boolean; password?: string }>((resolve) => setSudoAsk({ cmd, resolve }));
+      },
       // The permission mode decides, as it stands when the call comes —
       // with the allowlist, read-only commands and "always allow" in it.
       approve: (call: ToolCall) => {
@@ -2685,6 +2708,7 @@ export function CodeMode({
         const v = verdictFor(modesRef.current[runSid] ?? "auto", call);
         if (v === "allow") return Promise.resolve(true);
         if (v === "plan") return Promise.resolve("plan" as const);
+        ping(t("notifyCodeAsk", { what: toolSummary(call) }));
         return new Promise<boolean | "plan">((resolve) => setApproval({ call, resolve }));
       },
       // A file change is asked about as soon as its file is known, where the
@@ -2692,6 +2716,7 @@ export function CodeMode({
       // saying no to it.
       approveEarly: (call: ToolCall) => {
         if (verdictFor(modesRef.current[runSid] ?? "auto", call) !== "ask") return null;
+        ping(t("notifyCodeAsk", { what: toolSummary(call) }));
         const answer = new Promise<boolean | "plan">((resolve) => setApproval({ call, resolve, early: true }));
         earlyAskRef.current = { key: `${call.name}:${argPath(call.args)}`, answer };
         return answer;
@@ -2748,11 +2773,13 @@ export function CodeMode({
           text: m.text.trim() === text.trim() ? "" : m.text,
         })),
       onCompacted: () => update((m) => ({ ...m, compacted: true })),
-      onAskUser: (question, options) =>
-        new Promise<string>((resolve) => {
+      onAskUser: (question, options) => {
+        ping(t("notifyCodeQuestion", { q: question }));
+        return new Promise<string>((resolve) => {
           setAskText("");
           setAsk({ question, options, resolve });
-        }),
+        });
+      },
       onAssistantText: (full) => update((m) => ({ ...m, text: full })),
       onLiveStep: (step) =>
         update((m) => {
@@ -2806,6 +2833,7 @@ export function CodeMode({
           else stuckRef.current.delete(turnSid);
         }
         endedPaused = reason === "steps";
+        finalSaid = final;
         update((m) => ({
           ...m,
           text: final,
@@ -2836,8 +2864,10 @@ export function CodeMode({
 
     // What the turn left changed in the workspace, file by file, for the card
     // under its answer — read before the next turn can touch anything.
+    let changedN = 0;
     if (checkpointId != null) {
       const changes = await agentCheckpointChanges(checkpointId).catch(() => [] as CpChange[]);
+      changedN = changes.length;
       if (changes.length) {
         update((m) => ({ ...m, changes: changes.map(toTurnChange), changesCp: checkpointId }));
       }
@@ -2857,6 +2887,17 @@ export function CodeMode({
     // its own screen; off it, they wait there for you to come back.
     const next = queueRef.current[0];
     const queued = next !== undefined && !signal.cancelled && !gone && queueSidRef.current === turnSid;
+    // Ended out of sight: what it came to (the next queued message runs on at
+    // once on its own screen, so that one says nothing yet).
+    if (!gone && !signal.cancelled && !(queued && onScreen)) {
+      const said = notePreview(finalSaid);
+      const changed = changedN ? t("notifyCodeChanged", { n: changedN }) : "";
+      ping(
+        endedPaused
+          ? t("notifyCodePaused")
+          : [changed, said].filter(Boolean).join(" · ") || t("notifyCodeDone"),
+      );
+    }
     if (owns()) {
       setRunningNow(false);
       setRunSid(null);

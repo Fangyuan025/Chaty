@@ -829,6 +829,7 @@ dependencies = [
  "encoding_rs",
  "fast2s",
  "flate2",
+ "futures-util",
  "glob",
  "gtk",
  "hf-hub",
@@ -879,6 +880,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows 0.61.3",
+ "zbus",
  "zip",
 ]
 

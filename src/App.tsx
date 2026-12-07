@@ -6,6 +6,11 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { attachmentName, pastedFile } from "./lib/paste";
 import { liveRate } from "./lib/liveRate";
+import { ConvOutline, type OutlineItem } from "./components/ConvOutline";
+import { SUGGEST_KIND_KEY, drawSuggestions } from "./lib/suggestions";
+import VersionNav from "./components/VersionNav";
+import { CAT_LABEL_KEY, searchSettings, settingsCatGroups } from "./lib/settingsIndex";
+import { parseBranches, serializeBranches, setAside, switchVersion, versionAt, type Branches } from "./lib/branches";
 import { getCurrent as getDeepLinks, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { AssistantMessage } from "./components/AssistantMessage";
 import { ContextRing } from "./components/ContextRing";
@@ -48,7 +53,7 @@ import {
   startRecording,
   type Recorder,
 } from "./lib/audio";
-import { SettingsPanel, type GenSettings, defaultSettings, parseStops } from "./components/SettingsPanel";
+import { SettingsPanel, type CatId, type GenSettings, defaultSettings, parseStops } from "./components/SettingsPanel";
 import { SetupModal } from "./components/SetupModal";
 import { KnowledgePanel } from "./components/KnowledgePanel";
 import { CommandPalette, type Command } from "./components/CommandPalette";
@@ -77,6 +82,7 @@ import { MusicComponentsModal } from "./components/MusicComponentsModal";
 import { useMusicStudio } from "./lib/useMusicStudio";
 import { musicLoadOptions } from "./lib/musicGen";
 import { answerOnly, cleanTitle, cutSentences, forSpeech, stripThink } from "./lib/voiceText";
+import { notePreview } from "./lib/notifyText";
 // The reasoning/answer split the agent loop uses. Its stripThink leaves source
 // markers alone, which matters here: the content has to rejoin with the
 // reasoning into exactly what the model generated, or the prefix breaks.
@@ -122,6 +128,10 @@ import {
   renameConversation,
   setConversationPinned,
   replaceMessages,
+  conversationBranchesGet,
+  conversationBranchesSet,
+  notifyDone,
+  type NotifyTarget,
   updateProgressText,
   searchConversations,
   exportTextFile,
@@ -213,6 +223,31 @@ const SETTINGS_KEY = "chaty.settings";
 const THEME_FOLLOWS_SYSTEM_KEY = "chaty.themeFollowsSystem";
 /** A stable "nothing picked by hand" for an image model's companions. */
 const NO_OVERRIDES: Record<string, string> = {};
+const NO_BRANCHES: Branches = {};
+/** A message's first line with words in it, for the outline: read up to it,
+ *  not the whole message — a pasted file is long, and this is drawn with
+ *  every token of a reply. */
+function firstLine(text: string): string {
+  let from = 0;
+  while (from < text.length) {
+    const nl = text.indexOf("\n", from);
+    const end = nl < 0 ? text.length : nl;
+    // A line of a minified paste can be a megabyte: its start is enough.
+    const line = text.slice(from, Math.min(end, from + 400));
+    if (line.trim()) return line.trim().replace(/\s+/g, " ").slice(0, 160);
+    if (nl < 0) break;
+    from = nl + 1;
+  }
+  return "";
+}
+/** How far below the transcript's top edge a message jumped to lands: where
+ *  the first one sits, clear of the title bar the transcript runs under. */
+const JUMP_MARGIN = 64;
+
+type ModelKind = "chat" | "image" | "music";
+/** The model menu's sections, in the order they are listed. */
+const MM_KINDS: ModelKind[] = ["chat", "image", "music"];
+const MM_GROUP_KEY: Record<ModelKind, TKey> = { chat: "mmGroupChat", image: "mmGroupImage", music: "mmGroupMusic" };
 /** The settings a model is loaded with, as one comparable string. */
 function loadSig(s: GenSettings, imagePath: string): string {
   return JSON.stringify([s.gpuLayers, s.contextLength || 0, s.speculative, imageLoadOptions(s, imagePath), musicLoadOptions(s)]);
@@ -258,19 +293,6 @@ const SEARCH_STOPPED = Symbol("search stopped");
 const SIDE_INPUT_CHARS = 1200;
 
 const URL_RE = /https?:\/\/[^\s)）】"'<>，。、]+/g;
-
-const SUGGESTIONS_ZH = [
-  "用简单的话解释什么是量子纠缠",
-  "帮我写一封礼貌专业的请假邮件",
-  "用 Python 实现快速排序并讲解思路",
-  "给我三个适合周末的短途旅行点子",
-];
-const SUGGESTIONS_EN = [
-  "Explain quantum entanglement in simple terms",
-  "Write a polite, professional time-off request email",
-  "Implement quicksort in Python and explain the idea",
-  "Give me three ideas for a weekend getaway",
-];
 
 /** System prompt for `/webdesign` mode — pushes the model to produce a single,
  *  polished, self-contained HTML UI (pairs with the in-app HTML preview). */
@@ -356,7 +378,16 @@ export default function App() {
   const [showKeys, setShowKeys] = useState(false);
   /** Typed into the model menu to find a model among many. */
   const [modelFilter, setModelFilter] = useState("");
+  // The menu's models as listed: those the filter keeps, by kind.
+  const menuGroups = useMemo(() => {
+    const f = modelFilter.trim().toLowerCase();
+    const kept = availableModels.filter((m) => !f || m.name.toLowerCase().includes(f) || (m.family ?? "").toLowerCase().includes(f));
+    return MM_KINDS.map((k) => [k, kept.filter((m) => (m.kind ?? "chat") === k)] as const).filter(([, l]) => l.length > 0);
+  }, [availableModels, modelFilter]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  /** The list as last rendered, for a reply's end, which outlives renders. */
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
   const [conversationId, setConversationId] = useState<string | null>(null);
   /** The conversation on screen, for a reply's callbacks that outlive a render. */
   const shownConvRef = useRef<string | null>(null);
@@ -524,6 +555,9 @@ export default function App() {
     });
   }, []);
   const [settings, setSettings] = useState<GenSettings>(loadSettings);
+  /** For callbacks that outlive a render (a finished stream, a studio job). */
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   // Settings → Sampling governs Code mode too — everything but temperature,
   // which Code keeps as its own (Settings → Code). The stop sequences end a
   // step where they end a reply, alongside the call closers.
@@ -551,7 +585,9 @@ export default function App() {
    *  once nothing is missing. */
   const [compFor, setCompFor] = useState<{ path: string; loadAfter: boolean } | null>(null);
   /** Open Settings on one of the image categories. */
-  const [settingsFocus, setSettingsFocus] = useState<"imageGen" | "imageModel" | "musicGen" | "musicModel" | null>(null);
+  const [settingsFocus, setSettingsFocus] = useState<CatId | null>(null);
+  /** A row of it to show, as ⌘K found it. */
+  const [settingsRow, setSettingsRow] = useState<string | null>(null);
   /** Where a dropped file goes in the studio (a reference picture). */
   const imageDropRef = useRef<((path: string) => void) | null>(null);
   const studio = useImageStudio({
@@ -560,12 +596,16 @@ export default function App() {
     notify: (kind, text) => showNotice(kind, text),
     stoppedText: t("imgStopped"),
     autoChain: !!model?.image?.edits && settings.imgAutoChain,
+    onFinished: (f) =>
+      tellDone({ kind: "image", id: f.sessionId ?? "" }, f.error ? t("notifyStudioFailed") : t("notifyImageDone"), f.error ?? f.prompt),
   });
   const music = useMusicStudio({
     active: musicMode,
     onBusy: setBusy,
     notify: (kind, text) => showNotice(kind, text),
     stoppedText: t("musStopped"),
+    onFinished: (f) =>
+      tellDone({ kind: "music", id: f.sessionId ?? "" }, f.error ? t("notifyStudioFailed") : t("notifyMusicDone"), f.error ?? f.prompt),
   });
   useEffect(() => {
     imageDropRef.current = imageMode
@@ -698,6 +738,11 @@ export default function App() {
    *  larger UI scale is the placeholder itself, wrapped, in a box too short
    *  for it. Re-measured on width changes too, not only on typing. */
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // The new conversation's four ideas: drawn again for each new one, and on
+  // asking for others (lib/suggestions).
+  const [ideas, setIdeas] = useState(() => drawSuggestions(4, Date.now()));
+  const redrawIdeas = () => setIdeas((cur) => drawSuggestions(4, Date.now() ^ (Math.random() * 1e9), cur));
+  const ideasFor = useRef<string | null>(null);
   useLayoutEffect(() => {
     const el = inputRef.current;
     const row = el?.parentElement;
@@ -771,6 +816,7 @@ export default function App() {
   onDlDoneRef.current = (name) => {
     void refreshModels();
     if (!showDownload && !showSetup) showNotice("info", t("dlDoneNotice", { name }));
+    tellDone({ kind: "store", id: "" }, t("notifyDlDone"), name);
   };
   const [deepLink, setDeepLink] = useState<{ repo: string; file?: string } | null>(null);
 
@@ -901,6 +947,10 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [convQuery, setConvQuery] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  // The versions a regenerate or an edit set aside, for the conversation they
+  // belong to: another conversation on screen has none of them.
+  const [branchState, setBranchState] = useState<{ conv: string | null; b: Branches }>({ conv: null, b: {} });
+  const branches = branchState.conv && branchState.conv === conversationId ? branchState.b : NO_BRANCHES;
   /** Selecting several conversations to delete them together. */
   const convSel = useMultiSelect();
   const [renameDraft, setRenameDraft] = useState("");
@@ -938,6 +988,47 @@ export default function App() {
   /** Where each chat was being read when it was left, if not at its end. */
   const readAt = useRef(new Map<string, number>());
   /** Note where the open chat is being read, before another one opens. */
+  /** Your messages in the open conversation, where they are drawn. */
+  const ownNodes = () => [...(scrollRef.current?.querySelectorAll<HTMLElement>(".msg.user[data-mid]") ?? [])];
+  /** Bring a message to the top of the view, a little below the edge, and
+   *  mark it a moment so the eye lands on it. Following the reply ends, as
+   *  a scroll of the user's own would end it. */
+  const jumpToMessage = (id: string) => {
+    const el = scrollRef.current;
+    const node = ownNodes().find((n) => n.dataset.mid === id) ?? el?.querySelector<HTMLElement>(`[data-mid="${CSS.escape(id)}"]`);
+    if (!el || !node) return;
+    followRef.current = false;
+    const top = el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - JUMP_MARGIN;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: Math.max(0, top), behavior: still ? "instant" : "smooth" });
+    node.classList.remove("msg-landed");
+    void node.offsetWidth;
+    node.classList.add("msg-landed");
+    window.setTimeout(() => node.classList.remove("msg-landed"), 1700);
+  };
+  /** Which of yours the view is at: the last to start above its upper third. */
+  const ownAt = (): string | null => {
+    const el = scrollRef.current;
+    const nodes = ownNodes();
+    if (!el || !nodes.length) return null;
+    const box = el.getBoundingClientRect();
+    // At the end, the last one in sight is the one being read.
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+    const line = atEnd ? box.bottom - 40 : box.top + el.clientHeight / 3;
+    let at = nodes[0];
+    for (const n of nodes) if (n.getBoundingClientRect().top <= line) at = n;
+    return at.dataset.mid ?? null;
+  };
+  /** ⌥↑ / ⌥↓: the one of yours before or after the view's top. */
+  const stepOwn = (dir: 1 | -1): boolean => {
+    const el = scrollRef.current;
+    const nodes = ownNodes();
+    if (!el || !nodes.length) return false;
+    const rel = (n: HTMLElement) => n.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    const hit = dir < 0 ? nodes.filter((n) => rel(n) < JUMP_MARGIN - 6).pop() : nodes.find((n) => rel(n) > JUMP_MARGIN + 6);
+    if (hit?.dataset.mid) jumpToMessage(hit.dataset.mid);
+    return true;
+  };
   const keepReadingPlace = () => {
     const el = scrollRef.current;
     if (!el || !conversationId) return;
@@ -1210,6 +1301,37 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A system notification clicked (src-tauri notify.rs): Chaty is already
+  // brought forward; open what it was about.
+  const notifyOpenRef = useRef<(tg: NotifyTarget) => void>(() => {});
+  notifyOpenRef.current = (tg) => {
+    if (tg.kind === "store") {
+      setShowDownload(true);
+    } else if (tg.kind === "code") {
+      setAppMode("code");
+      if (tg.id) codeActions.current?.openSession(tg.id);
+    } else if (tg.kind === "chat") {
+      setAppMode("chat");
+      if (tg.id && !studioMode) void openConversation(tg.id);
+    } else {
+      setAppMode("chat");
+      const st = tg.kind === "image" ? (imageMode ? studio : null) : musicMode ? music : null;
+      if (st && tg.id) void st.openSession(tg.id);
+    }
+  };
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    void listen<NotifyTarget>("notify-open", (e) => notifyOpenRef.current(e.payload)).then((u) => {
+      if (gone) u();
+      else off = u;
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
+
   // Keep the tray menu labels in sync with the UI language.
   useEffect(() => {
     setTrayLanguage(lang).catch(() => {});
@@ -1240,7 +1362,11 @@ export default function App() {
     side: () => void;
     find: () => boolean;
     keys: () => void;
-  }>({ newItem: () => {}, settings: () => {}, mode: () => {}, stop: null, side: () => {}, find: () => false, keys: () => {} });
+    /** ⌥↑ / ⌥↓ between your messages; false where there are none. */
+    own: (dir: 1 | -1) => boolean;
+    /** ⌃Tab / ⌃⇧Tab: the next or previous conversation in the sidebar. */
+    conv: (dir: 1 | -1) => boolean;
+  }>({ newItem: () => {}, settings: () => {}, mode: () => {}, stop: null, side: () => {}, find: () => false, keys: () => {}, own: () => false, conv: () => false });
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       const k = e.key.toLowerCase();
@@ -1250,6 +1376,22 @@ export default function App() {
         return;
       }
       const s = shortcutsRef.current;
+      // ⌃Tab, ⌃⇧Tab: down or up the sidebar's conversations, from anywhere
+      // (Ctrl on every system: ⌘Tab is the system's).
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
+        if (!document.querySelector(OVERLAYS) && s.conv(e.shiftKey ? -1 : 1)) e.preventDefault();
+        return;
+      }
+      // ⌥↑, ⌥↓: from one of your messages to the next — not while there is
+      // text to move through, where the keys are the field's own.
+      if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        const f = e.target as HTMLElement | null;
+        const field = f?.closest?.("input, textarea, select, [contenteditable]") as HTMLInputElement | HTMLTextAreaElement | null;
+        if (field && (!("value" in field) || field.value !== "" || !field.closest(".input-row"))) return;
+        if (document.querySelector(OVERLAYS)) return;
+        if (s.own(e.key === "ArrowUp" ? -1 : 1)) e.preventDefault();
+        return;
+      }
       // ⌘⇧F: the sidebar's search, from an open chat too.
       if ((IS_MACOS ? e.metaKey : e.ctrlKey) && e.shiftKey && !e.altKey && k === "f") {
         const box = [...document.querySelectorAll<HTMLInputElement>(".conv-search input")].find((el) => el.offsetParent);
@@ -2211,6 +2353,13 @@ export default function App() {
     }
   }
 
+  /** Something finished: a system notification, when Chaty is not in front
+   *  and the setting is on (Settings → General). */
+  function tellDone(target: NotifyTarget, title: string, body: string) {
+    if (!settingsRef.current.notifyDone) return;
+    void notifyDone(title, body, target);
+  }
+
   function showNotice(kind: "info" | "warn" | "error", text: string) {
     if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
     setNotice({ kind, text });
@@ -2756,9 +2905,10 @@ ${pdf ? ready : ""}
       // The last reply's numbers come back with the conversation — its context
       // ring included, after a restart too, whichever model is loaded now —
       // until its next reply replaces them.
-      const [stored, kept] = await Promise.all([
+      const [stored, kept, versions] = await Promise.all([
         getMessages(id),
         sessionStatsGet("chat", id).catch(() => ""),
+        conversationBranchesGet(id).catch(() => ""),
       ]);
       if (mine !== openSeq.current) return;
       let rows: UiMessage[] = stored.map((m) => ({
@@ -2786,6 +2936,7 @@ ${pdf ? ready : ""}
           : [...rows, live];
       }
       setMessages(rows);
+      setBranchState({ conv: id, b: parseBranches(versions) });
       swapDraft(id);
       setConversationId(id);
       let last: (GenStats & { nCtx?: number }) | null = null;
@@ -3583,6 +3734,12 @@ ${pdf ? ready : ""}
       } catch (e) {
         reportChatSaveFailure(convId, e);
       }
+      // Finished while Chaty was not in front: the system says so, and a
+      // click on it comes back here. Not for a reply stopped on purpose.
+      if (!gone && !turnStop.stopped && final.stats?.stopReason !== "cancelled" && acc.text.trim()) {
+        const title = conversationsRef.current.find((c) => c.id === convId)?.title || firstLine(text) || "Chaty";
+        tellDone({ kind: "chat", id: convId }, title, notePreview(acc.text) || t("notifyReplyDone"));
+      }
       // Saved: coming back to it now reads it from the conversation.
       if (chatRunRef.current === run) chatRunRef.current = null;
       setChatRun((r) => (r?.asstId === asstId ? null : r));
@@ -3679,7 +3836,10 @@ ${pdf ? ready : ""}
     if (!target || target.role !== "assistant") return;
     const history = messages.slice(0, index);
     if (!history.some((m) => m.role === "user")) return;
-    const newAsst: UiMessage = { id: target.id, role: "assistant", content: "" };
+    // The reply it replaces is kept as a version, and the new one gets an id
+    // of its own: versions further down are found by the ids in theirs.
+    keepVersions(conversationId, setAside(branches, messages, index));
+    const newAsst: UiMessage = { id: uid(), role: "assistant", content: "" };
     setMessages([...history, newAsst]);
     try {
       await replaceMessages(
@@ -3700,7 +3860,8 @@ ${pdf ? ready : ""}
     if (busy || sendingRef.current || codeRunRef.current || !model || !conversationId || !txt) return;
     const target = messages[index];
     if (!target || target.role !== "user") return;
-    const editedUser: UiMessage = { id: target.id, role: "user", content: txt, images: target.images };
+    keepVersions(conversationId, setAside(branches, messages, index));
+    const editedUser: UiMessage = { id: uid(), role: "user", content: txt, images: target.images };
     const asstMsg: UiMessage = { id: uid(), role: "assistant", content: "" };
     const history = [...messages.slice(0, index), editedUser];
     setMessages([...history, asstMsg]);
@@ -3714,6 +3875,31 @@ ${pdf ? ready : ""}
       console.error(e);
     }
     await streamAssistant(history, asstMsg.id, conversationId, { freshConv: false });
+  }
+
+  /** Keep a conversation's versions, on screen and on disk. */
+  function keepVersions(convId: string, b: Branches) {
+    setBranchState({ conv: convId, b });
+    conversationBranchesSet(convId, serializeBranches(b)).catch((e) => console.error(e));
+  }
+
+  /** Turn the conversation to version `k` of the turn at `index`. */
+  async function turnToVersion(index: number, k: number) {
+    if (busy || sendingRef.current || codeRunRef.current || !conversationId) return;
+    const out = switchVersion(branches, messages, index, k);
+    if (!out) return;
+    const convId = conversationId;
+    setEditingId(null);
+    setMessages(out.msgs);
+    keepVersions(convId, out.branches);
+    try {
+      await replaceMessages(
+        convId,
+        out.msgs.map((m) => ({ id: m.id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model })),
+      );
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   async function handleStop() {
@@ -3872,7 +4058,23 @@ ${pdf ? ready : ""}
         (c) => c.title.toLowerCase().includes(q) || contentMatches.has(c.id),
       )
     : conversations;
-  convSel.order((q ? visibleConvs : recencyGroups(visibleConvs).flatMap((g) => g.items)).map((c) => c.id));
+  // The sidebar's conversations top to bottom, as drawn.
+  const sideOrder = (q ? visibleConvs : recencyGroups(visibleConvs).flatMap((g) => g.items)).map((c) => c.id);
+  convSel.order(sideOrder);
+  // Back to a new conversation from one: four other ideas.
+  useEffect(() => {
+    if (ideasFor.current && !conversationId) redrawIdeas();
+    ideasFor.current = conversationId;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId]);
+  // Your messages in the open conversation, a line each: the title's outline.
+  const outlineItems: OutlineItem[] = messages
+    .filter((m) => m.role === "user")
+    .map((m) => ({
+      id: m.id,
+      text: firstLine(m.content),
+      images: m.images?.length ?? 0,
+    }));
 
   // Command-palette actions: static commands + load-model + jump-to-conversation.
   // The image studio keeps only what applies to it (no chat/code mode, no
@@ -3882,63 +4084,63 @@ ${pdf ? ready : ""}
     // Code mode's "New" is a new Code session: a new chat behind it changed
     // nothing that could be seen.
     appMode === "code" && !studioMode
-      ? { id: "new", label: t("cmNewSession"), hint: `${MOD}N`, keywords: "new session 新会话 新建", run: () => codeActions.current?.newSession() }
-      : { id: "new", label: imageMode ? t("imgNew") : musicMode ? t("musNew") : t("newChat"), hint: `${MOD}N`, keywords: "new chat 新对话 新建", run: handleNewChat },
+      ? { id: "new", icon: "plus", group: "action" as const, label: t("cmNewSession"), hint: `${MOD}N`, keywords: "new session 新会话 新建", run: () => codeActions.current?.newSession() }
+      : { id: "new", icon: "plus", group: "action" as const, label: imageMode ? t("imgNew") : musicMode ? t("musNew") : t("newChat"), hint: `${MOD}N`, keywords: "new chat 新对话 新建", run: handleNewChat },
     {
-      id: "mode",
+      id: "mode", icon: appMode === "code" ? "chat" : "code", group: "action" as const,
       label: appMode === "code" ? t("cmdkGoChat") : t("cmdkGoCode"),
       hint: `${MOD}${appMode === "code" ? "1" : "2"}`,
       keywords: "code chat mode agent 切换 模式 编码",
       run: () => setAppMode((m) => (m === "code" ? "chat" : "code")),
     },
     {
-      id: "settings",
+      id: "settings", icon: "gear", group: "action" as const,
       label: t("settingsTitle"),
       hint: `${MOD},`,
       keywords: "settings 设置 偏好",
       run: () => setShowSettings(true),
     },
     {
-      id: "keys",
+      id: "keys", icon: "keyboard", group: "action" as const,
       label: t("skTitle"),
       hint: `${MOD}/`,
       keywords: "shortcuts keyboard keys 快捷键 键盘",
       run: () => setShowKeys(true),
     },
     {
-      id: "side",
+      id: "side", icon: "sidebar", group: "action" as const,
       label: sideHidden ? t("sideShow") : t("sideHide"),
       hint: `${MOD}\\`,
       keywords: "sidebar 侧栏 隐藏 显示 focus",
       run: toggleSide,
     },
     {
-      id: "download",
+      id: "download", icon: "download", group: "action" as const,
       label: t("dlTitle"),
       keywords: "download model 下载 模型",
       run: () => setShowDownload(true),
     },
-    { id: "live", label: t("cmdkLive"), keywords: "voice live 语音", run: () => void openLive() },
+    { id: "live", icon: "mic", group: "action" as const, label: t("cmdkLive"), keywords: "voice live 语音", run: () => void openLive() },
     {
-      id: "kb",
+      id: "kb", icon: "book", group: "action" as const,
       label: ragEnabled ? t("cmdkKbOff") : t("cmdkKbOn"),
       keywords: "knowledge base rag 知识库",
       run: () => setRagEnabled((v) => !v),
     },
     {
-      id: "web",
+      id: "web", icon: "globe", group: "action" as const,
       label: webEnabled ? t("cmdkWebOff") : t("cmdkWebOn"),
       keywords: "web search 联网 搜索",
       run: () => setWebEnabled(!webEnabled),
     },
     {
-      id: "models-dir",
+      id: "models-dir", icon: "folder", group: "action" as const,
       label: t("openModelsDir"),
       keywords: "models folder 模型 文件夹",
       run: () => openModelsFolder(),
     },
     {
-      id: "data-dir",
+      id: "data-dir", icon: "folder", group: "action" as const,
       label: t("openDataDir"),
       keywords: "data folder backup 数据 备份",
       run: () => void openDataDir().catch(console.error),
@@ -3946,7 +4148,7 @@ ${pdf ? ready : ""}
     ...(model
       ? [
           {
-            id: "eject",
+            id: "eject", icon: "eject", group: "action" as const,
             label: t("ejectModel"),
             keywords: "eject unload 卸载",
             run: () => void handleEject(),
@@ -3957,6 +4159,8 @@ ${pdf ? ready : ""}
       .filter((m) => m.path !== model?.path)
       .map((m) => ({
         id: `model:${m.path}`,
+        icon: "cube",
+        group: "model" as const,
         label: t("cmdkLoadModel", { name: m.name.replace(/\.gguf$/i, "") }),
         hint: m.sizeMb ? fmtGbFromMb(m.sizeMb) : undefined,
         keywords: `model 模型 ${m.name}`,
@@ -3965,7 +4169,7 @@ ${pdf ? ready : ""}
     ...(imageMode
       ? [
           {
-            id: "image-settings",
+            id: "image-settings", icon: "gear", group: "action" as const,
             label: t("setCatImageGen"),
             keywords: "image settings 生图 参数",
             run: () => {
@@ -3975,6 +4179,8 @@ ${pdf ? ready : ""}
           },
           ...studio.sessions.map((s) => ({
             id: `img:${s.id}`,
+            icon: "image",
+            group: "chat" as const,
             label: s.title,
             hint: t("imgCmdkHint"),
             keywords: `image session 生图 会话 ${s.title}`,
@@ -3984,7 +4190,7 @@ ${pdf ? ready : ""}
       : musicMode
       ? [
           {
-            id: "music-settings",
+            id: "music-settings", icon: "gear", group: "action" as const,
             label: t("setCatMusicGen"),
             keywords: "music settings 音乐 参数",
             run: () => {
@@ -3994,6 +4200,8 @@ ${pdf ? ready : ""}
           },
           ...music.sessions.map((s) => ({
             id: `mus:${s.id}`,
+            icon: "music",
+            group: "chat" as const,
             label: s.title,
             hint: t("musCmdkHint"),
             keywords: `music session 音乐 会话 ${s.title}`,
@@ -4002,6 +4210,8 @@ ${pdf ? ready : ""}
         ]
       : conversations.map((c) => ({
           id: `conv:${c.id}`,
+          icon: "chat",
+          group: "chat" as const,
           label: c.title,
           hint: t("cmdkChatHint"),
           keywords: `chat conversation 对话 ${c.title}`,
@@ -4012,6 +4222,24 @@ ${pdf ? ready : ""}
           },
         }))),
   ].filter((c) => !(studioMode && chatOnly.has(c.id)));
+  // ⌘K finds settings too, and goes to them.
+  const settingsMode = imageMode ? "image" : musicMode ? "music" : "chat";
+  const paletteSettings = useCallback(
+    (q: string): Command[] =>
+      searchSettings(q, lang, settingsCatGroups(settingsMode).flat(), (c) => t(CAT_LABEL_KEY[c])).map((h, i) => ({
+        id: `set:${h.cat}:${h.label}:${i}`,
+        icon: "gear",
+        group: "setting" as const,
+        label: h.label ? `${t(CAT_LABEL_KEY[h.cat])} › ${h.label}` : t(CAT_LABEL_KEY[h.cat]),
+        run: () => {
+          setSettingsFocus(h.cat as CatId);
+          setSettingsRow(h.label || null);
+          setShowSettings(true);
+        },
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lang, settingsMode],
+  );
   shortcutsRef.current = {
     side: toggleSide,
     keys: () => setShowKeys((v) => !v),
@@ -4025,13 +4253,21 @@ ${pdf ? ready : ""}
     settings: () => setShowSettings(true),
     mode: (m) => setAppMode(m),
     stop: streamingId && appMode === "chat" && !studioMode && chatHere ? () => void handleStop() : null,
+    own: (dir) => appMode === "chat" && !studioMode && !!conversationId && stepOwn(dir),
+    conv: (dir) => {
+      if (appMode !== "chat" || studioMode || !sideOrder.length) return false;
+      const i = conversationId ? sideOrder.indexOf(conversationId) : -1;
+      const next = sideOrder[i < 0 ? (dir > 0 ? 0 : sideOrder.length - 1) : (i + dir + sideOrder.length) % sideOrder.length];
+      if (next && next !== conversationId) void openConversation(next);
+      return true;
+    },
   };
 
   return (
     <CanvasOpenContext.Provider value={openInCanvas}>
     <CodeCollapseContext.Provider value={settings.chatCollapseCode}>
     <div className="app">
-      <CommandPalette open={showCmdk} onClose={() => setShowCmdk(false)} commands={commands} />
+      <CommandPalette open={showCmdk} onClose={() => setShowCmdk(false)} commands={commands} searchSettings={paletteSettings} />
       <Exit>{showKeys && <ShortcutsSheet mac={IS_MACOS} onClose={() => setShowKeys(false)} />}</Exit>
       <CanvasPanel
         open={canvasOpen}
@@ -4101,6 +4337,7 @@ ${pdf ? ready : ""}
         allowedCommands={settings.codeAllowedCommands}
         sendKey={settings.sendKey}
         autoTitle={settings.autoTitle}
+        onNotify={(sid, title, body) => tellDone({ kind: "code", id: sid }, title, body)}
         engineHeld={busy ? "chat" : loadingModel ? "load" : null}
         onActivity={setCodeAct}
         onGoChat={() => {
@@ -4347,13 +4584,34 @@ ${pdf ? ready : ""}
                   </button>
                 )}
                 {model && (
-                  <div className="suggestions">
-                    {(lang === "zh" ? SUGGESTIONS_ZH : SUGGESTIONS_EN).map((s) => (
-                      <button key={s} className="suggestion" onClick={() => setInput(s)}>
-                        {s}
-                      </button>
-                    ))}
-                  </div>
+                  <>
+                    <div className="suggestions">
+                      {ideas.map((s, i) => (
+                        <button
+                          key={`${s.en}|${i}`}
+                          className="suggestion"
+                          onClick={() => {
+                            // Into the box to be sent or changed, with the caret at its end.
+                            const text = s[lang];
+                            setInput(text);
+                            requestAnimationFrame(() => {
+                              const box = inputRef.current;
+                              if (!box) return;
+                              box.focus();
+                              box.setSelectionRange(text.length, text.length);
+                            });
+                          }}
+                        >
+                          <span className="suggestion-kind">{t(SUGGEST_KIND_KEY[s.kind])}</span>
+                          <span className="suggestion-text">{s[lang]}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <button type="button" className="suggestions-more" onClick={redrawIdeas}>
+                      <Icon name="refresh" size={12} strokeWidth={1.9} />
+                      {t("sgMore")}
+                    </button>
+                  </>
                 )}
                 <button
                   className="cmdk-hint-chip"
@@ -4368,7 +4626,7 @@ ${pdf ? ready : ""}
             ) : (
               messages.map((m, i) =>
                 m.role === "assistant" ? (
-                  <div key={m.id} className="msg assistant">
+                  <div key={m.id} className="msg assistant" data-mid={m.id}>
                     <AssistantMessage
                       content={m.content}
                       streaming={streamingId === m.id}
@@ -4381,6 +4639,12 @@ ${pdf ? ready : ""}
                     />
                     {m.sources && m.sources.length > 0 && <Sources sources={m.sources} />}
                     <div className="msg-foot">
+                    {(() => {
+                      const v = versionAt(branches, messages, i);
+                      return v ? (
+                        <VersionNav at={v.at} n={v.n} disabled={busy || !!codeAct.run} onTurn={(k) => void turnToVersion(i, k)} />
+                      ) : null;
+                    })()}
                     {streamingId !== m.id && m.content.trim() && (
                       <div className="msg-actions">
                         <button
@@ -4423,7 +4687,7 @@ ${pdf ? ready : ""}
                     </div>
                   </div>
                 ) : (
-                  <div key={m.id} className="msg user">
+                  <div key={m.id} className="msg user" data-mid={m.id}>
                     {editingId === m.id ? (
                       <div className="edit-box">
                         <textarea
@@ -4472,7 +4736,13 @@ ${pdf ? ready : ""}
                           )}
                           <UserText content={m.content} expandLabel={t("expandAll")} collapseLabel={t("collapseText")} />
                         </div>
-                        <div className="user-actions">
+                        {(() => {
+                          const v = versionAt(branches, messages, i);
+                          return (
+                        <div className={`user-actions${v ? " has-versions" : ""}`}>
+                          {v && (
+                            <VersionNav at={v.at} n={v.n} disabled={busy || !!codeAct.run} onTurn={(k) => void turnToVersion(i, k)} />
+                          )}
                           <UserCopy content={m.content} title={t("copyMsg")} />
                           {!busy && (
                             <button
@@ -4489,6 +4759,8 @@ ${pdf ? ready : ""}
                             </button>
                           )}
                         </div>
+                          );
+                        })()}
                       </>
                     )}
                   </div>
@@ -5084,11 +5356,21 @@ ${pdf ? ready : ""}
               : musicMode
                 ? music.session?.title ?? ""
                 : conversations.find((c) => c.id === conversationId)?.title ?? "";
-            // The whole of a long title on hover: the row cuts it short.
-            return (
+            // A conversation's title opens what you said in it (ConvOutline).
+            return studioMode ? (
+              // The whole of a long title on hover: the row cuts it short.
               <div className="tb-title" data-tauri-drag-region title={title || undefined}>
                 {title}
               </div>
+            ) : (
+              <ConvOutline
+                key={conversationId ?? ""}
+                title={title}
+                items={outlineItems}
+                whereAmI={ownAt}
+                onPick={jumpToMessage}
+                keysHint={IS_MACOS ? "⌥↑ ⌥↓" : "Alt+↑ Alt+↓"}
+              />
             );
           })()
         )}
@@ -5151,9 +5433,8 @@ ${pdf ? ready : ""}
                     onChange={(e) => setModelFilter(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !imeEnter(e)) {
-                        const f = modelFilter.trim().toLowerCase();
-                        const hit = availableModels.find((m) => m.path !== model?.path && (!f || m.name.toLowerCase().includes(f)));
-                        if (hit && f && !engineBusy) switchModel(hit.path);
+                        const hit = menuGroups.flatMap(([, l]) => l).find((m) => m.path !== model?.path);
+                        if (hit && modelFilter.trim() && !engineBusy) switchModel(hit.path);
                       } else if (e.key === "Escape") {
                         e.stopPropagation();
                         if (modelFilter) setModelFilter("");
@@ -5183,72 +5464,79 @@ ${pdf ? ready : ""}
               <div className="model-menu-list">
                 {availableModels.length === 0 ? (
                   <div className="model-menu-empty">{t("noModelsFound")}</div>
-                ) : !availableModels.some((m) => m.name.toLowerCase().includes(modelFilter.trim().toLowerCase())) ? (
+                ) : menuGroups.length === 0 ? (
                   <div className="model-menu-empty">{t("modelFilterNone")}</div>
                 ) : (
-                  availableModels.filter((m) => m.name.toLowerCase().includes(modelFilter.trim().toLowerCase())).map((m) => {
-                    const active = model?.path === m.path;
-                    return (
-                      <div
-                        key={m.path}
-                        className={`model-menu-item ${active ? "active" : ""}`}
-                      >
-                        <button
-                          className="mm-pick"
-                          onClick={() => switchModel(m.path)}
-                          disabled={engineBusy}
-                          title={m.path}
-                        >
-                          {/* As the chip names it: the file's extension says nothing the list doesn't. */}
-                          <span className="mm-name">{m.name.replace(/\.gguf$/i, "")}</span>
-                          {m.format === "mlx" ? (
-                            <span className="mm-fmt" title={t("mlxBadgeTip")}>
-                              MLX
-                            </span>
-                          ) : null}
-                          {m.mmproj || m.vision ? (
-                            <span className="mm-vision" title={t("visionBadgeTip")}>
-                              {t("visionBadge")}
-                            </span>
-                          ) : null}
-                          {m.kind === "image" ? (
-                            <span className="mm-img" title={m.family ? `${t("imageBadgeTip")} · ${m.family}` : t("imageBadgeTip")}>
-                              {t("imageBadge")}
-                            </span>
-                          ) : null}
-                          {m.kind === "image" && (m.missing ?? []).some((role) => !settings.imgComponents[m.path]?.[role]) ? (
-                            <span className="mm-warn" title={t("imgMissingBadgeTip")}>!</span>
-                          ) : null}
-                          {m.kind === "music" ? (
-                            <span className="mm-img mm-music" title={m.family ? `${t("musicBadgeTip")} · ${m.family}` : t("musicBadgeTip")}>
-                              {t("musicBadge")}
-                            </span>
-                          ) : null}
-                          {m.kind === "music" && (m.missing ?? []).length > 0 ? (
-                            <span className="mm-warn" title={t("musMissingBadgeTip")}>!</span>
-                          ) : null}
-                          {m.sizeMb ? (
-                            <span className="mm-size">{fmtGbFromMb(m.sizeMb)}</span>
-                          ) : null}
-                        </button>
-                        <span className="mm-trail">
-                          {active ? (
-                            <Icon name="check" size={13} strokeWidth={2.1} className="mm-check" />
-                          ) : (
+                  menuGroups.map(([kind, list]) => (
+                    <div key={kind} className="mm-group" role="group" aria-label={menuGroups.length > 1 ? t(MM_GROUP_KEY[kind]) : undefined}>
+                      {/* What a model is for is said once, over its kind, when the
+                          folder holds more than one kind; not on every row. */}
+                      {menuGroups.length > 1 ? <div className="mm-group-head">{t(MM_GROUP_KEY[kind])}</div> : null}
+                      {list.map((m) => {
+                        const active = model?.path === m.path;
+                        return (
+                          <div
+                            key={m.path}
+                            className={`model-menu-item ${active ? "active" : ""}`}
+                          >
                             <button
-                              className="mm-del"
-                              onClick={() => void handleDeleteModel(m)}
-                              disabled={busy}
-                              title={t("deleteModelFile")}
-                              aria-label={t("deleteModelFile")}
+                              className="mm-pick"
+                              onClick={() => switchModel(m.path)}
+                              disabled={engineBusy}
+                              title={m.path}
                             >
-                              <Icon name="x" size={11} strokeWidth={2.2} />
+                              {/* As the chip names it: the file's extension says nothing the list doesn't. */}
+                              <span className="mm-name">{m.name.replace(/\.gguf$/i, "")}</span>
+                              {m.format === "mlx" ? (
+                                <span className="mm-fmt" title={t("mlxBadgeTip")}>
+                                  MLX
+                                </span>
+                              ) : null}
+                              {m.mmproj || m.vision ? (
+                                <span className="mm-vision" title={t("visionBadgeTip")}>
+                                  {t("visionBadge")}
+                                </span>
+                              ) : null}
+                              {m.kind === "image" && menuGroups.length < 2 ? (
+                                <span className="mm-img" title={m.family ? `${t("imageBadgeTip")} · ${m.family}` : t("imageBadgeTip")}>
+                                  {t("imageBadge")}
+                                </span>
+                              ) : null}
+                              {m.kind === "image" && (m.missing ?? []).some((role) => !settings.imgComponents[m.path]?.[role]) ? (
+                                <span className="mm-warn" title={t("imgMissingBadgeTip")}>!</span>
+                              ) : null}
+                              {m.kind === "music" && menuGroups.length < 2 ? (
+                                <span className="mm-img mm-music" title={m.family ? `${t("musicBadgeTip")} · ${m.family}` : t("musicBadgeTip")}>
+                                  {t("musicBadge")}
+                                </span>
+                              ) : null}
+                              {m.kind === "music" && (m.missing ?? []).length > 0 ? (
+                                <span className="mm-warn" title={t("musMissingBadgeTip")}>!</span>
+                              ) : null}
+                              {m.sizeMb ? (
+                                <span className="mm-size">{fmtGbFromMb(m.sizeMb)}</span>
+                              ) : null}
                             </button>
-                          )}
-                        </span>
-                      </div>
-                    );
-                  })
+                            <span className="mm-trail">
+                              {active ? (
+                                <Icon name="check" size={13} strokeWidth={2.1} className="mm-check" />
+                              ) : (
+                                <button
+                                  className="mm-del"
+                                  onClick={() => void handleDeleteModel(m)}
+                                  disabled={busy}
+                                  title={t("deleteModelFile")}
+                                  aria-label={t("deleteModelFile")}
+                                >
+                                  <Icon name="x" size={11} strokeWidth={2.2} />
+                                </button>
+                              )}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))
                 )}
               </div>
               <div className="model-menu-actions">
@@ -5431,6 +5719,7 @@ ${pdf ? ready : ""}
             onClose={() => {
               setShowSettings(false);
               setSettingsFocus(null);
+              setSettingsRow(null);
             }}
             mode={imageMode ? "image" : musicMode ? "music" : "chat"}
             imageModel={imageMode ? model : null}
@@ -5446,6 +5735,7 @@ ${pdf ? ready : ""}
             }
             onMusicHistoryCleared={music.cleared}
             focusCat={settingsFocus}
+            focusRow={settingsRow}
             onManageComponents={
               // An MLX image model's folder holds all of its parts.
               imageMode && model && model.image?.engine !== "mlx"
