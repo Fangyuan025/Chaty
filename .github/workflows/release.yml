@@ -381,34 +381,34 @@ jobs:
           files: dist/*
           generate_release_notes: true
           body: |
-            ## Qwen4
+            ## Every answer kept
 
-            Qwen4 35B-A3B runs on llama.cpp and MLX, with its three rungs of thinking — it starts at
-            high, as its makers set it, until you pick another — and its tool calls in Code mode; on
-            llama.cpp it reads pictures too. Set up for me offers it sized by the memory it takes
-            rather than by its download, and a Mac with 48 GB opens it with a context of 486,144
-            tokens. The bundled llama.cpp moves to upstream b12973, which reads it.
+            Regenerate keeps the answer it replaces: ‹ 1 / 2 › under the reply turns between them.
+            Editing a question keeps the first version and everything said after it, to come back
+            to as it was.
 
-            ## Fixes
+            ## Told when it's done
 
-            Speculative decoding gives the reply it promises: on a GGUF model a guess the model had
-            turned down was taken for one it accepted, and replies came out with words missing or
-            said twice. The speed shown is the speed of the reply: Code mode's running figure, and
-            llama.cpp's own with speculative decoding off, counted the wait for the prompt too, and
-            with it on the figure leapt from about 28 to 50 at every step's end. A model downloaded in parts, or a second quantization beside the first, reads pictures
-            again: its vision encoder was left unpaired. A Mac's automatic context counts only what
-            goes on the GPU — the per-layer tables of Gemma 4's E models and Qwen4 stay on the CPU,
-            and a vision encoder, which does not, is now counted. Windows and Linux size a model in
-            parts by all of its parts. Each rung of thinking is offered once, and a model starts at
-            its own rung until you pick one. A model's parameters are counted as its makers count
-            them: Qwen4 35B-A3B no longer shows 56 B, nor Gemma 4 E4B 7.5 B. Code mode says
-            whether a failed command's fault is in the code or in the command, and answers GNU's
-            `sed -i` with the form a Mac takes. A call with its arguments wrapped once more runs,
-            and a call opened again and again without closing is stopped and sampled anew rather
-            than left to run four minutes to the token limit; an answer that only says what it is
-            about to do is sent back to do it. MLX changes only the lines it adds to a model's
-            config, so a folder shared with mlx-lm keeps loading there. Image engine updates come
-            again, built on stable-diffusion.cpp's new way of reporting progress and previews.
+            Switch to another app while a reply is written, a Code turn works, a picture or a piece
+            of music is made or a model downloads, and a system notification says when it is done —
+            or, in Code, when the turn waits on your approval or answer. Click it to go back to that
+            conversation. Settings → General → Notify when done turns it off.
+
+            ## Finding your way
+
+            Settings can be searched, in either language, from the settings panel and from the
+            command palette, which now lists actions, models, recent conversations and settings in
+            groups. Click a conversation's title for the outline of what you said in it and go back
+            to any of it; ⌥↑ and ⌥↓ step through your messages, Ctrl+Tab through the sidebar. The
+            model menu is grouped by kind — chat, image, music.
+
+            ## Smaller things
+
+            Button tips come in under half a second, in the theme's colours rather than the
+            system's. A new conversation suggests four things drawn from twenty-six, with Other
+            ideas for four more. A model that only thinks — Qwen3's Thinking releases, QwQ,
+            DeepSeek-R1's distills — shows thinking as Always on instead of a switch that did
+            nothing.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

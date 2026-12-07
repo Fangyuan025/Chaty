@@ -1,5 +1,76 @@
 # Changelog
 
+## v2.4.6 — Second thoughts (2026-12-07)
+
+### Every answer kept
+
+- **A regenerated answer keeps the one it replaced.** Regenerate used to
+  throw the old answer away; now both stay, with ‹ 1 / 2 › under the reply
+  to turn between them. Editing a question keeps the first version too, and
+  with it everything said after it: turn back, and the rest of that
+  conversation comes back as it was. Versions inside versions are kept with
+  the version they are in, up to 24 for one turn; they are saved with the
+  conversation, and a reply stopped before its first word is not kept.
+
+### Told when it's done
+
+- **A notification when the work is done.** Switch to another app while a
+  long reply is written, a Code turn works, a picture or a piece of music is
+  made or a model downloads, and Chaty says so when it is done: the
+  conversation's title and the reply's first words, or what the turn changed
+  and said. Click it and Chaty comes back to that conversation, session or
+  picture. A Code turn that waits on you — a change to approve, a folder
+  outside the workspace, a question — says that as soon as it waits. Nothing
+  is sent while Chaty is in front, and a reply you stopped says nothing. The
+  system asks once whether Chaty may send them; **Settings → General → Notify
+  when done** turns them off.
+
+### Finding your way
+
+- **Search settings.** The settings panel has a search box over its
+  categories: type a word in either language — *temperature*, 温度, *send* —
+  and it lists the settings that match, with their category; Enter or a
+  click opens the category and marks the setting a moment.
+- **The command palette finds settings too**, and lists what it offers in
+  groups — actions, models, recent conversations, settings — each with its
+  icon. Typing *repeat* and Enter opens Sampling at the repeat penalty.
+- **A conversation's outline.** Click its title at the top to see what you
+  said in it, a line each, and click one to go back to it; the one you are
+  reading is marked. ⌥↑ and ⌥↓ (Alt on Windows and Linux) go from one of
+  your messages to the next without it.
+- **Ctrl+Tab and Ctrl+Shift+Tab** go to the next and previous conversation
+  in the sidebar, as they go between tabs in a browser.
+- **The model menu is grouped** by what a model is for — chat, image,
+  music — when the folder holds more than one kind.
+
+### Smaller things
+
+- **Tips come quickly and in the app's look.** What a button does showed in
+  the system's tooltip, a second or more after the pointer stopped and in
+  the system's colours whatever the theme; it now shows after under half a
+  second, at once as the pointer moves along a row of buttons, in the
+  theme's colours.
+- **New conversations suggest something new.** Four ideas are drawn from
+  twenty-six, each of a different kind — explain, write, code, plan, think,
+  learn — drawn again for each new conversation, with **Other ideas** for
+  another four. Picking one puts it in the box with the cursor at its end.
+- **A model that only thinks keeps thinking on.** Qwen3's Thinking
+  releases, Qwen3-VL Thinking, QwQ, DeepSeek-R1's distills and others like
+  them were trained only to think: their chat template opens a thought for
+  every reply and has no way not to. Thinking off did nothing on QwQ, and
+  Qwen3-VL 30B-A3B Thinking thought anyway on one question in three. On such
+  a model the thinking switch now reads **Always**, Code mode's **Off** is
+  set aside, and a reply or a Code turn is asked for with thinking on; every
+  other model keeps the setting you left it at. Chaty tells these models
+  apart by what their template does when asked not to think, not by their
+  names.
+- **A model that thinks with thinking off no longer answers with its
+  thought.** Thinking off gives the model an empty thought to skip; a model
+  that thinks on after it closes the thought itself, and everything it
+  thought was shown as the answer, copied with it, exported with it and sent
+  back to it as what it had said. That thought is now left out of all four,
+  as it is in Code mode.
+
 ## v2.4.5 — Room to think (2026-12-04)
 
 ### Qwen4
