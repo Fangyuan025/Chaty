@@ -71,7 +71,7 @@ import {
   messageTokens,
   rawMessageTokens,
 } from "./ctxBudget";
-import { normalizeChannels, withoutToolCallSpans } from "./voiceText";
+import { dropOrphanThought, normalizeChannels, withoutToolCallSpans } from "./voiceText";
 import { asksAboutThePast, jitHintFor, missingArgLadder, type HintKey } from "./jitHints";
 import {
   argsExample,
@@ -472,15 +472,9 @@ export function stripThink(raw: string): string {
   // same normalization chat mode applies before parsing. A generation can
   // carry several think blocks (a runaway that re-opens its thought channel),
   // and a trailing unclosed block (EOS mid-thought) is reasoning, not answer.
-  let s = normalizeChannels(raw);
-  const o = s.indexOf("<think>");
-  const c0 = s.indexOf("</think>");
-  if (c0 !== -1 && (o === -1 || c0 < o)) {
-    // Orphan close: reasoning streamed without an opening tag (pre-open-trained
-    // models) — everything before the close is reasoning.
-    s = s.slice(c0 + "</think>".length);
-  }
-  return s
+  // Orphan close: reasoning streamed without an opening tag — everything
+  // before the close is reasoning.
+  return dropOrphanThought(normalizeChannels(raw))
     .replace(/<think>[\s\S]*?<\/think>/g, "")
     .replace(/<think>[\s\S]*$/, "")
     .replace(/<\/?think>/g, "");

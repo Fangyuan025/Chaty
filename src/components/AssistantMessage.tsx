@@ -4,7 +4,7 @@ import { Markdown, StreamingContext } from "./Markdown";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
 import { PrefillRing } from "./PrefillRing";
-import { normalizeChannels, withoutToolCallSpans } from "../lib/voiceText";
+import { dropOrphanThought, normalizeChannels, withoutToolCallSpans } from "../lib/voiceText";
 import { parseThinking } from "../lib/reasoning";
 
 const SOURCE_RE = /[【[（(]\s*来源\s*[\d０-９,，、\s]+[】\])）]/g;
@@ -98,7 +98,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   // and any stray tags so a buggy/empty panel can never appear.
   if (hideThinking) {
     const answer = prepareCitations(
-      normalizeChannels(withoutToolCallSpans(content))
+      dropOrphanThought(normalizeChannels(withoutToolCallSpans(content)))
         .replace(/<think>[\s\S]*?<\/think>/g, "")
         .replace(/<think>[\s\S]*$/, "")
         .replace(/<\/?think>/g, ""),

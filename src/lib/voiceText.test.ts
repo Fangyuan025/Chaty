@@ -141,6 +141,14 @@ describe("stripThink / answerOnly on channel input", () => {
     ).toBe("mid");
   });
 
+  // A thinking-only model given thinking-off's empty thought thinks on after
+  // it: the reply starts in the thought and closes it with no opener.
+  it("stripThink drops a thought that came without its opening tag", () => {
+    expect(stripThink("Three sentences, then.\n</think>\n\n1. The Moon orbits Earth.")).toBe("1. The Moon orbits Earth.");
+    expect(stripThink("plan</think>answer<think>again</think> more")).toBe("answer more");
+    expect(stripThink("<think>a</think>b</think>c")).toBe("bc");
+  });
+
   it("answerOnly never reads a re-opened thought aloud", () => {
     expect(
       answerOnly("<|channel>thought\na<channel|>speak this<|channel>thought\nnot this"),

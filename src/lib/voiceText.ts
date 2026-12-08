@@ -232,10 +232,22 @@ export function normalizeChannels(s: string): string {
   return out;
 }
 
+/** Reasoning that came without its opening tag ends at a `</think>` before
+ *  any `<think>`, and all of it before that close is reasoning: a model that
+ *  thinks whatever it is asked, given the empty thought of thinking-off
+ *  (`<think>\n\n</think>`), thinks on after it and closes the thought again;
+ *  so does one trained on a prompt that opens the thought, given one that
+ *  does not. */
+export function dropOrphanThought(s: string): string {
+  const open = s.indexOf("<think>");
+  const close = s.indexOf("</think>");
+  return close !== -1 && (open === -1 || close < open) ? s.slice(close + "</think>".length) : s;
+}
+
 /** Strip `<think>` reasoning and inline source markers; trim. A trailing
  *  unclosed block (generation cut mid-thought) is reasoning too — dropped. */
 export function stripThink(s: string): string {
-  return normalizeChannels(s)
+  return dropOrphanThought(normalizeChannels(s))
     .replace(/<think>[\s\S]*?<\/think>/g, "")
     .replace(/<think>[\s\S]*$/, "")
     .replace(/<\/?think>/g, "")

@@ -12,7 +12,7 @@ import {
   webResearch,
   type ChatMessage,
 } from "./ipc";
-import { normalizeChannels } from "./voiceText";
+import { dropOrphanThought, normalizeChannels } from "./voiceText";
 
 export interface DRSource {
   n: number;
@@ -60,7 +60,7 @@ function stripThink(s: string): string {
   // normalizeChannels first: Gemma 4 / Harmony emit channel-style reasoning
   // markers, and a bare regex would leak them into the report. A trailing
   // unclosed thought (cut generation) is reasoning too.
-  return normalizeChannels(s)
+  return dropOrphanThought(normalizeChannels(s))
     .replace(/<think>[\s\S]*?<\/think>/g, "")
     .replace(/<think>[\s\S]*$/, "")
     .replace(/<\/?think>/g, "");
