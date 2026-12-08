@@ -45,11 +45,17 @@
 
 ### Smaller things
 
-- **Tips come quickly and in the app's look.** What a button does showed in
-  the system's tooltip, a second or more after the pointer stopped and in
-  the system's colours whatever the theme; it now shows after under half a
-  second, at once as the pointer moves along a row of buttons, in the
-  theme's colours.
+- **Tips in the app's look.** What a button does showed in the system's
+  tooltip, in the system's colours whatever the theme; it now shows in the
+  theme's colours, once the pointer has stayed on the button a moment —
+  passing over buttons on the way somewhere shows nothing, and after one
+  tip the next along a row of icons needs only a short stop. A tip that
+  only adds to what its element already says — a model's file in the model
+  menu, a conversation's full title — waits longer, and reading down a list
+  no longer opens one after another; the music studio's hint to drag over
+  a track waits too. What a setting's dotted label explains is there to be
+  hovered, and shows after a short stop — in the music studio too, where it
+  did not show at all — as does a source's preview under a cited answer.
 - **New conversations suggest something new.** Four ideas are drawn from
   twenty-six, each of a different kind — explain, write, code, plan, think,
   learn — drawn again for each new conversation, with **Other ideas** for

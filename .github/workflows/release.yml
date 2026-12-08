@@ -404,8 +404,8 @@ jobs:
 
             ## Smaller things
 
-            Button tips come in under half a second, in the theme's colours rather than the
-            system's. A new conversation suggests four things drawn from twenty-six, with Other
+            Button tips come in the theme's colours rather than the system's, once the pointer
+            has stayed on the button a moment. A new conversation suggests four things drawn from twenty-six, with Other
             ideas for four more. A model that only thinks — Qwen3's Thinking releases, QwQ,
             DeepSeek-R1's distills — shows thinking as Always on instead of a switch that did
             nothing. Engine updates carry Olala, Maxwell-V1, Unlimited-OCR-2 and GigaChat 4 again,

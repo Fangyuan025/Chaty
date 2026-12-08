@@ -33,7 +33,7 @@ export function MusicParamField({
   const rec = p.defLabel ? tl(p.defLabel, lang) : p.def === "" ? t("musAuto") : p.def;
   const head = (
     <span className="ms-field-head">
-      <span className="ms-field-label" title={tip}>
+      <span className="ms-field-label">
         {tip ? <em className="has-tip" data-tip={tip}>{label}</em> : label}
         {(p.kind === "int" || p.kind === "float") && value !== "" && <b>{value}</b>}
       </span>

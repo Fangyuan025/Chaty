@@ -2,22 +2,48 @@
  * The app's own hover tips, in place of the system's.
  *
  * Every icon button says what it does in its `title`, and the web view showed
- * that as the system draws it: a second and more after the pointer stopped,
- * in the system's font and colours whatever the theme, and not again until
- * the pointer had left and come back. Now a `title` is shown by the app — the
- * look of the settings' tips, near half a second the first time, at once while
- * moving along a row of buttons — and the system's is kept from showing
- * beside it by holding the attribute aside (data-tip-title) while the pointer
- * is on its element. It goes back as the pointer leaves, so what reads it
- * (a screen reader, a test) finds it there.
+ * that as the system draws it: in the system's font and colours whatever the
+ * theme. Now a `title` is shown by the app, and the system's is kept from
+ * showing beside it by holding the attribute aside (data-tip-title) while the
+ * pointer is on its element. It goes back as the pointer leaves, so what reads
+ * it (a screen reader, a test) finds it there. A label that explains a setting
+ * (`data-tip`, the dotted underline) is shown the same way, a little larger
+ * and lined up with the label, wherever it is — the settings, the music
+ * studio.
+ *
+ * A tip waits for the pointer to stay put on its element, as the system's
+ * did: the wait starts again whenever the pointer moves, so passing over
+ * buttons on the way somewhere shows nothing. How long depends on what the
+ * tip is to its element. A dotted label is there to be hovered — it says so
+ * with its underline and the help cursor, and the pointer comes to it to read
+ * what it explains — so a short stop is enough: under a third of a second,
+ * still long enough that sweeping past a column of them shows none. A button
+ * with no words of its own is named only by its tip: a second. Where the
+ * element already says what it is — a model in the model menu, a
+ * conversation in the sidebar, a button with a label — the tip only adds to
+ * it (a file's path, the rest of a long title): a second and a half. Straight
+ * after one wordless button's tip closes, the next wordless button asks for a
+ * shorter stop, so reading along a row of icons does not wait each time; a
+ * list's rows never chain like that, or reading down the model menu opens one
+ * path after another. After a scroll or the wheel nothing shows until the
+ * pointer moves again — what scrolled under it was not pointed at.
  *
  * Not for touch, not for an element with a tip of its own (`data-native-tip`
  * keeps the system's), and gone on a click, a key, a scroll or the wheel.
  */
 
-const FIRST_MS = 450;
-/** Within this long of one closing, the next shows at once. */
-const WARM_MS = 500;
+/** What a tip is to its element: the only name a wordless button has, the
+ *  explanation a dotted label (`data-tip`) is for, or something added to
+ *  what the element already says. */
+type Kind = "icon" | "help" | "extra";
+/** How long the pointer stays put on an element before its tip shows. */
+const REST_MS: Record<Kind, number> = { icon: 1000, help: 300, extra: 1500 };
+/** Within this long of a wordless button's tip closing, the next wordless
+ *  button needs only a short stop. */
+const WARM_MS = 400;
+const WARM_REST_MS = 400;
+/** A hand on a mouse or trackpad is never quite still: this much is staying put. */
+const STILL_PX = 4;
 const GAP = 6;
 const EDGE = 8;
 
@@ -26,9 +52,24 @@ let anchor: HTMLElement | null = null;
 let timer = 0;
 let shown = false;
 let closedAt = 0;
+let kind: Kind = "icon";
+let closedKind: Kind = "extra";
+/** How long the current anchor waits: REST_MS[kind], or WARM_REST_MS. */
+let rest = REST_MS.icon;
+/** Where the pointer was when the wait last started. */
+let restX = 0;
+let restY = 0;
 /** Clicked or keyed: no tip again on this element until the pointer leaves. */
 let quiet = false;
+/** Scrolled: no tip until the pointer moves from (heldX, heldY). */
+let held = false;
+let heldX = 0;
+let heldY = 0;
+let lastX = 0;
+let lastY = 0;
 let watch: MutationObserver | null = null;
+
+const SELECTOR = "[data-tip], [title], [data-tip-title]";
 
 function el(): HTMLDivElement {
   if (!tip) {
@@ -41,19 +82,32 @@ function el(): HTMLDivElement {
   return tip;
 }
 
+/** A setting's explanation (`data-tip`), rather than a button's title. */
+function isHelp(a: HTMLElement): boolean {
+  return a.hasAttribute("data-tip");
+}
+
+function kindOf(a: HTMLElement): Kind {
+  if (isHelp(a)) return "help";
+  return a.innerText.trim() ? "extra" : "icon";
+}
+
 function textOf(a: HTMLElement): string {
-  return (a.getAttribute("data-tip-title") ?? "").trim();
+  return (isHelp(a) ? a.getAttribute("data-tip") : a.getAttribute("data-tip-title"))?.trim() ?? "";
 }
 
 function hide() {
   window.clearTimeout(timer);
-  if (shown) closedAt = performance.now();
   shown = false;
   tip?.classList.remove("on");
 }
 
 /** The pointer left: the title goes back where it was. */
 function release() {
+  if (shown) {
+    closedAt = performance.now();
+    closedKind = kind;
+  }
   hide();
   quiet = false;
   watch?.disconnect();
@@ -70,12 +124,14 @@ function place() {
   const a = anchor;
   const t = el();
   const text = a ? textOf(a) : "";
-  if (!a || !a.isConnected || !text || quiet) {
+  if (!a || !a.isConnected || !text || quiet || held) {
     hide();
     return;
   }
+  const help = isHelp(a);
   t.textContent = text;
   t.classList.remove("on");
+  t.classList.toggle("help", help);
   t.style.left = "0px";
   t.style.top = "0px";
   const r = a.getBoundingClientRect();
@@ -88,7 +144,10 @@ function place() {
   let below = r.top < 90 || r.top - h - GAP < EDGE;
   if (below && r.bottom + GAP + h > vh - EDGE && r.top - h - GAP >= EDGE) below = false;
   const top = below ? r.bottom + GAP : r.top - GAP - h;
-  const left = Math.min(Math.max(EDGE, r.left + r.width / 2 - w / 2), vw - EDGE - w);
+  // A setting's explanation starts where its label does; a button's tip
+  // is centred on the button.
+  const want = help ? r.left : r.left + r.width / 2 - w / 2;
+  const left = Math.min(Math.max(EDGE, want), vw - EDGE - w);
   t.style.left = `${Math.round(left)}px`;
   t.style.top = `${Math.round(Math.max(EDGE, top))}px`;
   t.dataset.side = below ? "below" : "above";
@@ -99,26 +158,61 @@ function place() {
   });
 }
 
-function take(a: HTMLElement) {
-  if (anchor === a) return;
+/** Start (again) waiting for the pointer to stay put at (x, y). */
+function arm(x: number, y: number) {
+  restX = x;
+  restY = y;
+  window.clearTimeout(timer);
+  if (!anchor || quiet || held || shown || !textOf(anchor)) return;
+  timer = window.setTimeout(place, rest);
+}
+
+function take(a: HTMLElement, x: number, y: number) {
   release();
   anchor = a;
-  if (a.hasAttribute("title")) {
-    a.setAttribute("data-tip-title", a.getAttribute("title") ?? "");
-    a.removeAttribute("title");
+  if (!isHelp(a)) {
+    if (a.hasAttribute("title")) {
+      a.setAttribute("data-tip-title", a.getAttribute("title") ?? "");
+      a.removeAttribute("title");
+    }
+    // A title the page changes while the pointer is on it: taken too, and the
+    // tip says the new one.
+    watch = new MutationObserver(() => {
+      if (anchor !== a || !a.hasAttribute("title")) return;
+      a.setAttribute("data-tip-title", a.getAttribute("title") ?? "");
+      a.removeAttribute("title");
+      if (shown) place();
+    });
+    watch.observe(a, { attributes: true, attributeFilter: ["title"] });
   }
-  // A title the page changes while the pointer is on it: taken too, and the
-  // tip says the new one.
-  watch = new MutationObserver(() => {
-    if (anchor !== a || !a.hasAttribute("title")) return;
-    a.setAttribute("data-tip-title", a.getAttribute("title") ?? "");
-    a.removeAttribute("title");
-    if (shown) place();
-  });
-  watch.observe(a, { attributes: true, attributeFilter: ["title"] });
-  if (!textOf(a)) return;
-  const warm = performance.now() - closedAt < WARM_MS;
-  timer = window.setTimeout(place, warm ? 0 : FIRST_MS);
+  kind = kindOf(a);
+  const warm = kind === "icon" && closedKind === "icon" && performance.now() - closedAt < WARM_MS;
+  rest = warm ? WARM_REST_MS : REST_MS[kind];
+  arm(x, y);
+}
+
+function moved(x: number, y: number, fromX: number, fromY: number): boolean {
+  return Math.abs(x - fromX) > STILL_PX || Math.abs(y - fromY) > STILL_PX;
+}
+
+/** pointerover and pointermove: which element the pointer is on, and whether
+ *  it has stopped there. */
+function track(e: PointerEvent) {
+  if (e.pointerType !== "mouse") return;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  if (held && moved(e.clientX, e.clientY, heldX, heldY)) held = false;
+  const target = e.target as Element | null;
+  const a = target?.closest?.<HTMLElement>(SELECTOR) ?? null;
+  if (!a || a.closest("[data-native-tip]") || a instanceof SVGElement) {
+    if (anchor && !(target && anchor.contains(target))) release();
+    return;
+  }
+  if (a !== anchor) {
+    take(a, e.clientX, e.clientY);
+    return;
+  }
+  if (!shown && moved(e.clientX, e.clientY, restX, restY)) arm(e.clientX, e.clientY);
 }
 
 let installed = false;
@@ -126,20 +220,8 @@ let installed = false;
 export function installTooltips() {
   if (installed || typeof document === "undefined") return;
   installed = true;
-  document.addEventListener(
-    "pointerover",
-    (e) => {
-      if (e.pointerType !== "mouse") return;
-      const target = e.target as Element | null;
-      const a = target?.closest?.<HTMLElement>("[title], [data-tip-title]") ?? null;
-      if (!a || a.closest("[data-native-tip]") || a instanceof SVGElement) {
-        if (anchor && !(target && anchor.contains(target))) release();
-        return;
-      }
-      take(a);
-    },
-    true,
-  );
+  document.addEventListener("pointerover", track, true);
+  document.addEventListener("pointermove", track, { capture: true, passive: true });
   document.addEventListener(
     "pointerout",
     (e) => {
@@ -156,10 +238,25 @@ export function installTooltips() {
     quiet = true;
     hide();
   };
+  const hold = () => {
+    held = true;
+    heldX = lastX;
+    heldY = lastY;
+    hide();
+  };
+  const scrolled = (e: Event) => {
+    // Something elsewhere scrolling (a reply streaming in beside the
+    // sidebar) moved nothing under the pointer.
+    const box = e.target;
+    const under = anchor ?? document.elementFromPoint(lastX, lastY);
+    if (box instanceof Element && under && !box.contains(under)) return;
+    hold();
+  };
   document.addEventListener("pointerdown", silence, true);
   document.addEventListener("keydown", silence, true);
-  document.addEventListener("wheel", hide, { capture: true, passive: true });
-  document.addEventListener("scroll", hide, true);
+  // The wheel is always turned over what is under the pointer.
+  document.addEventListener("wheel", hold, { capture: true, passive: true });
+  document.addEventListener("scroll", scrolled, true);
   window.addEventListener("blur", release);
   // An element taken away under the pointer leaves no pointerout.
   window.setInterval(() => {

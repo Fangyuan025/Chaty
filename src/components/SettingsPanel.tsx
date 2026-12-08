@@ -803,74 +803,9 @@ export function SettingsPanel({
   const set = <K extends keyof GenSettings>(key: K, v: GenSettings[K]) =>
     onChange({ ...value, [key]: v });
 
-  /** The hover bubble for a `data-tip` label: its text and where to draw it.
-   *
-   *  This used to be a `::after` on the label, positioned `fixed` and clamped
-   *  to the window. It could not work. A fixed box is positioned against — and
-   *  clipped by — the nearest ancestor carrying a transform, and the panel's
-   *  open animation (`ui-pop-in`, `both`) leaves one on `.settings-modal`,
-   *  which is also `overflow: hidden`. So the bubble was measured against the
-   *  window, drawn against a `.field` 362px away, and then cut off by the
-   *  panel's own edge — the "sometimes hangs off the window" report, and why
-   *  clamping harder never fixed it. A real element under `document.body` has
-   *  no such ancestor: viewport coordinates mean the viewport, and nothing
-   *  clips it. It also has a measurable height, so the placement below reads
-   *  the box it is actually placing instead of estimating from text length. */
-  const [tip, setTip] = useState<{ text: string; x: number; y: number } | null>(null);
   const [modelsRoot, setModelsRootState] = useState<ModelsRootInfo | null>(null);
   const [rootError, setRootError] = useState("");
   const [rootHidden, setRootHidden] = useState(0);
-  const tipRef = useRef<HTMLDivElement | null>(null);
-  const tipAnchor = useRef<DOMRect | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      setTip(null);
-      return;
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const onOver = (e: globalThis.MouseEvent) => {
-      const el = (e.target as HTMLElement | null)?.closest?.("[data-tip]");
-      const text = el instanceof HTMLElement ? el.getAttribute("data-tip") : null;
-      if (!text || !(el instanceof HTMLElement)) return;
-      clearTimeout(timer);
-      // The same short delay the CSS transition used to carry, so sweeping the
-      // pointer across a column of labels does not strobe.
-      timer = setTimeout(() => {
-        tipAnchor.current = el.getBoundingClientRect();
-        // Provisional: placed for real once the box below has been measured.
-        setTip({ text, x: -9999, y: -9999 });
-      }, 150);
-    };
-    const onOut = (e: globalThis.MouseEvent) => {
-      const el = (e.target as HTMLElement | null)?.closest?.("[data-tip]");
-      if (!el) return;
-      clearTimeout(timer);
-      setTip(null);
-    };
-    document.addEventListener("mouseover", onOver, true);
-    document.addEventListener("mouseout", onOut, true);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("mouseover", onOver, true);
-      document.removeEventListener("mouseout", onOut, true);
-    };
-  }, [open]);
-
-  // Place the bubble once it has a box: above its label, below when there is no
-  // room above, and clamped into the window either way.
-  useLayoutEffect(() => {
-    const box = tipRef.current;
-    const anchor = tipAnchor.current;
-    if (!box || !anchor || !tip || tip.x !== -9999) return;
-    const MARGIN = 12;
-    const { width: w, height: h } = box.getBoundingClientRect();
-    const x = Math.min(Math.max(MARGIN, anchor.left), window.innerWidth - w - MARGIN);
-    const above = anchor.top - 7 - h;
-    const want = above >= MARGIN ? above : anchor.bottom + 7;
-    const y = Math.max(MARGIN, Math.min(want, window.innerHeight - h - MARGIN));
-    setTip({ text: tip.text, x: Math.round(x), y: Math.round(y) });
-  }, [tip]);
 
   useEffect(() => {
     if (!open) return;
@@ -1311,18 +1246,6 @@ export function SettingsPanel({
 
   return createPortal(
     <>
-    {tip && (
-      // Outside the overlay on purpose: the overlay's descendants establish
-      // containing blocks and clip, which is the whole reason this is not a
-      // pseudo-element on the label any more.
-      <div
-        ref={tipRef}
-        className={`settings-tip ${tip.x === -9999 ? "" : "placed"}`}
-        style={{ left: tip.x, top: tip.y }}
-      >
-        {tip.text}
-      </div>
-    )}
     <div className={`settings-overlay ${closing ? "closing" : ""}`} onMouseDown={onClose}>
       <div className="settings-modal" ref={modalRef} onMouseDown={(e) => e.stopPropagation()}>
         <aside className="settings-nav">
