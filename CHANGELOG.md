@@ -70,6 +70,12 @@
   thought was shown as the answer, copied with it, exported with it and sent
   back to it as what it had said. That thought is now left out of all four,
   as it is in Code mode.
+- **Engine updates carry every architecture again.** Upstream llama.cpp had
+  moved past code that Olala, Maxwell-V1, Unlimited-OCR-2 and GigaChat 4
+  touch, and engine updates left those four out: their models ran on the
+  engine bundled with the app, without what upstream had fixed since. Each is
+  reworked onto upstream's current code, and the bundled llama.cpp moves to
+  upstream b13085 with all of them.
 
 ## v2.4.5 — Room to think (2026-12-04)
 

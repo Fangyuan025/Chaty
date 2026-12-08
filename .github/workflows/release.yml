@@ -408,7 +408,8 @@ jobs:
             system's. A new conversation suggests four things drawn from twenty-six, with Other
             ideas for four more. A model that only thinks — Qwen3's Thinking releases, QwQ,
             DeepSeek-R1's distills — shows thinking as Always on instead of a switch that did
-            nothing.
+            nothing. Engine updates carry Olala, Maxwell-V1, Unlimited-OCR-2 and GigaChat 4 again,
+            and the bundled llama.cpp moves to upstream b13085.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a
