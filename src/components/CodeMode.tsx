@@ -3217,14 +3217,14 @@ export function CodeMode({
           )}
         </div>
         <SelectBar ms={sessSel} onDelete={() => void deleteSelectedSessions()} />
-        <div className="side-status" title={model ? model.name : ""}>
+        <div className="side-status">
           <span className="ss-meta">v{__APP_VERSION__}</span>
         </div>
         <div
           className="sidebar-resizer"
           role="separator"
           aria-orientation="vertical"
-          title={t("resizeSidebar")}
+          aria-label={t("resizeSidebar")}
           onPointerDown={onRailResize}
           onDoubleClick={onRailReset}
         />

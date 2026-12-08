@@ -956,7 +956,9 @@ export function CanvasPanel({
 
           <div
             className="cv-divider rail"
-            title={t("canvasDragHint")}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("canvasDragHint")}
             onPointerDown={startDrag("rail")}
             onDoubleClick={() => setRailW(150)}
           />
@@ -969,7 +971,7 @@ export function CanvasPanel({
                 key={`${index}-${reloadNonce}`}
                 ref={frameRef}
                 className="canvas-frame"
-                title="Canvas preview"
+                aria-label={t("canvasTitle")}
                 srcDoc={srcDoc}
                 sandbox="allow-scripts allow-modals allow-forms allow-popups allow-pointer-lock"
                 onLoad={() => armInspect(inspect)}
@@ -984,7 +986,9 @@ export function CanvasPanel({
 
             <div
               className="cv-divider split"
-              title={t("canvasDragHint")}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t("canvasDragHint")}
               onPointerDown={startDrag("split")}
               onDoubleClick={() => setCodePct(50)}
             />
@@ -1268,7 +1272,6 @@ export function CanvasPanel({
               <button
                 key={id}
                 className="canvas-selchip"
-                title={`L${(annotated.lineOf[id] ?? 0) + 1}`}
                 onClick={() => setSelected((prev) => prev.filter((x) => x !== id))}
               >
                 {"<" + (annotated.tagOf[id] ?? "?") + ">"} · L{(annotated.lineOf[id] ?? 0) + 1}

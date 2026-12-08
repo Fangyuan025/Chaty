@@ -28,8 +28,16 @@
  * path after another. After a scroll or the wheel nothing shows until the
  * pointer moves again — what scrolled under it was not pointed at.
  *
- * Not for touch, not for an element with a tip of its own (`data-native-tip`
- * keeps the system's), and gone on a click, a key, a scroll or the wheel.
+ * A tip says only what its element does not: a title that repeats words shown
+ * in full beside the pointer is left out, so a name given a title for when the
+ * row cuts it short shows nothing while it fits. A tip sits above or below
+ * its element, or by the pointer where the element is the size of a panel —
+ * at a far edge of one it would be nowhere near what was pointed at.
+ *
+ * Not for touch, not for a frame (its title names it to a screen reader, and
+ * the pointer inside it is not seen here), not for an element with a tip of
+ * its own (`data-native-tip` keeps the system's), and gone on a click, a key,
+ * a scroll or the wheel.
  */
 
 /** What a tip is to its element: the only name a wordless button has, the
@@ -96,6 +104,43 @@ function textOf(a: HTMLElement): string {
   return (isHelp(a) ? a.getAttribute("data-tip") : a.getAttribute("data-tip-title"))?.trim() ?? "";
 }
 
+const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/** Whether some of the element's words are cut off — an ellipsis, a clamp,
+ *  a box too narrow for them. */
+function clipped(a: HTMLElement): boolean {
+  const all = [a, ...Array.from(a.querySelectorAll<HTMLElement>("*")).slice(0, 300)];
+  return all.some((e) => {
+    if (!e.clientWidth && !e.clientHeight) return false;
+    if (e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1) return false;
+    const cs = getComputedStyle(e);
+    return cs.overflowX !== "visible" || cs.overflowY !== "visible";
+  });
+}
+
+/** What the tip says, less what the element already shows in full: a title
+ *  there for when the row cuts a name short (a conversation's, a model's)
+ *  says nothing while the whole name is in view, and of a title and a hint
+ *  only the hint is left. */
+function tipText(a: HTMLElement): string {
+  const raw = textOf(a);
+  if (!raw || isHelp(a)) return raw;
+  const seen = squash(a.innerText);
+  if (!seen || clipped(a)) return raw;
+  return raw
+    .split("\n")
+    .filter((l) => !seen.includes(squash(l)))
+    .join("\n")
+    .trim();
+}
+
+/** An element the pointer goes into and is no longer seen in — a frame: what
+ *  it is called is for a screen reader, and whether the pointer has stopped
+ *  inside it is not known here. */
+function opaque(a: Element): boolean {
+  return a instanceof HTMLIFrameElement || a instanceof HTMLObjectElement || a instanceof HTMLEmbedElement;
+}
+
 function hide() {
   window.clearTimeout(timer);
   shown = false;
@@ -123,7 +168,7 @@ function release() {
 function place() {
   const a = anchor;
   const t = el();
-  const text = a ? textOf(a) : "";
+  const text = a ? tipText(a) : "";
   if (!a || !a.isConnected || !text || quiet || held) {
     hide();
     return;
@@ -134,7 +179,11 @@ function place() {
   t.classList.toggle("help", help);
   t.style.left = "0px";
   t.style.top = "0px";
-  const r = a.getBoundingClientRect();
+  const box = a.getBoundingClientRect();
+  // A tall or wide element (a panel, a bar the height of the window): by the
+  // pointer, where it stopped — its edges are far from where the eye is.
+  const big = box.height > 80 || box.width > 480;
+  const r = big ? new DOMRect(restX, restY - 12, 0, 34) : box;
   const w = t.offsetWidth;
   const h = t.offsetHeight;
   const vw = window.innerWidth;
@@ -146,10 +195,10 @@ function place() {
   const top = below ? r.bottom + GAP : r.top - GAP - h;
   // A setting's explanation starts where its label does; a button's tip
   // is centred on the button.
-  const want = help ? r.left : r.left + r.width / 2 - w / 2;
+  const want = help && !big ? r.left : r.left + r.width / 2 - w / 2;
   const left = Math.min(Math.max(EDGE, want), vw - EDGE - w);
   t.style.left = `${Math.round(left)}px`;
-  t.style.top = `${Math.round(Math.max(EDGE, top))}px`;
+  t.style.top = `${Math.round(Math.min(Math.max(EDGE, top), vh - EDGE - h))}px`;
   t.dataset.side = below ? "below" : "above";
   shown = true;
   // Placed first, then faded in, so the fade has a frame to run from.
@@ -204,7 +253,7 @@ function track(e: PointerEvent) {
   if (held && moved(e.clientX, e.clientY, heldX, heldY)) held = false;
   const target = e.target as Element | null;
   const a = target?.closest?.<HTMLElement>(SELECTOR) ?? null;
-  if (!a || a.closest("[data-native-tip]") || a instanceof SVGElement) {
+  if (!a || a.closest("[data-native-tip]") || a instanceof SVGElement || opaque(a)) {
     if (anchor && !(target && anchor.contains(target))) release();
     return;
   }

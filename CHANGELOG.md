@@ -56,6 +56,10 @@
   a track waits too. What a setting's dotted label explains is there to be
   hovered, and shows after a short stop — in the music studio too, where it
   did not show at all — as does a source's preview under a cited answer.
+  A tip says only what is not already in view: a conversation's title
+  shows when its row cuts it short, and the version at the foot of the
+  sidebar, the canvas's preview and the handles that resize the sidebar
+  and the canvas's panes have none.
 - **New conversations suggest something new.** Four ideas are drawn from
   twenty-six, each of a different kind — explain, write, code, plan, think,
   learn — drawn again for each new conversation, with **Other ideas** for

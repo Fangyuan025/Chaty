@@ -2159,7 +2159,8 @@ export function SettingsPanel({
                         <button
                           type="button"
                           className="skill-row-toggle"
-                          title={sv.enabled ? "on" : "off"}
+                          aria-pressed={sv.enabled}
+                          aria-label={sv.name}
                           onClick={() =>
                             applyMcp(mcpServers.map((x) => (x.name === sv.name ? { ...x, enabled: !x.enabled } : x)))
                           }
