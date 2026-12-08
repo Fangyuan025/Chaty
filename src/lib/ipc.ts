@@ -81,6 +81,9 @@ export interface ModelInfo {
   supportsThinking: boolean;
   /** The chat template honours the `/no_think` soft switch (Qwen3, not 3.5+). */
   thinkSwitch: boolean;
+  /** The model cannot be asked not to think (Qwen3's -Thinking releases, QwQ,
+   *  DeepSeek-R1's distills): thinking shows on and cannot be turned off. */
+  thinkOnly?: boolean;
   /** Native reasoning-effort ladder, weakest first (Qwen3.8:
    *  ["low","medium","xhigh"]). Empty ⇒ plain on/off thinking. */
   effortLevels?: string[];

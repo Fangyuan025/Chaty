@@ -113,6 +113,7 @@ pub fn mock_info(n_ctx: Option<u32>) -> super::ModelInfo {
         has_chat_template: true,
         supports_thinking: false,
         think_switch: false,
+        think_only: false,
         effort_levels: Vec::new(),
         effort_default: None,
         tool_role: false,

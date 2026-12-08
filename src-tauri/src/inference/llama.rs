@@ -1147,6 +1147,15 @@ impl LlamaEngine {
         if effort_levels.is_empty() {
             effort_levels = model.reasoning_efforts().into_iter().map(|(name, _)| name).collect();
         }
+        // A model that cannot be asked not to think: its template opens a
+        // thought for every reply (`thinks_regardless`), or — QwQ's first
+        // template, which neither opens one nor has an off branch — its past
+        // turns show it closing thoughts of its own while thinking off leaves
+        // the prompt as it was. A soft switch is a way off; so is a ladder's.
+        let think_only = supports_thinking
+            && !think_switch
+            && (template.as_deref().is_some_and(super::jinja::thinks_regardless)
+                || (template_lc.contains("</think>") && thinking_off_changes_nothing(&model)));
         let tool_role = probe_tool_role(&model) && !tool_turn_unknown(&arch_lc, jinja_template(&model).is_some());
         // llama.cpp's chat message carries a role and a body and nothing else,
         // so a structured reasoning field cannot reach a template it renders.
@@ -1184,6 +1193,7 @@ impl LlamaEngine {
             has_chat_template: template.is_some(),
             supports_thinking,
             think_switch,
+            think_only,
             effort_levels,
             effort_default,
             tool_role,
@@ -3254,6 +3264,16 @@ fn build_prompt_pair(
     // (true for every sane template; guard against odd ones).
     let body = if prompt.starts_with(&body) { body } else { String::new() };
     Ok((prompt, body))
+}
+
+/// With thinking off, the prompt is the one sent with it on: no switch the
+/// template reads, no thought for the engine to open or close.
+fn thinking_off_changes_nothing(model: &LlamaModel) -> bool {
+    let hi = [ChatMessage { role: Role::User, content: "Hello.".into(), reasoning_content: None, images: Vec::new() }];
+    match (build_prompt_pair(model, &hi, Some(true), None), build_prompt_pair(model, &hi, Some(false), None)) {
+        (Ok((on, _)), Ok((off, _))) => on == off,
+        _ => false,
+    }
 }
 
 /// The reasoning tag a generation prompt ends on, when its template pre-opens

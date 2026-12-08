@@ -519,10 +519,12 @@ impl MlxEngine {
             .unwrap_or_default();
         // Merged and defaulted as the GGUF side does, from the folder's own
         // template; a ladder the template does not render is left as reported.
-        let (effort_levels, effort_default) = match mlx_chat_template(&dir_path) {
-            Some(t) => super::jinja::effort_ladder(&t, effort_levels),
+        let template = mlx_chat_template(&dir_path);
+        let (effort_levels, effort_default) = match template.as_deref() {
+            Some(t) => super::jinja::effort_ladder(t, effort_levels),
             None => (effort_levels, None),
         };
+        let supports_thinking = loaded["supportsThinking"].as_bool().unwrap_or(false);
         let info = ModelInfo {
             name: name.clone(),
             path: dir.to_string(),
@@ -544,11 +546,13 @@ impl MlxEngine {
             quant: loaded["quant"].as_str().map(str::to_string),
             n_embd: loaded["nEmbd"].as_u64().map(|v| v as u32),
             has_chat_template: loaded["hasChatTemplate"].as_bool().unwrap_or(false),
-            supports_thinking: loaded["supportsThinking"].as_bool().unwrap_or(false),
+            supports_thinking,
             // MLX thinking control always goes through `GenParams.think`
             // (template kwarg or empty-<think> prefill in the sidecar) —
             // never the `/no_think` prompt-suffix switch.
             think_switch: false,
+            // Read from the folder's template as the GGUF side reads its own.
+            think_only: supports_thinking && template.as_deref().is_some_and(super::jinja::thinks_regardless),
             // The sidecar reports the ladder its chat template accepts.
             effort_levels,
             effort_default,
@@ -556,10 +560,7 @@ impl MlxEngine {
             reasoning_field: loaded["reasoningField"].as_bool().unwrap_or(false),
             // Read from the folder's own template, like the GGUF side reads
             // its metadata — no round trip through the sidecar needed.
-            tool_format: mlx_chat_template(&dir_path)
-                .as_deref()
-                .and_then(super::native_tool_format)
-                .map(str::to_string),
+            tool_format: template.as_deref().and_then(super::native_tool_format).map(str::to_string),
             supports_tools: loaded["supportsTools"].as_bool().unwrap_or(false),
             multimodal: loaded["multimodal"].as_bool().unwrap_or(false),
             // MLX VLMs carry their vision tower in the same weights — loaded

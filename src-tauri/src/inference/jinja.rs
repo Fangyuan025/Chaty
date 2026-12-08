@@ -94,6 +94,44 @@ pub fn effort_ladder(template: &str, levels: Vec<String>) -> (Vec<String>, Optio
     (kept, default)
 }
 
+/// The template opens a thought for every reply and has no way not to.
+/// Asked not to think — by `enable_thinking`, or by `/no_think` in the system
+/// prompt or the question — it still ends the prompt inside `<think>`, and
+/// nothing after its generation prompt begins closes a thought. Qwen3's
+/// -Thinking releases (Qwen3-VL's among them), QwQ's later template and
+/// DeepSeek-R1's distills are written so; their models were trained only to
+/// think, and with the thought closed for them they think on anyway (Qwen3-VL
+/// 30B-A3B Thinking did on one question in three) and close it again.
+///
+/// A hybrid's template either takes the request (Qwen3.5's `enable_thinking`)
+/// or writes the empty thought its model answers after (Nemotron's
+/// `<think></think>`, when the system prompt says `/no_think`). The second is
+/// why the text after the generation prompt is read too: a switch of a kind
+/// not tried here still leaves its closing tag there.
+pub fn thinks_regardless(template: &str) -> bool {
+    if !template.contains("<think>") {
+        return false;
+    }
+    let generation = template.rfind("add_generation_prompt").map_or(template, |at| &template[at..]);
+    if generation.contains("</think>") {
+        return false;
+    }
+    let Ok(t) = Compiled::new(template, "", "") else { return false };
+    let off = Kwargs { enable_thinking: Some(false), ..Default::default() };
+    let asked: [&[Turn]; 3] = [
+        &[Turn { role: "user", content: "Hello.", reasoning: None }],
+        &[
+            Turn { role: "system", content: "/no_think", reasoning: None },
+            Turn { role: "user", content: "Hello.", reasoning: None },
+        ],
+        &[Turn { role: "user", content: "Hello. /no_think", reasoning: None }],
+    ];
+    asked.iter().all(|turns| {
+        t.render_with(turns, true, off)
+            .is_ok_and(|p| p.trim_end().ends_with("<think>"))
+    })
+}
+
 /// One message as a template sees it.
 pub struct Turn<'a> {
     pub role: &'a str,
@@ -1345,5 +1383,52 @@ mod tests {
         assert_eq!(default.as_deref(), Some("xhigh"));
         assert_eq!(effort_ladder("{{ messages[0].content }}", vec!["low".into()]), (vec!["low".to_string()], None));
         assert_eq!(effort_ladder(q38, vec![]), (vec![], None));
+    }
+
+    /// Only a template with no way not to think is read as one: Qwen3-VL's
+    /// Thinking release is; Qwen's hybrids, which take `enable_thinking`, and
+    /// Nemotron's, which closes the thought when its system prompt says
+    /// `/no_think`, are not — nor is any of the other families here.
+    #[test]
+    fn a_template_with_no_way_not_to_think_is_told_apart() {
+        assert!(thinks_regardless(include_str!("testdata/qwen3vl-thinking.jinja")));
+        for (name, src) in [
+            ("nemotron", include_str!("testdata/nemotron-nano-v2.jinja")),
+            ("qwen38", include_str!("testdata/qwen38.jinja")),
+            ("qwen4", include_str!("testdata/qwen4.jinja")),
+            ("bonsai", include_str!("testdata/bonsai.jinja")),
+            ("inkling2", include_str!("testdata/inkling2.jinja")),
+            ("aion", include_str!("testdata/aion.jinja")),
+            ("olala", include_str!("testdata/olala.jinja")),
+            ("gigachat4", include_str!("testdata/gigachat4.jinja")),
+        ] {
+            assert!(!thinks_regardless(src), "{name}");
+        }
+        // A template that only opens; one whose switch is a phrase in the
+        // question; one whose switch is a kwarg; one that never thinks.
+        let opens = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}\
+{% if add_generation_prompt %}<|im_start|>assistant\n<think>\n{% endif %}";
+        assert!(thinks_regardless(opens));
+        let soft = "{% for m in messages %}{{ m.content }}{% endfor %}\
+{% if add_generation_prompt %}{% if '/no_think' in messages[-1].content %}<think>\n\n</think>\n\n{% else %}<think>\n{% endif %}{% endif %}";
+        assert!(!thinks_regardless(soft));
+        let flag = "{% for m in messages %}{{ m.content }}{% endfor %}\
+{% if add_generation_prompt %}<think>\n{% if enable_thinking is false %}</think>{% endif %}{% endif %}";
+        assert!(!thinks_regardless(flag));
+        assert!(!thinks_regardless("{% for m in messages %}{{ m.content }}{% endfor %}"));
+    }
+
+    /// Every template in a folder (CHATY_TEMPLATES), and what it is read as.
+    #[test]
+    #[ignore]
+    fn thinks_regardless_over_a_folder() {
+        let dir = std::env::var("CHATY_TEMPLATES").expect("CHATY_TEMPLATES");
+        let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        names.sort();
+        for p in names {
+            let Ok(src) = std::fs::read_to_string(&p) else { continue };
+            let renders = Compiled::new(&src, "", "").is_ok();
+            println!("{:5} {:5} {}", thinks_regardless(&src), renders, p.file_name().unwrap().to_string_lossy());
+        }
     }
 }

@@ -141,6 +141,7 @@ pub fn load(path: &Path, opts: &MusicLoadOptions, progress: impl Fn(f32)) -> any
         has_chat_template: false,
         supports_thinking: false,
         think_switch: false,
+        think_only: false,
         effort_levels: Vec::new(),
         effort_default: None,
         tool_role: false,

@@ -5335,6 +5335,18 @@ a:focus-visible,
   display: inline-flex;
   color: var(--text-dim);
 }
+/* On for good (thinking, on a model that only thinks): no cross to offer. */
+.flag.fixed {
+  cursor: default;
+}
+.flag.fixed:hover {
+  color: var(--text-dim);
+  background: transparent;
+  border-color: var(--border);
+}
+.flag.fixed:hover .flag-ico {
+  display: inline-flex;
+}
 /* A narrow column keeps the icons and drops the words (each keeps its
    tooltip). */
 @container composer (max-width: 560px) {
@@ -5838,6 +5850,19 @@ textarea::-webkit-resizer {
   text-align: center;
   color: var(--text-dim);
 }
+/* Thinking on a model that only thinks: on for good, said in a word where
+   the check would be, and not a switch. */
+.ti-always {
+  font-size: 11.5px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.tool-item.fixed {
+  cursor: default;
+}
+.tool-item.fixed:not(.tool-parent):hover {
+  background: transparent;
+}
 
 /* ---- tools-menu hover submenus (groups) ---- */
 .tool-group {
@@ -6159,6 +6184,10 @@ body:has(.live-overlay) .win-btn.close:hover {
 }
 .mi-cap.off {
   color: var(--text-dim);
+}
+.mi-cap.word {
+  font-size: 12px;
+  font-weight: 600;
 }
 
 /* Toast notice (load warnings / errors) */
@@ -8669,6 +8698,14 @@ html[data-motion="reduce"] .prefill-label {
 .cm-think-tab:disabled {
   opacity: 0.5;
   cursor: default;
+}
+/* "Off", on a model that only thinks: shown, and not to be had. */
+.cm-think-tab.fixed {
+  opacity: 0.4;
+  cursor: default;
+}
+.cm-think-tab.fixed:hover {
+  color: var(--text-dim);
 }
 
 /* Reasoning panel (per step + final) */

@@ -840,6 +840,13 @@ pub struct ModelInfo {
     pub supports_thinking: bool,
     /// The chat template honours the `/no_think` soft switch (Qwen3, not 3.5+).
     pub think_switch: bool,
+    /// The model cannot be asked not to think (Qwen3's -Thinking releases,
+    /// QwQ, DeepSeek-R1's distills): the UI shows thinking on and fixed, and
+    /// the main reply is asked for with it on. Side work (titles, a voice
+    /// reply) may still ask for it off, and a reply that thinks anyway is
+    /// read past its thought.
+    #[serde(default)]
+    pub think_only: bool,
     /// Native reasoning-effort ladder the chat template accepts, weakest
     /// first (Qwen3.8: `["low", "medium", "xhigh"]`). Empty ⇒ the model has
     /// no effort control and the UI keeps its plain thinking toggle.

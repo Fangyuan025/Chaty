@@ -1195,6 +1195,11 @@ export function CodeMode({
     const v = localStorage.getItem("chaty.code.think");
     return v === "off" || v === "low" || v === "normal" || v === "deep" ? v : "normal";
   });
+  /** Thinking as a turn runs it: a model that cannot be asked not to think
+   *  runs at the normal level when the switch was left off for the others,
+   *  which keep their setting. */
+  const thinkOnly = !!model?.thinkOnly;
+  const runThink: ThinkMode = thinkOnly && thinkMode === "off" ? "normal" : thinkMode;
   /** The rung chosen on the model's own ladder. Kept apart from `thinkMode`
    *  because that is Chaty's intensity, which also survives models with no
    *  ladder at all. */
@@ -1210,10 +1215,10 @@ export function CodeMode({
    *  ladder's second rung — which is where the old three-rung default sat. */
   const rung = useMemo(() => {
     if (effortLevels.includes(codeEffort)) return codeEffort;
-    const mapped = EFFORT_OF[thinkMode];
+    const mapped = EFFORT_OF[runThink];
     if (mapped && effortLevels.includes(mapped)) return mapped;
     return effortLevels[Math.min(1, effortLevels.length - 1)] ?? "";
-  }, [effortLevels, codeEffort, thinkMode]);
+  }, [effortLevels, codeEffort, runThink]);
   const [approval, setApproval] = useState<{
     call: ToolCall;
     resolve: (ok: boolean | "plan") => void;
@@ -2641,12 +2646,12 @@ export function CodeMode({
     // that never resumed. Before the first turn there is nothing yet to lose.
     if (isFirstTurn) await makeSessionTitle(turnSid, text);
     await runAgentTurn(modelInput, history, workspace, agentLang(lang), {
-      thinkMode,
+      thinkMode: runThink,
       // Consumed once: this turn resumes the escape, the one after it starts clean.
       resume: resumeFrom ?? undefined,
       supportsThinking: model.supportsThinking,
       thinkSwitch: model.thinkSwitch,
-      effort: nativeEffort && thinkMode !== "off" ? rung : undefined,
+      effort: nativeEffort && runThink !== "off" ? rung : undefined,
       nCtx: model.nCtx ?? undefined,
       maxSteps,
       temperature,
@@ -3853,12 +3858,16 @@ export function CodeMode({
                   length; `off` is Chaty's, because a ladder has no rung for
                   not thinking at all. */}
               {(nativeEffort ? ["off", ...effortLevels] : THINK_MODES).map((tab) => {
-                const active = thinkTabActive(tab, { nativeEffort, thinkMode, rung });
+                const active = thinkTabActive(tab, { nativeEffort, thinkMode: runThink, rung });
+                const fixed = tab === "off" && thinkOnly;
                 return (
                   <button
                     key={tab}
-                    className={`cm-think-tab ${active ? "active" : ""}`}
+                    className={`cm-think-tab ${active ? "active" : ""} ${fixed ? "fixed" : ""}`}
+                    aria-disabled={fixed || undefined}
+                    title={fixed ? t("thinkAlways") : undefined}
                     onClick={() => {
+                      if (fixed) return;
                       if (tab === "off") {
                         setThinkMode("off");
                         localSave("chaty.code.think", "off");

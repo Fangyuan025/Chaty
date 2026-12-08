@@ -764,6 +764,8 @@ export const T = {
   toolThink: { zh: "思考模式", en: "Thinking mode", pt: "Modo de raciocínio" },
   toolDesign: { zh: "网页设计模式", en: "Web design mode", pt: "Modo web design" },
   thinkUnsupported: { zh: "当前模型不支持思考模式", en: "This model doesn't support thinking", pt: "Este modelo não suporta modo de raciocínio" },
+  thinkAlways: { zh: "这个模型只会先思考再回答，思考无法关闭", en: "This model always thinks before it answers; thinking can't be turned off", pt: "Este modelo sempre raciocina antes de responder; o raciocínio não pode ser desligado" },
+  thinkAlwaysShort: { zh: "始终", en: "Always", pt: "Sempre" },
   // update banner
   updateAvailable: { zh: "发现新版本 v{v}", en: "Update available — v{v}", pt: "Atualização disponível — v{v}" },
   updateRebuilt: { zh: "v{v} 有新的构建", en: "A new build of v{v} is available", pt: "Nova compilação da v{v} disponível" },

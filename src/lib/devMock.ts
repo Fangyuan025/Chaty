@@ -710,7 +710,18 @@ const KB_SOURCES = [
   ["2026年第三季度后端服务架构评审会议纪要_最终修订版_含附录A至附录F_内部资料请勿外传_v12_final_final.pdf", "附录C：配置项 tokio_runtime_worker_threads_override_for_high_throughput_ingestion_pipeline_service_cluster_east_2 默认值为 0，表示按 CPU 核数自动设置；仅在压测环境里调大。"],
 ].map(([title, snippet]) => ({ title, url: "", snippet }));
 // ?model=none: nothing loaded — the chat welcome offers "Set up for me".
-let CURRENT: unknown = START_MODEL === "none" ? null : START_MODEL === "image" ? IMAGE_MODEL : START_MODEL === "music" ? MUSIC_MODEL : MODEL;
+// ?model=thinkonly: a model that cannot be asked not to think.
+const THINK_ONLY_MODEL = { ...MODEL, modelName: "QwQ 32B", thinkOnly: true };
+let CURRENT: unknown =
+  START_MODEL === "none"
+    ? null
+    : START_MODEL === "image"
+      ? IMAGE_MODEL
+      : START_MODEL === "music"
+        ? MUSIC_MODEL
+        : START_MODEL === "thinkonly"
+          ? THINK_ONLY_MODEL
+          : MODEL;
 
 /** Command → canned response. Anything unlisted returns a benign default. */
 // Session dir grants (out-of-workspace access) — lets the grant pipeline be

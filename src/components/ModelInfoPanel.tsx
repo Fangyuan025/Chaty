@@ -164,7 +164,11 @@ export function ModelInfoPanel({
             </div>
             <div className="hw-row">
               <span className="hw-k">{t("miThinking")}</span>
-              {cap(model.supportsThinking)}
+              {model.thinkOnly ? (
+                <span className="mi-cap on word" title={t("thinkAlways")}>{t("thinkAlwaysShort")}</span>
+              ) : (
+                cap(model.supportsThinking)
+              )}
             </div>
             <div className="hw-row">
               <span className="hw-k">{t("miTools")}</span>

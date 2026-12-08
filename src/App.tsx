@@ -928,6 +928,10 @@ export default function App() {
       return true;
     }
   });
+  /** Thinking as the next reply has it: on for a model that cannot be asked
+   *  not to think, whatever the switch was left at for the others — which
+   *  keeps its own setting for when one of them is loaded again. */
+  const thinkOn = thinkEnabled || !!model?.thinkOnly;
 
   const [webDesign, setWebDesign] = useState(() => {
     try {
@@ -3452,7 +3456,7 @@ ${pdf ? ready : ""}
     //    empty <think></think> block via the `think` param below.
     // Web search no longer switches thinking off: the two used to exclude each
     // other, and issue #14 asked for a searched answer the model reasons over.
-    const wantNoThink = !thinkEnabled;
+    const wantNoThink = !thinkOn;
     if (modelHistory.length > 0 && model?.thinkSwitch && wantNoThink) {
       const last = modelHistory[modelHistory.length - 1];
       last.content = `${last.content}\n/no_think`;
@@ -4633,7 +4637,7 @@ ${pdf ? ready : ""}
                       searching={streamingId === m.id ? searching : ""}
                       composing={streamingId === m.id && composing}
                       prefill={streamingId === m.id ? prefill : null}
-                      hideThinking={!thinkEnabled}
+                      hideThinking={!thinkOn}
                       sources={m.sources}
                       onSkipThink={streamingId === m.id ? skipThought : undefined}
                     />
@@ -4785,17 +4789,19 @@ ${pdf ? ready : ""}
                 how the last one ran on the right. Each switch is turned off
                 from here; thinking shows only for a model that can think. */}
             {(() => {
-              const flags: { key: string; icon: React.ReactNode; label: string; off: () => void }[] = [];
+              /** `off` absent: a switch that is on for good (thinking, on a
+               *  model that only thinks), shown but not offered to turn off. */
+              const flags: { key: string; icon: React.ReactNode; label: string; off?: () => void }[] = [];
               const ico = (d: React.ReactNode) => (
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
               );
-              if (thinkEnabled && model?.supportsThinking) {
+              if (thinkOn && model?.supportsThinking) {
                 const rung = (model.effortLevels?.length ?? 0) > 0 ? ` · ${effortLabel(effortRung, t)}` : "";
                 flags.push({
                   key: "think",
                   icon: ico(<><path d="M9.5 18h5M10.5 21h3" /><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" /></>),
                   label: t("flagThink") + rung,
-                  off: () => setThinkEnabled(false),
+                  off: model.thinkOnly ? undefined : () => setThinkEnabled(false),
                 });
               }
               if (webEnabled)
@@ -4834,20 +4840,27 @@ ${pdf ? ready : ""}
                 <div className="status-line">
                   {flags.length > 0 && (
                     <div className="flags">
-                      {flags.map((f) => (
-                        <button
-                          key={f.key}
-                          type="button"
-                          className="flag"
-                          onClick={f.off}
-                          title={`${t("chipOff")} · ${f.label}`}
-                          aria-label={`${t("chipOff")} ${f.label}`}
-                        >
-                          <span className="flag-ico">{f.icon}</span>
-                          <span className="flag-x"><Icon name="x" size={10} strokeWidth={2.4} /></span>
-                          <span className="flag-label">{f.label}</span>
-                        </button>
-                      ))}
+                      {flags.map((f) =>
+                        f.off ? (
+                          <button
+                            key={f.key}
+                            type="button"
+                            className="flag"
+                            onClick={f.off}
+                            title={`${t("chipOff")} · ${f.label}`}
+                            aria-label={`${t("chipOff")} ${f.label}`}
+                          >
+                            <span className="flag-ico">{f.icon}</span>
+                            <span className="flag-x"><Icon name="x" size={10} strokeWidth={2.4} /></span>
+                            <span className="flag-label">{f.label}</span>
+                          </button>
+                        ) : (
+                          <span key={f.key} className="flag fixed" title={t("thinkAlways")}>
+                            <span className="flag-ico">{f.icon}</span>
+                            <span className="flag-label">{f.label}</span>
+                          </span>
+                        ),
+                      )}
                     </div>
                   )}
             {(liveStats || (stats && (!stats.restored || (stats.nCtx ?? model?.nCtx)))) && (
@@ -5090,27 +5103,32 @@ ${pdf ? ready : ""}
                     {(model?.effortLevels?.length ?? 0) > 0 ? (
                       <div className="tool-group">
                         <button
-                          className={`tool-item tool-parent ${thinkEnabled ? "on" : ""}`}
+                          className={`tool-item tool-parent ${thinkOn ? "on" : ""} ${model?.thinkOnly ? "fixed" : ""}`}
                           onClick={() => {
-                            setThinkEnabled(!thinkEnabled);
+                            if (!model?.thinkOnly) setThinkEnabled(!thinkEnabled);
                           }}
-                          title={t("effortHint")}
+                          aria-disabled={model?.thinkOnly || undefined}
+                          title={model?.thinkOnly ? t("thinkAlways") : t("effortHint")}
                         >
                           <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
                             <path d="M9.5 18h5M10.5 21h3" strokeLinecap="round" />
                             <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" strokeLinejoin="round" />
                           </svg>
                           <span className="ti-label">{t("toolThink")}</span>
-                          <span className="ti-check">
-                            {thinkEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
-                          </span>
+                          {model?.thinkOnly ? (
+                            <span className="ti-always">{t("thinkAlwaysShort")}</span>
+                          ) : (
+                            <span className="ti-check">
+                              {thinkEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
+                            </span>
+                          )}
                           <span className="ti-caret">›</span>
                         </button>
                         <div className="tool-submenu">
                           {(model?.effortLevels ?? []).map((lvl) => (
                             <button
                               key={lvl}
-                              className={`tool-item ${thinkEnabled && effortRung === lvl ? "on" : ""}`}
+                              className={`tool-item ${thinkOn && effortRung === lvl ? "on" : ""}`}
                               onClick={() => {
                                 setEffort(lvl);
                                 setThinkEnabled(true);
@@ -5118,7 +5136,7 @@ ${pdf ? ready : ""}
                             >
                               <span className="ti-label">{effortLabel(lvl, t)}</span>
                               <span className="ti-check">
-                                {thinkEnabled && effortRung === lvl ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
+                                {thinkOn && effortRung === lvl ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
                               </span>
                             </button>
                           ))}
@@ -5126,21 +5144,32 @@ ${pdf ? ready : ""}
                       </div>
                     ) : (
                     <button
-                      className={`tool-item ${thinkEnabled && model?.supportsThinking ? "on" : ""}`}
+                      className={`tool-item ${thinkOn && model?.supportsThinking ? "on" : ""} ${model?.thinkOnly ? "fixed" : ""}`}
                       onClick={() => {
-                        setThinkEnabled(!thinkEnabled);
+                        if (!model?.thinkOnly) setThinkEnabled(!thinkEnabled);
                       }}
                       disabled={!model?.supportsThinking}
-                      title={model && !model.supportsThinking ? t("thinkUnsupported") : undefined}
+                      aria-disabled={model?.thinkOnly || undefined}
+                      title={
+                        model && !model.supportsThinking
+                          ? t("thinkUnsupported")
+                          : model?.thinkOnly
+                            ? t("thinkAlways")
+                            : undefined
+                      }
                     >
                       <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
                         <path d="M9.5 18h5M10.5 21h3" strokeLinecap="round" />
                         <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" strokeLinejoin="round" />
                       </svg>
                       <span className="ti-label">{t("toolThink")}</span>
-                      <span className="ti-check">
-                        {thinkEnabled && model?.supportsThinking ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
-                      </span>
+                      {model?.thinkOnly ? (
+                        <span className="ti-always">{t("thinkAlwaysShort")}</span>
+                      ) : (
+                        <span className="ti-check">
+                          {thinkEnabled && model?.supportsThinking ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
+                        </span>
+                      )}
                     </button>
                     )}
                     <button
