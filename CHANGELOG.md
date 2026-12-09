@@ -80,6 +80,13 @@
   thought was shown as the answer, copied with it, exported with it and sent
   back to it as what it had said. That thought is now left out of all four,
   as it is in Code mode.
+- **A model's size is all of it.** A model that comes in several files was
+  shown at the size of its first: Qwen4 35B-A3B, in two parts and a vision
+  encoder, read 23.9 GB for the 34.6 GB it takes. The model menu, the model
+  chip and its info now count every part, and a model that is a folder
+  (MLX) everything in it, its tokenizer and configs too; a music model
+  counts its configs. Deleting a split model kept in the models folder
+  itself takes all its parts, not just the first.
 - **Engine updates carry every architecture again.** Upstream llama.cpp had
   moved past code that Olala, Maxwell-V1, Unlimited-OCR-2 and GigaChat 4
   touch, and engine updates left those four out: their models ran on the

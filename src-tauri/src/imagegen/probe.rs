@@ -552,7 +552,8 @@ pub fn probe_image_model(path: &Path, overrides: &Overrides, roots: &[PathBuf]) 
         .collect();
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     let quant = Some(crate::download::quant_label_of(stem)).filter(|q| q != "DEFAULT");
-    let own = size_mb(path)
+    // Every part of a split GGUF, and the companions in its own folder.
+    let own = crate::commands::gguf_parts(path).iter().map(|p| size_mb(p)).sum::<u64>()
         + components.iter().filter(|c| c.source == "folder").map(|c| c.size_mb).sum::<u64>();
     // Qwen-Image Edit 2511 conditions on the reference at timestep zero;
     // ComfyUI's conversions mark it in a tensor the engine reads, a GGUF of

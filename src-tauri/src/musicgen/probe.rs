@@ -388,7 +388,7 @@ pub fn probe_music_model(path: &Path) -> Option<MusicProbe> {
                     "weights"
                 };
                 if f.is_file() {
-                    size += if file.ends_with(".gguf") { file_len(&f) } else { 0 };
+                    size += file_len(&f);
                     p.components.push(Component { role, file: file.to_string(), size: file_len(&f) });
                 } else {
                     p.missing.push(file.to_string());

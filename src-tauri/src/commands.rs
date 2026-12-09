@@ -383,6 +383,14 @@ pub async fn load_model(
     }
 
     info.backend = backend.name().to_string();
+    // What the engine counts is the weights it read (llama.cpp's tensors, the
+    // MLX shards); what the model takes is all its files, as the picker says.
+    if !is_image && !is_music {
+        let p = path_for_log.clone();
+        if let Ok(Some(mb)) = tokio::task::spawn_blocking(move || model_disk_mb(Path::new(&p))).await {
+            info.size_mb = Some(mb);
+        }
+    }
     *state.engine.write().await = Some(backend);
     *state.model.write().await = Some(info.clone());
     Ok(info)
@@ -1439,6 +1447,79 @@ pub(crate) fn gguf_shard_index(name: &str) -> Option<u32> {
     None
 }
 
+/// Every file of a GGUF that llama.cpp splits across several (…-00001-of-00002
+/// and its siblings), or the one file when it is not split.
+pub(crate) fn gguf_parts(path: &Path) -> Vec<PathBuf> {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return vec![path.to_path_buf()];
+    };
+    let lower = name.to_lowercase();
+    if gguf_shard_index(&lower).is_none() {
+        return vec![path.to_path_buf()];
+    }
+    // "<stem>-00001-of-00002.gguf": the parts share "<stem>-" and "-of-00002.gguf".
+    let stem = lower.strip_suffix(".gguf").unwrap_or(&lower);
+    let (head, tail) = (&stem[..stem.len() - 15], &stem[stem.len() - 9..]);
+    let mut parts: Vec<PathBuf> = path
+        .parent()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().and_then(|s| s.to_str()).is_some_and(|n| {
+                        let n = n.to_lowercase();
+                        let s = n.strip_suffix(".gguf").unwrap_or(&n);
+                        n.ends_with(".gguf")
+                            && gguf_shard_index(&n).is_some()
+                            && s.len() == stem.len()
+                            && s.starts_with(head)
+                            && s.ends_with(tail)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if parts.is_empty() {
+        parts.push(path.to_path_buf());
+    }
+    parts.sort();
+    parts
+}
+
+/// What a model takes on disk, all of it, in MiB: a GGUF's every part and the
+/// vision encoder paired with it; a model that is a folder (MLX), everything
+/// in the folder — weights, tokenizer, configs.
+pub(crate) fn model_disk_mb(path: &Path) -> Option<u64> {
+    fn tree(p: &Path, depth: u32) -> u64 {
+        std::fs::read_dir(p)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| match e.file_type() {
+                        // A linked folder could lead back up: not followed.
+                        Ok(t) if t.is_dir() => if depth < 8 { tree(&e.path(), depth + 1) } else { 0 },
+                        _ => std::fs::metadata(e.path()).map(|m| m.len()).unwrap_or(0),
+                    })
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    let bytes = if meta.is_dir() {
+        tree(path, 0)
+    } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("gguf")) {
+        let parts: u64 = gguf_parts(path).iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
+        let mmproj = crate::inference::llama::find_mmproj(&path.to_string_lossy())
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        parts + mmproj
+    } else {
+        meta.len()
+    };
+    Some(bytes / (1024 * 1024))
+}
+
 /// List `.gguf` models discovered in the scanned directories, for the in-app
 /// hot-swap picker.
 #[tauri::command(async)]
@@ -1486,15 +1567,9 @@ pub fn list_models(app: tauri::AppHandle) -> Result<Vec<ModelEntry>, String> {
                 .unwrap_or_default();
             let mmproj = crate::inference::llama::find_mmproj(&path.to_string_lossy())
                 .map(|p| p.to_string_lossy().to_string());
-            // Honest on-disk footprint: weights + paired vision encoder.
-            let size_mb = std::fs::metadata(&path).ok().map(|m| {
-                let extra = mmproj
-                    .as_deref()
-                    .and_then(|p| std::fs::metadata(p).ok())
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                (m.len() + extra) / (1024 * 1024)
-            });
+            // Honest on-disk footprint: every part of the weights + the
+            // paired vision encoder.
+            let size_mb = model_disk_mb(&path);
             out.push(ModelEntry {
                 name,
                 path: path.to_string_lossy().to_string(),
@@ -1524,7 +1599,7 @@ pub fn list_models(app: tauri::AppHandle) -> Result<Vec<ModelEntry>, String> {
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default(),
                 path: path.to_string_lossy().to_string(),
-                size_mb: Some(crate::inference::mlx::mlx_dir_size_mb(path)),
+                size_mb: model_disk_mb(path),
                 mmproj: None,
                 format: "mlx",
                 vision: crate::inference::mlx::mlx_dir_has_vision(path),
@@ -1729,6 +1804,12 @@ pub async fn delete_model_file(
     if parent_is_models_root {
         let mmproj = crate::inference::llama::find_mmproj(&canon.to_string_lossy());
         std::fs::remove_file(&canon).map_err(|e| trf!("删除失败:{e}", "delete failed: {e}"))?;
+        // The rest of a split model goes with its first part.
+        for part in gguf_parts(&canon) {
+            if part != canon {
+                let _ = std::fs::remove_file(part);
+            }
+        }
         // Remove a flat-dir mmproj orphaned by this delete (it only paired
         // because this was the folder's single main model).
         if let Some(p) = mmproj {
@@ -2227,6 +2308,45 @@ mod tests {
         assert_eq!(gguf_shard_index("模型-00002-of-00003.gguf"), Some(2));
         assert_eq!(gguf_shard_index("qwen-00001-of-00004.gguf"), Some(1));
         assert_eq!(gguf_shard_index("qwen-q4.gguf"), None);
+    }
+
+    /// A model's size is all of it: Qwen4 35B-A3B comes in two parts and a
+    /// vision encoder, and the picker said 23.9 GB — the first part and the
+    /// encoder — for 34.6 GB on disk. Another quant's parts in the same folder
+    /// are not this model's.
+    #[test]
+    fn a_split_model_counts_every_part() {
+        use super::{gguf_parts, model_disk_mb};
+        let dir = std::env::temp_dir().join(format!("chaty-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["qwen4", "mixed", "mlx/sub"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let mb = |n: usize| vec![0u8; n * 1024 * 1024];
+        let put = |f: &str, n: usize| std::fs::write(dir.join(f), mb(n)).unwrap();
+        // As the store lays out Qwen4: two parts and the encoder.
+        put("qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 3);
+        put("qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 2);
+        put("qwen4/mmproj-F16.gguf", 1);
+        assert_eq!(model_disk_mb(&dir.join("qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf")), Some(6));
+        // Two quants' parts side by side: each its own.
+        put("mixed/Qwen4-Q4_K_XL-00001-of-00002.gguf", 1);
+        put("mixed/Qwen4-Q4_K_XL-00002-of-00002.gguf", 1);
+        put("mixed/Qwen4-Q8_0-00001-of-00003.gguf", 1);
+        put("mixed/Qwen4-Q8_0-00002-of-00003.gguf", 1);
+        put("mixed/Other.gguf", 1);
+        let names = |f: &str| -> Vec<String> {
+            gguf_parts(&dir.join(f)).iter().map(|p| p.file_name().unwrap().to_string_lossy().into()).collect()
+        };
+        assert_eq!(names("mixed/Qwen4-Q4_K_XL-00001-of-00002.gguf"), ["Qwen4-Q4_K_XL-00001-of-00002.gguf", "Qwen4-Q4_K_XL-00002-of-00002.gguf"]);
+        assert_eq!(names("mixed/Qwen4-Q8_0-00001-of-00003.gguf"), ["Qwen4-Q8_0-00001-of-00003.gguf", "Qwen4-Q8_0-00002-of-00003.gguf"]);
+        assert_eq!(names("mixed/Other.gguf"), ["Other.gguf"]);
+        // A folder model: everything in it, however deep.
+        put("mlx/model.safetensors", 2);
+        put("mlx/tokenizer.json", 1);
+        put("mlx/sub/extra.bin", 1);
+        assert_eq!(model_disk_mb(&dir.join("mlx")), Some(4));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The chosen models folder, and the three ways it can be absent. This is
