@@ -106,7 +106,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 scraper = "0.23"
 percent-encoding = "2"
-pdf-extract = "0.7"
+pdf-extract = "0.12"
 ocrs = "0.12.2"
 rten = "0.24.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
@@ -119,16 +119,16 @@ fast2s = "0.3"
 base64 = "0.22"
 libc = "0.2"
 # .docx text extraction (OOXML is a zip of XML parts).
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # Runtime packs: the index's Ed25519 signature and each pack's SHA-256. Both
 # already in the tree (rustls, tauri), so nothing new is compiled.
 ring = "0.17"
 sha2 = "0.10"
 # Embedded-image extraction from PDFs (same lopdf pdf-extract uses).
-lopdf = "0.34"
+lopdf = "0.42"
 flate2 = "1" # inflate PDF image streams ourselves — lopdf's own decompress rejects Chrome-print PDFs
 # .xlsx spreadsheet reading (handles shared strings, numbers, dates).
-calamine = "0.26"
+calamine = "0.40"
 # Agentic coding tools: file glob + content grep over the workspace.
 glob = "0.3"
 regex = "1"

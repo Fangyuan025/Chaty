@@ -210,17 +210,46 @@ fn extract_text(path: &str) -> Result<String, String> {
     }
 }
 
-/// Extract visible text from a .pptx: every `ppt/slides/slideN.xml` part,
-/// tags stripped, one block per slide.
+/// Extract visible text from a .pptx: each slide's text, and its speaker
+/// notes, one block per slide in the order the deck shows them.
 pub(crate) fn extract_pptx(path: &str) -> Result<String, String> {
+    use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| trf!("PPTX 解析失败:{e}", "not a valid .pptx: {e}"))?;
-    let mut slides: Vec<(usize, String)> = Vec::new();
     let mut budget = crate::zipguard::Budget::default();
-    for i in 0..zip.len() {
-        let Ok(mut entry) = zip.by_index(i) else { continue };
-        let name = entry.name().to_string();
+    // A small part (the deck's list, a slide's relations, its notes), read
+    // whole up to 4 MB.
+    fn small(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<String> {
+        let mut s = String::new();
+        zip.by_name(name).ok()?.take(4 << 20).read_to_string(&mut s).ok()?;
+        Some(s)
+    }
+    // The order the deck shows its slides in: presentation.xml lists them,
+    // by relation id, and a slide's file number is only the order it was
+    // made in. A deck whose slides were moved read in the wrong order.
+    let order: std::collections::HashMap<String, usize> = (|| {
+        let pres = small(&mut zip, "ppt/presentation.xml")?;
+        let rels = small(&mut zip, "ppt/_rels/presentation.xml.rels")?;
+        let target: std::collections::HashMap<String, String> = xml_elements(&rels, "Relationship")
+            .filter_map(|r| Some((xml_attr(r, "Id")?, xml_attr(r, "Target")?)))
+            .collect();
+        let list = &pres[pres.find("<p:sldIdLst")?..];
+        let list = &list[..list.find("</p:sldIdLst>").unwrap_or(list.len())];
+        Some(
+            xml_elements(list, "p:sldId")
+                .filter_map(|e| target.get(&xml_attr(e, "r:id")?))
+                .filter_map(|t| t.rsplit('/').next().map(str::to_string))
+                .enumerate()
+                .map(|(i, f)| (f, i))
+                .collect(),
+        )
+    })()
+    .unwrap_or_default();
+
+    let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).collect();
+    let mut slides: Vec<(usize, usize, String)> = Vec::new();
+    for name in names {
         let Some(num) = name
             .strip_prefix("ppt/slides/slide")
             .and_then(|r| r.strip_suffix(".xml"))
@@ -228,41 +257,235 @@ pub(crate) fn extract_pptx(path: &str) -> Result<String, String> {
         else {
             continue;
         };
+        let file = format!("slide{num}.xml");
+        // A slide the deck no longer lists (left behind in the file) is not
+        // shown, so not read; a deck with no readable list goes by number.
+        let at = match order.get(&file) {
+            Some(&i) => i,
+            None if order.is_empty() => num,
+            None => continue,
+        };
+        let Ok(entry) = zip.by_name(&name) else { continue };
         // A slide past the caps is a built archive, not a deck: refused
         // whole, not skipped (see `zipguard`).
-        let xml = match crate::zipguard::read_part_string(&mut entry, crate::zipguard::PART_MAX) {
+        let xml = match crate::zipguard::read_part_string(entry, crate::zipguard::PART_MAX) {
             Ok(xml) => xml,
             Err(e) if crate::zipguard::is_too_big(&e) => return Err(e),
             Err(_) => continue,
         };
         budget.spend(xml.len())?;
-        // <a:t>text runs</a:t> hold the visible text; join runs with spaces.
-        let mut text = String::new();
-        let mut rest = xml.as_str();
-        while let Some(open) = rest.find("<a:t>") {
-            rest = &rest[open + 5..];
-            if let Some(close) = rest.find("</a:t>") {
-                text.push_str(&rest[..close]);
-                text.push(' ');
-                rest = &rest[close + 6..];
-            } else {
-                break;
-            }
+        let mut text = office_text(&xml, "a");
+        // The speaker's notes: the body of the notes page the slide points
+        // to (its other shapes are the slide's picture and its number).
+        let notes = small(&mut zip, &format!("ppt/slides/_rels/{file}.rels"))
+            .and_then(|rels| {
+                xml_elements(&rels, "Relationship")
+                    .find(|r| xml_attr(r, "Type").is_some_and(|t| t.ends_with("/notesSlide")))
+                    .and_then(|r| xml_attr(r, "Target"))
+            })
+            .and_then(|t| t.rsplit('/').next().map(|f| format!("ppt/notesSlides/{f}")))
+            .and_then(|n| small(&mut zip, &n))
+            .map(|xml| {
+                xml.split("<p:sp>")
+                    .skip(1)
+                    .filter_map(|sp| sp.split("</p:sp>").next())
+                    .filter(|sp| sp.contains("type=\"body\""))
+                    .map(|sp| office_text(sp, "a"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        let notes = notes.trim();
+        if !notes.is_empty() {
+            budget.spend(notes.len())?;
+            text = format!("{}\n{}{notes}", text.trim_end(), trf!("备注:", "Notes: "));
         }
         if !text.trim().is_empty() {
-            slides.push((num, text.trim().to_string()));
+            slides.push((at, num, text.trim().to_string()));
         }
     }
-    slides.sort_by_key(|(n, _)| *n);
+    slides.sort_by_key(|(at, num, _)| (*at, *num));
     let out = slides
         .into_iter()
-        .map(|(n, t)| format!("[幻灯片 {n}] {t}"))
+        .enumerate()
+        .map(|(i, (_, _, t))| format!("{}\n{t}", trf!("[幻灯片 {}]", "[Slide {}]", i + 1)))
         .collect::<Vec<_>>()
         .join("\n\n");
     if out.is_empty() {
         return Err(trf!("没有从演示文稿中解析到文本", "no text found in the deck").into());
     }
     Ok(out)
+}
+
+/// Every `<name …>` start tag (or empty element) in `xml`, as its inside.
+fn xml_elements<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    let open = format!("<{name}");
+    let mut rest = xml;
+    std::iter::from_fn(move || loop {
+        let at = rest.find(&open)?;
+        let after = &rest[at + open.len()..];
+        let end = after.find('>')?;
+        rest = &after[end..];
+        // `<p:sldIdLst` is not `<p:sldId`.
+        if after.starts_with(|c: char| c.is_whitespace() || c == '/' || c == '>') {
+            return Some(&after[..end]);
+        }
+    })
+}
+
+/// The value of `attr="…"` in a tag's inside, its entities decoded.
+fn xml_attr(tag: &str, attr: &str) -> Option<String> {
+    let mut rest = tag;
+    loop {
+        let at = rest.find(attr)?;
+        let before_ok = at == 0 || rest[..at].ends_with(|c: char| c.is_whitespace());
+        let after = rest[at + attr.len()..].trim_start();
+        if before_ok {
+            if let Some(v) = after.strip_prefix('=') {
+                let v = v.trim_start();
+                let q = v.chars().next()?;
+                if q == '"' || q == '\'' {
+                    let v = &v[1..];
+                    return Some(xml_unescape(&v[..v.find(q)?]));
+                }
+            }
+        }
+        rest = &rest[at + attr.len()..];
+    }
+}
+
+/// XML text with its entities read: the five named ones and numeric
+/// references, in one pass (a document's own "&amp;lt;" stays "&lt;").
+pub(crate) fn xml_unescape(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let semi = rest[..rest.len().min(12)].find(';');
+        let got = semi.and_then(|e| {
+            let name = &rest[1..e];
+            let c = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => name
+                    .strip_prefix("#x")
+                    .or_else(|| name.strip_prefix("#X"))
+                    .map(|h| u32::from_str_radix(h, 16))
+                    .or_else(|| name.strip_prefix('#').map(|d| d.parse::<u32>()))
+                    .and_then(|n| n.ok())
+                    .and_then(char::from_u32),
+            }?;
+            Some((c, e + 1))
+        });
+        match got {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text of an Office part, as it reads: what its text elements hold
+/// (`w:t` in a Word body, `a:t` in a slide — `ns` is the prefix — and `m:t`
+/// in an equation), never a
+/// field's code or text a tracked change deleted, and a text box once (its
+/// fallback copy for old readers is passed over). A paragraph ends a line, a
+/// table's cells are tab-separated with a row to a line, and runs of one
+/// paragraph join as they are: a word set in two styles is two runs.
+pub(crate) fn office_text(xml: &str, ns: &str) -> String {
+    let (t, p, br, cr, tab, tabs, tbl, tr, tc) = (
+        format!("{ns}:t"),
+        format!("/{ns}:p"),
+        format!("{ns}:br"),
+        format!("{ns}:cr"),
+        format!("{ns}:tab"),
+        format!("{ns}:tabs"),
+        format!("{ns}:tbl"),
+        format!("/{ns}:tr"),
+        format!("/{ns}:tc"),
+    );
+    let para_end = if ns == "w" { "\n\n" } else { "\n" };
+    let mut out = String::with_capacity(xml.len() / 4);
+    let (mut in_t, mut fallback, mut in_tabs, mut table) = (false, 0usize, 0usize, 0usize);
+    let mut rest = xml;
+    while let Some(lt) = rest.find('<') {
+        if in_t && fallback == 0 {
+            out.push_str(&xml_unescape(&rest[..lt]));
+        }
+        let Some(gt) = rest[lt..].find('>') else { break };
+        let tag = &rest[lt + 1..lt + gt];
+        rest = &rest[lt + gt + 1..];
+        let empty = tag.ends_with('/');
+        let name = tag.trim_end_matches('/').split(char::is_whitespace).next().unwrap_or("");
+        if name == "mc:Fallback" && !empty {
+            fallback += 1;
+        } else if name == "/mc:Fallback" {
+            fallback = fallback.saturating_sub(1);
+        } else if fallback > 0 {
+        } else if name == t || name == "m:t" {
+            in_t = !empty;
+        } else if name.strip_prefix('/').is_some_and(|n| n == t || n == "m:t") {
+            in_t = false;
+        } else if name == tabs && !empty {
+            in_tabs += 1;
+        } else if name.strip_prefix('/') == Some(tabs.as_str()) {
+            in_tabs = in_tabs.saturating_sub(1);
+        } else if ns == "w" && (name == tab && in_tabs == 0 || name == "w:ptab") {
+            out.push('\t');
+        } else if ns == "w" && name == "w:noBreakHyphen" {
+            out.push('-');
+        } else if name == br || name == cr {
+            out.push('\n');
+        } else if name == p {
+            out.push_str(if table > 0 { " " } else { para_end });
+        } else if name == tbl && !empty {
+            table += 1;
+        } else if name.strip_prefix('/') == Some(tbl.as_str()) {
+            table = table.saturating_sub(1);
+            out.push_str(para_end);
+        } else if name == tc {
+            out.truncate(out.trim_end_matches(' ').len());
+            out.push('\t');
+        } else if name == tr {
+            out.truncate(out.trim_end_matches([' ', '\t']).len());
+            out.push('\n');
+        }
+    }
+    // Lines without trailing blanks, and no more than one empty line in a row
+    // — none in a slide, whose blocks are kept whole by the blank line
+    // between slides.
+    let most = if ns == "w" { 1 } else { 0 };
+    let mut tidy = String::with_capacity(out.len());
+    let mut blank = 0;
+    for line in out.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            blank += 1;
+            if blank > most || tidy.is_empty() {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        tidy.push_str(line);
+        tidy.push('\n');
+    }
+    tidy.truncate(tidy.trim_end().len());
+    tidy
 }
 
 /// Run a parser that may assert instead of erroring. `None` on panic.
@@ -389,8 +612,7 @@ fn pdf_by_page(doc: &pdf_extract::Document) -> Result<String, String> {
 }
 
 /// Extract visible text from a .docx (OOXML: a zip whose `word/document.xml`
-/// holds the body). Paragraph/line/tab tags become whitespace; all other tags
-/// are stripped and the basic XML entities decoded.
+/// holds the body), as `office_text` reads it.
 pub(crate) fn extract_docx(path: &str) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(file)
@@ -399,30 +621,7 @@ pub(crate) fn extract_docx(path: &str) -> Result<String, String> {
         .by_name("word/document.xml")
         .map_err(|_| trf!("DOCX 缺少 word/document.xml,文件可能已损坏", "the .docx has no word/document.xml — the file may be damaged"))?;
     let xml = crate::zipguard::read_part_string(body, crate::zipguard::PART_MAX)?;
-
-    // Turn structural tags into whitespace before stripping the rest.
-    let xml = xml
-        .replace("</w:p>", "\n\n")
-        .replace("<w:br/>", "\n")
-        .replace("<w:br />", "\n")
-        .replace("<w:tab/>", "\t")
-        .replace("<w:tab />", "\t");
-    let mut out = String::with_capacity(xml.len());
-    let mut in_tag = false;
-    for c in xml.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    Ok(out
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'"))
+    Ok(office_text(&xml, "w"))
 }
 
 /// Extract a .xlsx workbook as tab-separated rows (one block per sheet). calamine
@@ -444,7 +643,7 @@ pub(crate) fn extract_xlsx(path: &str) -> Result<String, String> {
         }
         out.push_str(&format!("# {name}\n"));
         for row in range.rows() {
-            let cells: Vec<String> = row.iter().map(|c| c.to_string()).collect();
+            let cells: Vec<String> = row.iter().map(cell_text).collect();
             if cells.iter().all(|s| s.trim().is_empty()) {
                 continue; // skip blank rows
             }
@@ -454,6 +653,38 @@ pub(crate) fn extract_xlsx(path: &str) -> Result<String, String> {
         out.push('\n');
     }
     Ok(out)
+}
+
+/// A cell as it reads in the sheet. A date is a number of days to calamine,
+/// and its plain text was that number: 2026-01-01 came out as 46023, which is
+/// what the model was given to read.
+fn cell_text(c: &calamine::Data) -> String {
+    use calamine::Data;
+    match c {
+        Data::DateTime(dt) if dt.is_duration() => {
+            let secs = (dt.as_f64() * 86_400.0).round() as i64;
+            let sign = if secs < 0 { "-" } else { "" };
+            let s = secs.abs();
+            format!("{sign}{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+        }
+        Data::DateTime(dt) => {
+            let (y, mo, d, h, mi, s, _) = dt.to_ymd_hms_milli();
+            let time = match (h, mi, s) {
+                (0, 0, 0) => String::new(),
+                (_, _, 0) => format!("{h:02}:{mi:02}"),
+                _ => format!("{h:02}:{mi:02}:{s:02}"),
+            };
+            if dt.as_f64().abs() < 1.0 && !time.is_empty() {
+                // A time of day with no date.
+                time
+            } else if time.is_empty() {
+                format!("{y:04}-{mo:02}-{d:02}")
+            } else {
+                format!("{y:04}-{mo:02}-{d:02} {time}")
+            }
+        }
+        other => other.to_string(),
+    }
 }
 
 /// Paragraph-aware sliding-window chunking: split on blank lines, pack
@@ -1219,9 +1450,11 @@ pub async fn rag_add_document(
 /// OCR-able images, and a broad set of text/code/markup/config files (each
 /// read in its own encoding, see `textenc`). Kept in sync with the
 /// file-picker filter in KnowledgePanel.tsx.
+/// What a folder brings into the knowledge base; the same list the file
+/// pickers offer (src/lib/docTypes.ts — a test holds the two together).
 const SUPPORTED_EXTS: &[&str] = &[
     // documents + images
-    "pdf", "docx", "xlsx", "png", "jpg", "jpeg", "webp", "bmp", "gif",
+    "pdf", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "webp", "bmp", "gif",
     // plain docs / data
     "txt", "md", "markdown", "mdx", "rst", "org", "tex", "log", "csv", "tsv", "json", "jsonl",
     "ndjson", "yaml", "yml", "toml", "ini", "cfg", "conf", "properties", "env",
@@ -2010,5 +2243,116 @@ mod tests {
         let scores = bm25_scores(&corpus, "统一内存 GPU");
         assert!(scores[2] > scores[1]);
         assert!(scores[0] > scores[1]);
+    }
+
+    fn office_zip(name: &str, parts: &[(&str, &str)]) -> String {
+        use std::io::Write;
+        let path = temp_file(name, b"");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (part, body) in parts {
+            z.start_file(*part, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(body.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn xml_entities_are_read_once() {
+        use super::xml_unescape as u;
+        assert_eq!(u("R&amp;D &lt;b&gt; &quot;x&quot; it&apos;s"), "R&D <b> \"x\" it's");
+        // A document that says "&lt;" in words keeps it.
+        assert_eq!(u("&amp;lt;"), "&lt;");
+        assert_eq!(u("&#20013;&#x6587; &#xA9;"), "中文 ©");
+        assert_eq!(u("a & b &nope; &#xZZ; &"), "a & b &nope; &#xZZ; &");
+    }
+
+    /// A Word body reads as it shows: runs of a word joined, a field's code
+    /// and deleted text left out, a text box once, a table by rows.
+    #[test]
+    fn a_word_body_reads_as_it_shows() {
+        let body = r#"<?xml version="1.0"?><w:document><w:body>
+<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr><w:r><w:t>Hel</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>lo</w:t></w:r><w:r><w:tab/><w:t xml:space="preserve"> R&amp;D &amp;lt;x&amp;gt; &#x2014; &#169;</w:t></w:r></w:p>
+<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://x.y" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>链接</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:del><w:r><w:delText>删掉的</w:delText></w:r></w:del><w:ins><w:r><w:t>新加的</w:t></w:r></w:ins></w:p>
+<w:p/><w:p></w:p><w:p/>
+<w:tbl><w:tblPr/><w:tr><w:tc><w:p><w:r><w:t>姓名</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>年龄</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>张三</w:t></w:r></w:p><w:p><w:r><w:t>(经理)</w:t></w:r></w:p></w:tc><w:tc><w:p><m:oMathPara><m:oMath><m:r><m:t>x²</m:t></m:r></m:oMath></m:oMathPara><w:r><w:t>30</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>文本框</w:t></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:t>文本框</w:t></w:r></w:p></w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>
+<w:p><w:r><w:t>行一</w:t><w:br/><w:t>行二</w:t></w:r></w:p>
+</w:body></w:document>"#;
+        let path = office_zip("body.docx", &[("word/document.xml", body)]);
+        assert_eq!(
+            super::extract_docx(&path).unwrap(),
+            "Hello\t R&D &lt;x&gt; — ©\n\n链接新加的\n\n姓名\t年龄\n张三 (经理)\tx²30\n\n文本框\n\n行一\n行二"
+        );
+    }
+
+    /// A deck reads in the order it shows its slides, not the order they
+    /// were made in; a slide it no longer lists is left out; a slide's
+    /// speaker notes come with it, without the notes page's slide number.
+    #[test]
+    fn a_deck_reads_in_its_own_order_with_its_notes() {
+        let sp = |t: &str| format!(r#"<p:sp><p:txBody><a:bodyPr/><a:p><a:r><a:t>{t}</a:t></a:r></a:p></p:txBody></p:sp>"#);
+        let slide = |inner: String| format!(r#"<p:sld><p:cSld><p:spTree>{inner}</p:spTree></p:cSld></p:sld>"#);
+        let s1 = slide(r#"<p:sp><p:txBody><a:p><a:r><a:t>第一</a:t></a:r><a:r><a:rPr b="1"/><a:t>张</a:t></a:r></a:p><a:p><a:r><a:t>R&amp;D</a:t></a:r><a:br/><a:r><a:t>下一行</a:t></a:r></a:p></p:txBody></p:sp>"#.to_string());
+        let s2 = slide(sp("Opening"));
+        let s3 = slide(sp("left behind"));
+        let pres = r#"<p:presentation><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst><p:sldId id="257" r:id="rId3"/><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>"#;
+        let rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rId2" Type="http://x/slide" Target="slides/slide1.xml"/><Relationship Id="rId3" Type="http://x/slide" Target="slides/slide2.xml"/></Relationships>"#;
+        let s1rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/slideLayout" Target="../slideLayouts/slideLayout2.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide7.xml"/></Relationships>"#;
+        let notes = r#"<p:notes><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>讲稿</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum" sz="quarter" idx="5"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:fld type="slidenum"><a:t>1</a:t></a:fld></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>"#;
+        let path = office_zip(
+            "deck.pptx",
+            &[
+                ("ppt/presentation.xml", pres),
+                ("ppt/_rels/presentation.xml.rels", rels),
+                ("ppt/slides/slide1.xml", &s1),
+                ("ppt/slides/slide2.xml", &s2),
+                ("ppt/slides/slide3.xml", &s3),
+                ("ppt/slides/_rels/slide1.xml.rels", s1rels),
+                ("ppt/notesSlides/notesSlide7.xml", notes),
+            ],
+        );
+        let (slide_n, note) = if crate::agent::lang_is_en() { ("Slide", "Notes: ") } else { ("幻灯片", "备注:") };
+        assert_eq!(
+            super::extract_pptx(&path).unwrap(),
+            format!("[{slide_n} 1]\nOpening\n\n[{slide_n} 2]\n第一张\nR&D\n下一行\n{note}讲稿")
+        );
+        // A deck without its list goes by the slides' numbers.
+        let bare = office_zip("bare.pptx", &[("ppt/slides/slide10.xml", &s3), ("ppt/slides/slide2.xml", &s2)]);
+        assert_eq!(super::extract_pptx(&bare).unwrap(), format!("[{slide_n} 1]\nOpening\n\n[{slide_n} 2]\nleft behind"));
+    }
+
+    /// A folder brings in what the pickers offer. Slides were offered by the
+    /// chat's picker and read, but a folder passed them over and the
+    /// knowledge base's own picker did not offer them.
+    #[test]
+    fn a_folder_brings_in_what_the_pickers_offer() {
+        let ts = include_str!("../../src/lib/docTypes.ts");
+        let list = &ts[ts.find("DOC_EXTS = [").unwrap()..];
+        let list = &list[..list.find("];").unwrap()];
+        let mut offered: Vec<&str> = list.split('"').skip(1).step_by(2).collect();
+        let mut read: Vec<&str> = super::SUPPORTED_EXTS.to_vec();
+        offered.sort_unstable();
+        read.sort_unstable();
+        assert_eq!(offered, read);
+        assert!(read.contains(&"pptx"));
+    }
+
+    /// A spreadsheet's dates read as dates: they came out as days since 1900.
+    #[test]
+    fn a_sheet_date_reads_as_a_date() {
+        use calamine::{Data, ExcelDateTime, ExcelDateTimeType::*};
+        let at = |v: f64, t| super::cell_text(&Data::DateTime(ExcelDateTime::new(v, t, false)));
+        assert_eq!(at(46023.0, DateTime), "2026-01-01");
+        assert_eq!(at(46365.5729166667, DateTime), "2026-12-09 13:45");
+        assert_eq!(at(46365.57292824074, DateTime), "2026-12-09 13:45:01");
+        assert_eq!(at(0.75, DateTime), "18:00");
+        assert_eq!(at(1.5, TimeDelta), "36:00:00");
+        // In the 1904 system the same day is 1462 fewer.
+        let mac = Data::DateTime(ExcelDateTime::new(44561.0, DateTime, true));
+        assert_eq!(super::cell_text(&mac), "2026-01-01");
+        assert_eq!(super::cell_text(&Data::Float(3.5)), "3.5");
+        assert_eq!(super::cell_text(&Data::String("促销 ✓".into())), "促销 ✓");
+        assert_eq!(super::cell_text(&Data::DateTimeIso("2026-01-01T00:00:00".into())), "2026-01-01T00:00:00");
     }
 }

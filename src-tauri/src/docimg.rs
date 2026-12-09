@@ -84,7 +84,7 @@ fn extract_ooxml(path: &str, cap: usize, out: &mut Vec<String>) {
             break;
         }
         let Ok(mut entry) = zip.by_index(i) else { continue };
-        let name = entry.name().to_lowercase();
+        let Ok(name) = entry.name().map(|n| n.to_lowercase()) else { continue };
         let in_media = name.starts_with("word/media/")
             || name.starts_with("xl/media/")
             || name.starts_with("ppt/media/");

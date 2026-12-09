@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { BusyNote } from "./BusyNote";
 import { createPortal } from "react-dom";
 import { open } from "../lib/dialog";
@@ -21,19 +21,10 @@ import {
   type RagStatus,
 } from "../lib/ipc";
 import { Icon } from "./Icon";
+import { DOC_EXTS } from "../lib/docTypes";
 
 // Mirrors SUPPORTED_EXTS in src-tauri/src/rag.rs — documents, images, and a
 // broad set of text/code/markup/config files.
-const KB_EXTS = [
-  "pdf", "docx", "xlsx", "png", "jpg", "jpeg", "webp", "bmp", "gif",
-  "txt", "md", "markdown", "mdx", "rst", "org", "tex", "log", "csv", "tsv", "json", "jsonl",
-  "ndjson", "yaml", "yml", "toml", "ini", "cfg", "conf", "properties", "env",
-  "html", "htm", "xml", "css", "scss", "sass", "less", "vue", "svelte", "astro",
-  "js", "mjs", "cjs", "jsx", "ts", "tsx", "py", "pyi", "rs", "go", "java", "kt", "kts", "c", "h",
-  "cpp", "cc", "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "sh", "bash", "zsh",
-  "fish", "ps1", "bat", "sql", "lua", "r", "jl", "pl", "pm", "dart", "ex", "exs", "erl", "hs",
-  "clj", "cljs", "elm", "ml", "fs", "vb", "gradle", "groovy", "m", "mm",
-];
 
 /** Local knowledge-base manager: embedding model, documents, indexing. */
 export function KnowledgePanel({
@@ -42,6 +33,7 @@ export function KnowledgePanel({
   onReport,
   captionImages = true,
   held = null,
+  dropRef,
 }: {
   onClose: () => void;
   /** The model is at work elsewhere (a Code turn): reading the library is
@@ -51,6 +43,8 @@ export function KnowledgePanel({
   onReport?: () => void;
   /** Settings → Chat → describe images inside documents. */
   captionImages?: boolean;
+  /** Where the window sends files dropped on it while the panel is open. */
+  dropRef?: MutableRefObject<((paths: string[]) => void) | null>;
 }) {
   const { t } = useI18n();
   const confirm = useConfirm();
@@ -59,6 +53,8 @@ export function KnowledgePanel({
   const [dl, setDl] = useState<{ pct: number; eta: number | null } | null>(null);
   const dlEtaStore = useRef<EtaSample[]>([]);
   const [indexing, setIndexing] = useState<{ name: string; pct: number } | null>(null);
+  const indexingRef = useRef(false);
+  indexingRef.current = !!indexing;
   const heldRef = useRef(held);
   heldRef.current = held;
   const [error, setError] = useState("");
@@ -127,11 +123,59 @@ export function KnowledgePanel({
     refresh();
   }
 
+  /** Files and folders dropped on the window while the panel is open. They
+   *  went to the chat's input behind it, as an attachment, out of sight. */
+  async function dropIn(paths: string[]) {
+    setError("");
+    if (!ready) return setError(t("kbDropWait"));
+    if (indexingRef.current || heldRef.current) return;
+    const files: string[] = [];
+    const folders: { dir: string; files: string[] }[] = [];
+    const refused: string[] = [];
+    for (const path of paths) {
+      const base = path.split(/[/\\]/).pop() ?? path;
+      const ext = base.includes(".") ? base.split(".").pop()!.toLowerCase() : "";
+      if (ext && DOC_EXTS.includes(ext)) {
+        files.push(path);
+        continue;
+      }
+      // A folder, read as the folder import reads one; anything else is
+      // named back.
+      const inside = await ragListSupportedFiles(path).catch(() => null);
+      if (inside) folders.push({ dir: path, files: inside });
+      else refused.push(base);
+    }
+    const many = folders.reduce((n, f) => n + f.files.length, 0);
+    if (
+      many > 20 &&
+      !(await confirm({
+        title: t("kbAddFolder"),
+        message: t("kbFolderConfirm", { n: many }),
+        confirmLabel: t("kbFolderConfirmGo"),
+      }))
+    ) {
+      folders.length = 0;
+    }
+    if (files.length) await ingestPaths(files);
+    for (const f of folders) await ingestPaths(f.files, f.dir);
+    if (refused.length) setError(t("kbDropUnsupported", { names: refused.join(t("listSep")) }));
+    else if (!files.length && folders.length && !many) setError(t("kbFolderEmpty"));
+  }
+  const dropInRef = useRef(dropIn);
+  dropInRef.current = dropIn;
+  useEffect(() => {
+    if (!dropRef) return;
+    dropRef.current = (paths) => void dropInRef.current(paths);
+    return () => {
+      dropRef.current = null;
+    };
+  }, [dropRef]);
+
   async function addDocuments() {
     setError("");
     const picked = await open({
       multiple: true,
-      filters: [{ name: "Documents / Images", extensions: KB_EXTS }],
+      filters: [{ name: t("docFilter"), extensions: DOC_EXTS }],
     });
     const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
     if (paths.length) await ingestPaths(paths);

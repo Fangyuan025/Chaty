@@ -8107,7 +8107,7 @@ mod tests {
             use std::io::Write as _;
             let f = std::fs::File::create(&docx).unwrap();
             let mut z = zip::ZipWriter::new(f);
-            let opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default();
+            let opts = zip::write::SimpleFileOptions::default();
             z.start_file("word/document.xml", opts).unwrap();
             z.write_all(
                 br#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>agent reads documents now</w:t></w:r></w:p></w:body></w:document>"#,

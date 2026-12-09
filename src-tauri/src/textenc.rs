@@ -27,6 +27,13 @@ pub fn decode_unlabeled(bytes: &[u8]) -> String {
     enc.decode(bytes).0.into_owned()
 }
 
+/// Whether bytes are a binary file rather than text: a NUL byte in the first
+/// 8 KB. Text in UTF-16 starts with its byte-order mark and is not taken for
+/// one.
+pub fn looks_binary(bytes: &[u8]) -> bool {
+    Encoding::for_bom(bytes).is_none() && bytes[..bytes.len().min(8192)].contains(&0)
+}
+
 /// A web page or HTML file: by the Content-Type charset (`header`), else the
 /// page's own `<meta>`, else as `decode_unlabeled`.
 pub fn decode_page(bytes: &[u8], header: Option<&str>) -> String {
@@ -137,6 +144,20 @@ mod tests {
 
     fn enc(e: &'static Encoding, s: &str) -> Vec<u8> {
         e.encode(s).0.into_owned()
+    }
+
+    /// Text in any encoding is text; a file with NUL bytes is not.
+    #[test]
+    fn binary_is_told_from_text() {
+        assert!(!looks_binary(ZH.as_bytes()));
+        assert!(!looks_binary(&enc(encoding_rs::GBK, ZH)));
+        assert!(!looks_binary(b""));
+        // UTF-16 with its mark, as Notepad writes it, has NULs and is text.
+        let mut u16le = vec![0xFF, 0xFE];
+        u16le.extend("abc 中文".encode_utf16().flat_map(|u| u.to_le_bytes()));
+        assert!(!looks_binary(&u16le));
+        assert!(looks_binary(b"PK\x03\x04\x14\x00\x00\x00"));
+        assert!(looks_binary(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1\x00\x00"));
     }
 
     #[test]

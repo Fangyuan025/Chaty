@@ -59,7 +59,7 @@ pub async fn read_attachment(app: tauri::AppHandle, path: String) -> Result<Atta
                 .map_err(|e| trf!("OCR 失败：{e:#}", "OCR failed: {e:#}"))?;
             ("image".to_string(), text)
         }
-        _ => ("text".to_string(), read_text_file(&path)?),
+        _ => ("text".to_string(), read_text_file(&path, &name, &ext)?),
     };
 
     // Embedded images (docx/xlsx/pptx/pdf) ride along so vision models can SEE
@@ -95,7 +95,31 @@ pub async fn read_attachment(app: tauri::AppHandle, path: String) -> Result<Atta
 
 /// Read a text file in the encoding it is in (see `textenc`): UTF-16 from
 /// Notepad, Big5 and Shift_JIS were read as GB18030 before.
-fn read_text_file(path: &str) -> Result<String, String> {
+/// A file read as text. A binary one — an old .doc, a zip, a recording —
+/// came through as a page of mojibake, which the model was handed as the
+/// document; it is turned away, saying what can be attached.
+fn read_text_file(path: &str, name: &str, ext: &str) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if crate::textenc::looks_binary(&bytes) {
+        return Err(not_text(name, ext));
+    }
     Ok(crate::textenc::decode_unlabeled(&bytes))
+}
+
+/// Why a binary file can't be attached, and what to do instead.
+fn not_text(name: &str, ext: &str) -> String {
+    match ext {
+        "doc" | "xls" | "ppt" => trf!(
+            "{name} 是旧版 Office 格式，读不了：另存为 .docx、.xlsx、.pptx 或 PDF 后再附加",
+            "{name} is in the old Office format, which can't be read: save it as .docx, .xlsx or .pptx, or as a PDF, and attach that"
+        ),
+        "pages" | "numbers" | "key" => trf!(
+            "{name} 是 Pages、Numbers 或 Keynote 文件，读不了：导出为 PDF、Word、Excel 或 PowerPoint 后再附加",
+            "{name} is a Pages, Numbers or Keynote file, which can't be read: export it as a PDF, or to Word, Excel or PowerPoint, and attach that"
+        ),
+        _ => trf!(
+            "{name} 不是文本文件，读不了。能附加的有文本和代码、PDF、Word(.docx)、Excel(.xlsx)、PowerPoint(.pptx)和图片",
+            "{name} is not a text file, so it can't be read. You can attach text and code, a PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) or an image"
+        ),
+    }
 }

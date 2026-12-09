@@ -4,6 +4,7 @@ import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
 import { open, save } from "./dialog";
 import { asJob, type Job } from "./busy";
 import { voiceError } from "./voiceError";
+import { DOC_EXTS } from "./docTypes";
 
 export type Role = "system" | "user" | "assistant" | "tool";
 
@@ -2340,21 +2341,13 @@ export interface Attachment {
   images?: string[];
 }
 
-export async function pickAttachmentFile(): Promise<string | null> {
+/** Pick a file to attach; `filterName` names the picker's filter (Windows
+ *  and Linux show it), in the app's language. */
+export async function pickAttachmentFile(filterName: string): Promise<string | null> {
   const selected = await open({
     multiple: false,
     directory: false,
-    filters: [
-      {
-        name: "文档 / 图片",
-        extensions: [
-          "txt", "md", "markdown", "pdf", "docx", "xlsx", "pptx", "csv", "json", "log", "rs", "py",
-          "js", "ts", "tsx", "jsx", "java", "c", "cpp", "h", "hpp", "go",
-          "rb", "php", "html", "css", "xml", "yaml", "yml", "toml", "ini", "sh",
-          "png", "jpg", "jpeg", "webp", "bmp", "gif",
-        ],
-      },
-    ],
+    filters: [{ name: filterName, extensions: DOC_EXTS }],
   });
   return typeof selected === "string" ? selected : null;
 }

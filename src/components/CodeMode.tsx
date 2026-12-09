@@ -2395,7 +2395,7 @@ export function CodeMode({
 
   /** Attach a document or image to the next Code turn (mirrors chat). */
   async function attachCodeFile() {
-    const path = await pickAttachmentFile();
+    const path = await pickAttachmentFile(t("docFilter"));
     if (path) await attachCodePath(path);
   }
 

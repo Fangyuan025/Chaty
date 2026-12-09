@@ -43,6 +43,40 @@
 - **The model menu is grouped** by what a model is for — chat, image,
   music — when the folder holds more than one kind.
 
+### Documents read as they are
+
+- **A spreadsheet's dates read as dates.** A date in an Excel sheet is a
+  count of days to the file, and that is what the model was given:
+  2026-01-01 read as 46023. Dates, times and durations now read as the sheet
+  shows them.
+- **A Word document reads as it shows.** The code behind a table of
+  contents or a link, text a tracked change deleted and the position
+  numbers of a text box were read as part of the document, and each text
+  box twice. Only what the page shows is read now; a table reads a row to a
+  line, an equation reads, and the dotted tab before a page number is a tab.
+- **Slides read in the order they are shown, with their notes.** A word set
+  in two styles had a space put in it — in Chinese, between characters — a
+  slide moved in the deck kept the place it was made in, and a slide taken
+  out of it was still read. The deck's own order is followed now, the
+  speaker's notes come with each slide, and `&` and other marks read as
+  themselves.
+- **Slides go into the knowledge base.** Its picker did not offer a
+  PowerPoint file and importing a folder passed decks over, though the
+  chat read them. Files and folders dropped on the knowledge base go into
+  it too: they went to the chat behind it, as an attachment; a file it
+  can't read is named.
+- **A file that isn't text says so.** An old .doc, a zip or a recording
+  dropped in a chat was read as text, and the model was handed a page of
+  garbled characters as the document; it is turned away with what to do
+  instead — save an old Office file as .docx, .xlsx or .pptx, export a
+  Pages, Numbers or Keynote file. The chat's picker offers every kind of
+  file the knowledge base takes (Swift, SQL, Vue and others were left out),
+  named in the app's language.
+- **PDFs encrypted with AES open**, and long PDFs read two to three times
+  faster, on an updated reader; a PDF built to nest without end no longer
+  takes the app down. With it, the spreadsheet reader, the zip reader and
+  the sanitizer for diagrams are on their fixed releases.
+
 ### Smaller things
 
 - **Tips in the app's look.** What a button does showed in the system's

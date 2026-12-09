@@ -590,6 +590,9 @@ export default function App() {
   const [settingsRow, setSettingsRow] = useState<string | null>(null);
   /** Where a dropped file goes in the studio (a reference picture). */
   const imageDropRef = useRef<((path: string) => void) | null>(null);
+  /** The knowledge base's, while its panel is open: files dropped on the
+   *  window go into it. */
+  const kbDropRef = useRef<((paths: string[]) => void) | null>(null);
   const studio = useImageStudio({
     active: imageMode,
     onBusy: setBusy,
@@ -2026,6 +2029,10 @@ export default function App() {
           setDragging(false);
         } else if (p.type === "drop") {
           setDragging(false);
+          if (kbDropRef.current) {
+            kbDropRef.current(p.paths ?? []);
+            return;
+          }
           // Every file dropped, where more than one can be attached (Code
           // mode): only the first was taken, and the rest went without a word.
           for (const path of p.paths ?? []) {
@@ -2874,7 +2881,7 @@ ${pdf ? ready : ""}
   }
 
   async function handleAttach() {
-    const path = await pickAttachmentFile();
+    const path = await pickAttachmentFile(t("docFilter"));
     if (!path) return;
     await loadAttachmentPath(path);
   }
@@ -4307,7 +4314,7 @@ ${pdf ? ready : ""}
               <path d="M12 16V4M12 4l-4 4M12 4l4 4" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" strokeLinecap="round" />
             </svg>
-            <span>{imageMode ? t("imgDropRef") : musicMode ? t("musDropScore") : t("dropToAttach")}</span>
+            <span>{showKb ? t("kbDropHere") : imageMode ? t("imgDropRef") : musicMode ? t("musDropScore") : t("dropToAttach")}</span>
           </div>
         </div>
       )}
@@ -5924,6 +5931,7 @@ ${pdf ? ready : ""}
       {showKb && (
         <KnowledgePanel
           captionImages={settings.kbCaptionImages}
+          dropRef={kbDropRef}
           held={codeHeldPanel}
           onClose={() => setShowKb(false)}
           onPodcast={() => {

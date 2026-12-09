@@ -987,6 +987,8 @@ export const T = {
   truncatedSuffix: { zh: " · 已截断", en: " · truncated", pt: " · truncado" },
   charsLabel: { zh: "{n} 字", en: "{n} chars", pt: "{n} caracteres" },
   readAttachFailed: { zh: "读取附件失败", en: "Failed to read file", pt: "Falha ao ler o arquivo" },
+  docFilter: { zh: "文档 / 图片", en: "Documents / Images", pt: "Documentos / Imagens" },
+  listSep: { zh: "、", en: ", ", pt: ", " },
   dropToAttach: { zh: "松开以添加为附件", en: "Drop to attach", pt: "Solte para anexar" },
   searchConv: { zh: "搜索对话…", en: "Search chats…", pt: "Pesquisar conversas…" },
   noMatches: { zh: "无匹配对话", en: "No matching chats", pt: "Nenhuma conversa correspondente" },
@@ -1224,6 +1226,15 @@ export const T = {
     en: "Found {n} files in that folder and its subfolders. Import all of them?", pt: "Encontrados {n} arquivos nessa pasta e subpastas. Importar todos?"
   },
   kbFolderConfirmGo: { zh: "全部导入", en: "Import all", pt: "Importar tudo" },
+  kbDropHere: { zh: "松开以加入知识库", en: "Drop to add to the knowledge base", pt: "Solte para adicionar à base de conhecimento" },
+  kbDropUnsupported: {
+    zh: "这些文件不是知识库能读的类型：{names}",
+    en: "The knowledge base can't read these: {names}", pt: "A base de conhecimento não lê estes arquivos: {names}"
+  },
+  kbDropWait: {
+    zh: "先下载上面的检索模型，再把文档拖进来。",
+    en: "Download the retrieval model above first, then drop documents in.", pt: "Baixe primeiro o modelo de busca acima e depois solte os documentos."
+  },
   kbScopeTip: { zh: "勾选 = 参与检索", en: "Checked = included in retrieval", pt: "Marcado = incluído na busca" },
   kbScopeHint: {
     zh: "勾选要检索的文档，未勾选的不参与回答。",

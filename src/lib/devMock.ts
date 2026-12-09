@@ -1280,6 +1280,17 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       return { modelReady: true, docs: 12, chunks: 486 };
     case "rag_clear_all":
       return null;
+    // A dropped path with no extension is a folder holding two documents.
+    case "rag_list_supported_files": {
+      const dir = String(args?.dir ?? "");
+      if (/\.[^/\\]+$/.test(dir)) throw "不是有效的文件夹 (not a directory)";
+      return [`${dir}/notes.md`, `${dir}/deck.pptx`];
+    }
+    case "rag_add_document": {
+      const w = window as unknown as { __ragAdded?: string[] };
+      (w.__ragAdded ??= []).push(`${String(args?.path)}${args?.root ? ` @${String(args.root)}` : ""}`);
+      return null;
+    }
     case "rag_list_documents":
       return [
         { id: 1, name: "Product requirements v3.pdf", chunks: 84, enabled: true },
