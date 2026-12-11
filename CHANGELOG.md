@@ -51,9 +51,11 @@
   Qwen4 35B-A3B for a chat that opens on a 10,000-token document, two and a
   half minutes on QwQ 32B, 17 seconds on Inkling 2 Mini (MLX) for one of
   3,600. A conversation you leave now stays in memory as it was, as much as
-  memory spares, and coming back to it starts at once: 0.2 seconds on
-  Qwen4, under one on QwQ, under two on Inkling. When memory runs short,
-  the one left longest ago goes first.
+  memory spares, and coming back to it starts at once, speculative decoding
+  on or off: 0.2 seconds on Qwen4, under two on Inkling. A dense model's
+  takes more — 2.6 GB for 10,000 tokens on QwQ 32B — and is kept only where
+  that much is free. When memory runs short, the one left longest ago goes
+  first.
 - **Regenerating an answer or editing a question reads only that turn
   again.** On models that read in a way that can't be wound back — Qwen3.5,
   3.6, 3.8 and 4, Inkling 2 — either one read the whole conversation again.

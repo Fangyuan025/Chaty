@@ -1613,11 +1613,9 @@ fn worker(
     let mut scratch_steer = 0.0f32;
     let mut scratch_media: Option<MediaCache> = None;
 
-    // Conversations set aside and points to go back to (kvkeep). Not with the
-    // MTP head, whose own context would have to be copied and put back with
-    // the model's.
-    // CHATY_KEEP=0 turns it off.
-    let mut kept = (matches!(dec, Decoder::Plain(_)) && std::env::var("CHATY_KEEP").as_deref() != Ok("0"))
+    // Conversations set aside and points to go back to (kvkeep), with the MTP
+    // head's own cache alongside the model's. CHATY_KEEP=0 turns it off.
+    let mut kept = (std::env::var("CHATY_KEEP").as_deref() != Ok("0"))
         .then(|| Kept { keep: kvkeep::Keep::default(), stuck: model.is_hybrid() || model.is_recurrent() });
 
     while let Ok(job) = rx.recv() {
@@ -1712,9 +1710,9 @@ fn worker(
 
 // ---- conversations set aside, points to go back to (see kvkeep) ----
 
-/// The main context's keep. There is none for the MTP decoder.
+/// The main context's keep.
 struct Kept {
-    keep: kvkeep::Keep<LlamaToken, kvkeep::Pages>,
+    keep: kvkeep::Keep<LlamaToken, Saved>,
     /// The model's state cannot be cut back to an earlier position — a hybrid
     /// or recurrent model — so points are taken for it.
     stuck: bool,
@@ -1738,14 +1736,21 @@ fn free_bytes() -> usize {
     }
 }
 
-/// Memory left free whatever is set aside.
+/// Memory left free whatever is set aside. A Mac's automatic context fills
+/// the working set with the cache and leaves 2 to 4 GB of a 48 GB Mac free
+/// (`mem_safe_n_ctx`): kept 4 GB clear, nothing was ever set aside there.
+/// Not purgeable memory either: with free pages under the system's target,
+/// as they stay on a Mac that full, it emptied a 498 MB copy within a minute.
+#[cfg(target_os = "macos")]
+const FREE_RESERVE: usize = 1 << 30;
+#[cfg(not(target_os = "macos"))]
 const FREE_RESERVE: usize = 4 << 30;
 
 /// What the copies set aside may come to: what they hold already and half of
-/// what is free beyond `FREE_RESERVE`, at most `ASIDE_CAP`. A dense 32B model
-/// holds 2.6 GB for a 10 000-token conversation; on a 48 GB Mac with it loaded
-/// about 11 GB is free, so one such conversation is kept, and several of a
-/// hybrid model's (320 MB for the same on Qwen4 35B-A3B).
+/// what is free beyond `FREE_RESERVE`, at most `ASIDE_CAP`. On a 48 GB Mac
+/// with an automatic context that is some 700 MB: a hybrid model's
+/// conversations (320 MB for 10 000 tokens on Qwen4 35B-A3B, 500 MB for
+/// 12 600 on a 4B one), not a dense 32B model's 2.6 GB for 10 000.
 fn aside_budget(held: usize) -> usize {
     (held + free_bytes().saturating_sub(FREE_RESERVE) / 2).min(kvkeep::ASIDE_CAP)
 }
@@ -1764,7 +1769,7 @@ fn points_cap() -> usize {
 /// `n_ubatch`): a batch cut elsewhere reads the same tokens with other
 /// kernels, and the reply comes out a word different. Not where a point is
 /// already.
-fn point_stops(points: &[kvkeep::Point<kvkeep::Pages>], from: usize, n_prompt: usize, n_batch: usize, n_ubatch: usize) -> Vec<usize> {
+fn point_stops(points: &[kvkeep::Point<Saved>], from: usize, n_prompt: usize, n_batch: usize, n_ubatch: usize) -> Vec<usize> {
     let mut stops = Vec::new();
     if from > 0 {
         stops.push(from);
@@ -1806,10 +1811,23 @@ fn resume_len(model: &LlamaModel, held: &[LlamaToken], prompt: &[LlamaToken], n_
     (m, None)
 }
 
-/// Copy sequence 0's state out of the cache — all of it, or with
-/// `PARTIAL_ONLY` the recurrent part a point keeps.
-fn copy_state(dec: &Decoder, flags: LlamaStateSeqFlags) -> Result<kvkeep::Pages> {
-    let ctx = dec.ctx();
+/// A state copied out of the caches: the model's, and with an MTP head at
+/// work, the head's — its draft cache follows the model's position for
+/// position, and taken up without it the head would guess from another
+/// conversation. A point has only the model's recurrent part: the head's cache
+/// is attention alone, cut back with the model's.
+struct Saved {
+    model: kvkeep::Pages,
+    head: Option<kvkeep::Pages>,
+}
+
+impl kvkeep::StateBytes for Saved {
+    fn byte_len(&self) -> usize {
+        self.model.byte_len() + self.head.as_ref().map_or(0, kvkeep::StateBytes::byte_len)
+    }
+}
+
+fn copy_ctx(ctx: &LlamaContext, flags: LlamaStateSeqFlags) -> Result<kvkeep::Pages> {
     let size = ctx.state_seq_get_size_ext(0, flags);
     let mut pages = kvkeep::Pages::new(size).with_context(|| format!("no memory for a {} MiB state", size >> 20))?;
     // SAFETY: `pages` holds the `size` bytes llama.cpp just said the state takes.
@@ -1820,24 +1838,55 @@ fn copy_state(dec: &Decoder, flags: LlamaStateSeqFlags) -> Result<kvkeep::Pages>
     Ok(pages)
 }
 
-/// Put a state taken by `copy_state` with the same flags back into sequence 0.
-fn put_state(dec: &mut Decoder, pages: &kvkeep::Pages, flags: LlamaStateSeqFlags) -> Result<()> {
+fn put_ctx(ctx: &mut LlamaContext, pages: &kvkeep::Pages, flags: LlamaStateSeqFlags) -> Result<()> {
     // SAFETY: the bytes are a state llama.cpp wrote for this context, never
     // anything else; its reader checks their shape.
-    if unsafe { dec.ctx_mut().state_seq_set_data_ext(pages.as_slice(), 0, flags) } {
+    if unsafe { ctx.state_seq_set_data_ext(pages.as_slice(), 0, flags) } {
         Ok(())
     } else {
         bail!("state did not fit the cache")
     }
 }
 
+/// What a whole copy of sequence 0 takes, the head's cache with the model's.
+fn state_size(dec: &mut Decoder) -> usize {
+    let flags = LlamaStateSeqFlags::empty();
+    dec.ctx().state_seq_get_size_ext(0, flags)
+        + dec.spec_mut().map_or(0, |spec| spec.draft_context_mut().state_seq_get_size_ext(0, flags))
+}
+
+/// Copy sequence 0's state out of the caches — all of it, or with
+/// `PARTIAL_ONLY` the recurrent part a point keeps.
+fn copy_state(dec: &mut Decoder, flags: LlamaStateSeqFlags) -> Result<Saved> {
+    let model = copy_ctx(dec.ctx(), flags)?;
+    let head = match dec.spec_mut() {
+        Some(spec) if !flags.contains(LlamaStateSeqFlags::PARTIAL_ONLY) => Some(copy_ctx(spec.draft_context_mut(), flags)?),
+        _ => None,
+    };
+    Ok(Saved { model, head })
+}
+
+/// Put a state taken by `copy_state` with the same flags back into sequence 0.
+/// An error leaves the caches to be cleared and the prompt read again.
+fn put_state(dec: &mut Decoder, saved: &Saved, flags: LlamaStateSeqFlags) -> Result<()> {
+    put_ctx(dec.ctx_mut(), &saved.model, flags)?;
+    if flags.contains(LlamaStateSeqFlags::PARTIAL_ONLY) {
+        return Ok(());
+    }
+    match (dec.spec_mut(), &saved.head) {
+        (Some(spec), Some(head)) => put_ctx(spec.draft_context_mut(), head, flags).context("the MTP head's cache"),
+        (Some(_), None) => bail!("set aside without the MTP head's cache"),
+        (None, _) => Ok(()),
+    }
+}
+
 /// Copy the conversation in the cache aside. Its points go with it; the cache
 /// keeps those up to `keep_upto`. What it may take is worked out before the
 /// copy is made — after, the copy itself would count as memory in use.
-fn set_aside(dec: &Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32, keep_upto: usize) {
+fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32, keep_upto: usize) {
     let t0 = Instant::now();
     let log = std::env::var("CHATY_DUMP_REUSE").as_deref() == Ok("1");
-    let size = dec.ctx().state_seq_get_size_ext(0, LlamaStateSeqFlags::empty());
+    let size = state_size(dec);
     let free = free_bytes();
     let budget = aside_budget(k.keep.aside_bytes());
     if size + kvkeep::points_bytes(&k.keep.points) > budget {
@@ -1905,7 +1954,7 @@ fn keep_before_cut(
     } else {
         prefix
     };
-    let reach = |a: &kvkeep::Aside<LlamaToken, kvkeep::Pages>| {
+    let reach = |a: &kvkeep::Aside<LlamaToken, Saved>| {
         let (m, _) = resume_len(model, &a.tokens, tokens, n_ctx);
         let m = m.min(n_prompt.saturating_sub(1));
         if m < a.tokens.len() && stuck {
@@ -9712,8 +9761,8 @@ mod keep_e2e {
 mod point_stop_tests {
     use super::*;
 
-    fn at(n: usize) -> kvkeep::Point<kvkeep::Pages> {
-        kvkeep::Point { n, state: std::rc::Rc::new(kvkeep::Pages::new(0).unwrap()) }
+    fn at(n: usize) -> kvkeep::Point<Saved> {
+        kvkeep::Point { n, state: std::rc::Rc::new(Saved { model: kvkeep::Pages::new(0).unwrap(), head: None }) }
     }
 
     #[test]

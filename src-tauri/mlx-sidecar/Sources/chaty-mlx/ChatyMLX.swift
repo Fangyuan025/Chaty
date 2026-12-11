@@ -1525,6 +1525,9 @@ final class Engine: @unchecked Sendable {
     var meta = ModelMeta()
     var modelDir: URL?
     var nCtxCap = 0
+    /// What a context token costs this model (`ContextCost.perToken`); 0 when
+    /// it could not be measured.
+    var tokenCost = 0
     let cancelFlag = Flag()
     /// The chat's Skip: the close of the thought the reply is in, given to
     /// the model as its next tokens (see `decode`).
@@ -1632,9 +1635,11 @@ final class Engine: @unchecked Sendable {
     /// beyond the cache in place to be taken up.
     static let keepMin = 256
     /// The most the caches set aside come to, and what is left free whatever
-    /// is set aside.
+    /// is set aside — as the llama.cpp engine's on a Mac (`FREE_RESERVE`): an
+    /// automatic context leaves a 48 GB Mac 2 to 4 GB, and 4 kept clear left
+    /// nothing to set aside.
     static let asideCap = 8 << 30
-    static let freeReserve = 4 << 30
+    static let freeReserve = 1 << 30
 
     static let prefillChunk = 512
     /// What a `prepare` call is given: each model's own chunk boundaries as
@@ -1833,13 +1838,6 @@ final class Engine: @unchecked Sendable {
             }
             return f - Self.freeReserve
         }
-        // Short of memory, what was set aside longest ago goes first.
-        var room = spare()
-        while room < 0, let i = asides.indices.min(by: { asides[$0].used < asides[$1].used }) {
-            room += asides[i].bytes
-            asides.remove(at: i)
-            if log { FileHandle.standardError.write("mlx-keep: memory short, dropped a conversation set aside\n".data(using: .utf8)!) }
-        }
         let live = reach(kvCache, kvTokens, kvEvaluated, points)
         var found: Int? = nil
         var furthest = live
@@ -1851,6 +1849,16 @@ final class Engine: @unchecked Sendable {
             }
         }
         let taken = found.map { asides.remove(at: $0) }
+        // The cache grows by what this prompt reads beyond what it resumes:
+        // the caches set aside hold memory the conversation in hand would
+        // grow into, so short of that, what was set aside longest ago goes
+        // first — not the one taken up.
+        var room = spare() - max(0, tokens.count - furthest) * tokenCost
+        while room < 0, let i = asides.indices.min(by: { asides[$0].used < asides[$1].used }) {
+            room += asides[i].bytes
+            asides.remove(at: i)
+            if log { FileHandle.standardError.write("mlx-keep: memory short, dropped a conversation set aside\n".data(using: .utf8)!) }
+        }
         let lost = kvEvaluated - live
         if let cache = kvCache, kvEvaluated >= kvTokens.count, lost >= Self.keepMin,
             taken != nil || live * 4 < kvEvaluated * 3
@@ -2301,6 +2309,7 @@ final class Engine: @unchecked Sendable {
             }
             let today = cost.flatMap { Self.contextFreeToday(usual, cost: $0) }
             self.nCtxCap = min(usual, today ?? usual)
+            self.tokenCost = cost?.perToken ?? 0
             log(
                 "context \(self.nCtxCap) (trained \(trained); "
                     + (knownCost != nil ? "as this model held here last time" : "fitted to the working set")
