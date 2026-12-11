@@ -11,6 +11,7 @@ const { mockIPC } = await import("@tauri-apps/api/mocks");
 mockIPC(() => Promise.resolve(null));
 
 const {
+  OFFICIAL_SKILL_BLURBS,
   loadSkills,
   mergeSkills,
   officialSkills,
@@ -159,5 +160,20 @@ describe("precedence & discovery", () => {
     const s = loaded.find((x) => x.name === "anchored")!;
     expect(s.body).toContain("step one");
     expect(s.body).not.toContain("1:abc→");
+  });
+});
+
+describe("settings", () => {
+  test("every official skill says what it does in each language the app has", () => {
+    for (const s of officialSkills()) {
+      const b = OFFICIAL_SKILL_BLURBS[s.name];
+      expect(b, s.name).toBeDefined();
+      expect(b.zh).toMatch(/[\u4e00-\u9fff]/);
+      expect(b.en).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(b.pt).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    // And none for a skill that is not one.
+    const names = new Set(officialSkills().map((s) => s.name));
+    expect(Object.keys(OFFICIAL_SKILL_BLURBS).filter((n) => !names.has(n))).toEqual([]);
   });
 });

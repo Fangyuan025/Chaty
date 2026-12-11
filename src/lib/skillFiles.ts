@@ -105,6 +105,49 @@ export function skillBody(skill: SkillFile, lang: "zh" | "en"): string {
 
 import { OFFICIAL_SKILL_FILES, OFFICIAL_SKILL_SUPPORT } from "./officialSkills";
 
+/** What Settings says an official skill does, in the app's language. Its
+ *  SKILL.md description is written for the model, in one language — the
+ *  Chinese UI showed six in English and the English one tiktok-video's in
+ *  Chinese. A skill missing here shows its description (a test holds every
+ *  official skill to having one). */
+export const OFFICIAL_SKILL_BLURBS: Record<string, { zh: string; en: string; pt: string }> = {
+  cardlet: {
+    zh: "用 Cardlet API 把文字做成精美的轮播卡片图（PNG）",
+    en: "Turn text into polished carousel card images (PNG) via the Cardlet API",
+    pt: "Transformar texto em imagens de cards de carrossel (PNG) com a API do Cardlet",
+  },
+  "debug-by-mechanism": {
+    zh: "找出 bug 背后的机制，而不是照着症状套修法",
+    en: "Find the mechanism behind a bug instead of pattern-matching a fix",
+    pt: "Encontrar o mecanismo por trás de um bug em vez de aplicar uma correção por padrão",
+  },
+  "debug-playbook": {
+    zh: "按实际的失败类型选对调试方法：编译错、崩溃、输出不对、界面没反应，任何技术栈",
+    en: "Pick the right debug method for the failure you actually have — compile, crash, wrong output, dead UI — on any stack",
+    pt: "Escolher o método de depuração certo para a falha real — compilação, crash, saída errada, interface travada — em qualquer stack",
+  },
+  "investigate-first": {
+    zh: "改动陌生代码库之前先把它弄懂",
+    en: "Understand an unfamiliar codebase before changing it",
+    pt: "Entender um código desconhecido antes de alterá-lo",
+  },
+  "mac-app": {
+    zh: "一个功能一个功能地做出能运行的 macOS .app，做一个验一个，交付前打包并检查能启动",
+    en: "Build a runnable macOS .app one feature at a time — verify each, then package and check it launches before delivering",
+    pt: "Criar um .app de macOS funcional um recurso por vez — verificar cada um, depois empacotar e checar se abre antes de entregar",
+  },
+  "tiktok-video": {
+    zh: "一句话需求 → 成品竖屏短视频：分镜、免费素材、配音、逐字字幕、BGM，合成 1080×1920 MP4（不需要 API key）",
+    en: "One-line brief → finished vertical short video: storyboard, free footage, voice-over, word-by-word captions, music, a 1080×1920 MP4 (no API key needed)",
+    pt: "Pedido de uma linha → vídeo vertical pronto: roteiro, imagens gratuitas, narração, legendas palavra a palavra, música, um MP4 1080×1920 (sem chave de API)",
+  },
+  "verify-before-push": {
+    zh: "改动离开本机之前，先证明它真的有效",
+    en: "Prove a change works before it leaves the machine",
+    pt: "Provar que uma mudança funciona antes que ela saia da máquina",
+  },
+};
+
 /** Workspace-relative root a directory-shaped skill's support files land in. */
 export function skillRoot(name: string): string {
   return `.chaty/skills/${name}`;

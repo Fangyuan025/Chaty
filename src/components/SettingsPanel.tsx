@@ -2,7 +2,7 @@ import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useMem
 import { IS_MAC, MOD } from "../lib/modKey";
 import { imeEnter } from "../lib/ime";
 import { createPortal } from "react-dom";
-import { LANGS, agentLang, useI18n } from "../lib/i18n";
+import { LANGS, agentLang, pick, useI18n } from "../lib/i18n";
 import { CAT_LABEL_KEY, flashSetting, searchSettings, settingsCatGroups } from "../lib/settingsIndex";
 import { chatyFacts, chatyPrompt } from "../lib/chatyPrompt";
 import { startUpdateDownload, useUpdateDownload } from "../lib/updateDownload";
@@ -40,7 +40,7 @@ import { useHeightOnChange } from "../lib/smoothHeight";
 import { BUILTIN_SKILLS } from "../lib/skills";
 import { loadMcpServers, saveMcpServers, syncMcpServers, type McpServerCfg } from "../lib/mcp";
 import catalog from "../lib/mcpStore.catalog.json";
-import { disabledSkills, officialSkills, setDisabledSkills } from "../lib/skillFiles";
+import { OFFICIAL_SKILL_BLURBS, disabledSkills, officialSkills, setDisabledSkills } from "../lib/skillFiles";
 import { skillsDeleteUser, skillsImport, skillsListUser, type UserSkill } from "../lib/ipc";
 import {
   runtimesCheck,
@@ -2030,7 +2030,7 @@ export function SettingsPanel({
                         }
                       >
                         <span className="skill-row-name">/{s.name}</span>
-                        <span className="skill-row-desc">{lang === "zh" ? s.desc.zh : s.desc.en}</span>
+                        <span className="skill-row-desc" title={pick(s.desc, lang)}>{pick(s.desc, lang)}</span>
                         <span className="skill-row-toggle" aria-hidden="true">
                           <span className="skill-row-knob" />
                         </span>
@@ -2063,7 +2063,8 @@ export function SettingsPanel({
                         }}
                       >
                         <span className="skill-row-name">{sk.name}</span>
-                        <span className="skill-row-desc">{sk.description}</span>
+                        {/* Its whole text, shown on hover when the row cuts it short. */}
+                        <span className="skill-row-desc" title={sk.description}>{sk.description}</span>
                         <button
                           type="button"
                           className="skill-row-del"
@@ -2092,7 +2093,11 @@ export function SettingsPanel({
                         onClick={() => toggleSkill(sk.name)}
                       >
                         <span className="skill-row-name">{sk.name}</span>
-                        <span className="skill-row-desc">{sk.description}</span>
+                        {(() => {
+                          const b = OFFICIAL_SKILL_BLURBS[sk.name];
+                          const text = b ? pick(b, lang) : sk.description;
+                          return <span className="skill-row-desc" title={text}>{text}</span>;
+                        })()}
                         <span className="skill-row-toggle" aria-hidden="true">
                           <span className="skill-row-knob" />
                         </span>
@@ -2212,9 +2217,9 @@ export function SettingsPanel({
                     const open = storeOpen === en.id;
                     return (
                       <div key={en.id} className="skill-row mcp-row on">
-                        <span className="skill-row-name">{lang === "zh" ? en.title.zh : en.title.en}</span>
-                        <span className="skill-row-desc" title={lang === "zh" ? en.permNote.zh : en.permNote.en}>
-                          {lang === "zh" ? en.desc.zh : en.desc.en}
+                        <span className="skill-row-name">{pick(en.title, lang)}</span>
+                        <span className="skill-row-desc" title={pick(en.permNote, lang)}>
+                          {pick(en.desc, lang)}
                         </span>
                         {en.probe != null && <span className="mcp-cert"><Icon name="check" size={11} strokeWidth={2.2} /> {t("cmMcpCertified")}</span>}
                         <button
@@ -2239,7 +2244,7 @@ export function SettingsPanel({
                               <input
                                 key={ph.key}
                                 type="text"
-                                placeholder={lang === "zh" ? ph.label.zh : ph.label.en}
+                                placeholder={pick(ph.label, lang)}
                                 value={storeInput[ph.key] ?? ""}
                                 onChange={(ev) => setStoreInput((v) => ({ ...v, [ph.key]: ev.target.value }))}
                               />

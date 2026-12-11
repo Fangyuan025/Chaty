@@ -9,6 +9,7 @@ pub mod autoctx;
 pub mod gguf_layout;
 pub mod gguf;
 pub mod jinja;
+pub mod kvkeep;
 pub mod llama;
 pub mod llama_embed;
 pub mod llama_log;

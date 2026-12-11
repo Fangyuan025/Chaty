@@ -149,7 +149,7 @@ Um modelo de fronteira segura um fluxo de trabalho sozinho. Um modelo que cabe n
 | **Edições que pegam** | Uma edição é conferida contra o arquivo enquanto ainda está sendo escrita. Uma linha copiada com espaços, escapes ou números de linha errados ainda entra quando exatamente um lugar combina. |
 | **Deslizes pegos no passo** | Chamadas repetidas, argumentos vazios e planos não executados são notados onde acontecem, com uma correção que mostra ao modelo o que ele escreveu. |
 | **Nada concluído no vermelho** | O que mudou desde a última execução aprovada é verificado antes de a rodada poder terminar. |
-| **Um cache que continua** | O prompt de cada rodada é um acréscimo ao anterior, então o cache do modelo é reaproveitado em vez de lido de novo desde o início. |
+| **Um cache que continua** | O prompt de cada rodada é um acréscimo ao anterior, então o cache do modelo é reaproveitado em vez de lido de novo desde o início — e uma conversa que você deixa guarda o seu, então voltar a ela, regenerar uma resposta ou editar uma pergunta também não a lê inteira de novo. |
 | **Um app só** | Sem servidor, sem porta, sem chave de API, sem arquivo de configuração. |
 
 ## Modelos

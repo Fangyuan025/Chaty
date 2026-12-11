@@ -30,8 +30,10 @@ use llama_cpp_2::mtmd::{
 };
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
+use llama_cpp_2::LlamaStateSeqFlags;
 use tauri::ipc::Channel;
 
+use super::kvkeep;
 use super::{ChatMessage, GenParams, GenRequest, GenStats, InferenceBackend, ModelInfo, Role, StreamEvent};
 
 // ── GPU crash guard (issue #5) ──────────────────────────────────────────────
@@ -1611,6 +1613,13 @@ fn worker(
     let mut scratch_steer = 0.0f32;
     let mut scratch_media: Option<MediaCache> = None;
 
+    // Conversations set aside and points to go back to (kvkeep). Not with the
+    // MTP head, whose own context would have to be copied and put back with
+    // the model's.
+    // CHATY_KEEP=0 turns it off.
+    let mut kept = (matches!(dec, Decoder::Plain(_)) && std::env::var("CHATY_KEEP").as_deref() != Ok("0"))
+        .then(|| Kept { keep: kvkeep::Keep::default(), stuck: model.is_hybrid() || model.is_recurrent() });
+
     while let Ok(job) = rx.recv() {
         match job {
             Job::Generate { req, sink, cancel, done } => {
@@ -1631,6 +1640,7 @@ fn worker(
                         &mut scratch_steer,
                         None,
                         &mut scratch_media,
+                        None,
                         scratch_n_ctx,
                         &req,
                         &*sink,
@@ -1644,6 +1654,7 @@ fn worker(
                         &mut steer,
                         mtmd.as_mut(),
                         &mut media_cache,
+                        kept.as_mut(),
                         n_ctx,
                         &req,
                         &*sink,
@@ -1671,6 +1682,7 @@ fn worker(
                         &mut scratch_steer,
                         None,
                         &mut scratch_media,
+                        None,
                         scratch_n_ctx,
                         &req,
                         &sink,
@@ -1684,6 +1696,7 @@ fn worker(
                         &mut steer,
                         mtmd.as_mut(),
                         &mut media_cache,
+                        kept.as_mut(),
                         n_ctx,
                         &req,
                         &sink,
@@ -1697,8 +1710,272 @@ fn worker(
     }
 }
 
+// ---- conversations set aside, points to go back to (see kvkeep) ----
+
+/// The main context's keep. There is none for the MTP decoder.
+struct Kept {
+    keep: kvkeep::Keep<LlamaToken, kvkeep::Pages>,
+    /// The model's state cannot be cut back to an earlier position — a hybrid
+    /// or recurrent model — so points are taken for it.
+    stuck: bool,
+}
+
+/// Points this far apart in a long read, as llama-server's checkpoint step.
+const POINT_STEP: usize = 8192;
+
+/// Memory the system can give a new allocation now (`reclaimable_memory`
+/// on macOS), in bytes.
+fn free_bytes() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        crate::gpu::reclaimable_memory().unwrap_or(0) as usize
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut sys = sysinfo::System::new();
+        sys.refresh_memory();
+        sys.available_memory() as usize
+    }
+}
+
+/// Memory left free whatever is set aside.
+const FREE_RESERVE: usize = 4 << 30;
+
+/// What the copies set aside may come to: what they hold already and half of
+/// what is free beyond `FREE_RESERVE`, at most `ASIDE_CAP`. A dense 32B model
+/// holds 2.6 GB for a 10 000-token conversation; on a 48 GB Mac with it loaded
+/// about 11 GB is free, so one such conversation is kept, and several of a
+/// hybrid model's (320 MB for the same on Qwen4 35B-A3B).
+fn aside_budget(held: usize) -> usize {
+    (held + free_bytes().saturating_sub(FREE_RESERVE) / 2).min(kvkeep::ASIDE_CAP)
+}
+
+/// What one conversation's points may come to.
+fn points_cap() -> usize {
+    (free_bytes() / 8).min(1 << 30)
+}
+
+/// Where this turn's prefill takes points: where its new text begins — what
+/// an edited question goes back to, re-reading only this turn's text — every
+/// `POINT_STEP` of a long read, and the last micro-batch's start, which a
+/// regenerated answer goes back to: the first answer of a conversation that
+/// opens on a long document re-reads under 512 tokens of it, not all of it.
+/// Only where a micro-batch would begin anyway (from `from` in steps of
+/// `n_ubatch`): a batch cut elsewhere reads the same tokens with other
+/// kernels, and the reply comes out a word different. Not where a point is
+/// already.
+fn point_stops(points: &[kvkeep::Point<kvkeep::Pages>], from: usize, n_prompt: usize, n_batch: usize, n_ubatch: usize) -> Vec<usize> {
+    let mut stops = Vec::new();
+    if from > 0 {
+        stops.push(from);
+    }
+    let step = POINT_STEP.div_ceil(n_batch) * n_batch;
+    let mut n = from + step;
+    while n < n_prompt {
+        stops.push(n);
+        n += step;
+    }
+    let ub = n_ubatch.clamp(1, n_batch);
+    if n_prompt > from + 1 {
+        stops.push(from + (n_prompt - 1 - from) / ub * ub);
+    }
+    stops.retain(|s| *s > 0 && !points.iter().any(|p| p.n == *s));
+    stops.sort_unstable();
+    stops.dedup();
+    stops
+}
+
+/// How far a state holding `held` can be resumed for `prompt`: their common
+/// prefix — or all of `held`, where the rest of it spells what the prompt says
+/// there (`respelled_len`), with the tokens to decode then.
+fn resume_len(model: &LlamaModel, held: &[LlamaToken], prompt: &[LlamaToken], n_ctx: u32) -> (usize, Option<Vec<LlamaToken>>) {
+    let max = held.len().min(prompt.len());
+    let mut m = 0;
+    while m < max && held[m] == prompt[m] {
+        m += 1;
+    }
+    if m < held.len() {
+        if let Some(q) = respelled_len(&held[m..], &prompt[m..], |t| piece_bytes(model, t)) {
+            let mut spliced = held.to_vec();
+            spliced.extend_from_slice(&prompt[m + q..]);
+            if spliced.len() + 4 < n_ctx as usize {
+                return (held.len(), Some(spliced));
+            }
+        }
+    }
+    (m, None)
+}
+
+/// Copy sequence 0's state out of the cache — all of it, or with
+/// `PARTIAL_ONLY` the recurrent part a point keeps.
+fn copy_state(dec: &Decoder, flags: LlamaStateSeqFlags) -> Result<kvkeep::Pages> {
+    let ctx = dec.ctx();
+    let size = ctx.state_seq_get_size_ext(0, flags);
+    let mut pages = kvkeep::Pages::new(size).with_context(|| format!("no memory for a {} MiB state", size >> 20))?;
+    // SAFETY: `pages` holds the `size` bytes llama.cpp just said the state takes.
+    let n = unsafe { ctx.state_seq_get_data_ext(pages.as_mut_ptr(), 0, flags) };
+    if n != size {
+        bail!("state copy wrote {n} bytes of {size}");
+    }
+    Ok(pages)
+}
+
+/// Put a state taken by `copy_state` with the same flags back into sequence 0.
+fn put_state(dec: &mut Decoder, pages: &kvkeep::Pages, flags: LlamaStateSeqFlags) -> Result<()> {
+    // SAFETY: the bytes are a state llama.cpp wrote for this context, never
+    // anything else; its reader checks their shape.
+    if unsafe { dec.ctx_mut().state_seq_set_data_ext(pages.as_slice(), 0, flags) } {
+        Ok(())
+    } else {
+        bail!("state did not fit the cache")
+    }
+}
+
+/// Copy the conversation in the cache aside. Its points go with it; the cache
+/// keeps those up to `keep_upto`. What it may take is worked out before the
+/// copy is made — after, the copy itself would count as memory in use.
+fn set_aside(dec: &Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32, keep_upto: usize) {
+    let t0 = Instant::now();
+    let log = std::env::var("CHATY_DUMP_REUSE").as_deref() == Ok("1");
+    let size = dec.ctx().state_seq_get_size_ext(0, LlamaStateSeqFlags::empty());
+    let free = free_bytes();
+    let budget = aside_budget(k.keep.aside_bytes());
+    if size + kvkeep::points_bytes(&k.keep.points) > budget {
+        k.keep.drop_points_after(keep_upto);
+        if log {
+            eprintln!(
+                "llama-keep: {} tokens not set aside ({} MiB; free {} MiB, budget {} MiB)",
+                cached.len(),
+                size >> 20,
+                free >> 20,
+                budget >> 20
+            );
+        }
+        return;
+    }
+    match copy_state(dec, LlamaStateSeqFlags::empty()) {
+        Ok(state) => {
+            let kept = k.keep.set_aside(cached.to_vec(), state, steer, keep_upto, budget);
+            if log {
+                eprintln!(
+                    "llama-keep: set aside {} tokens ({} MiB, {} ms; free {} MiB, budget {} MiB){}",
+                    cached.len(),
+                    size >> 20,
+                    t0.elapsed().as_millis(),
+                    free >> 20,
+                    budget >> 20,
+                    if kept { "" } else { " — no room, dropped" }
+                );
+            }
+        }
+        Err(e) => eprintln!("llama-keep: could not copy the cache ({e})"),
+    }
+}
+
+/// Before the cache is cut back to `prefix` for this prompt: take up a
+/// conversation set aside that the prompt goes on from further, set the one in
+/// the cache aside if the cut would lose much of it, and on a model whose state
+/// cannot be cut back, go back to a point. Returns the prefix to decode from;
+/// `cached` is what the cache holds then, `tokens` the prompt (respelled when
+/// a copy taken up spells part of it in other ids).
+#[allow(clippy::too_many_arguments)]
+fn keep_before_cut(
+    model: &LlamaModel,
+    dec: &mut Decoder,
+    k: &mut Kept,
+    cached: &mut Vec<LlamaToken>,
+    tokens: &mut Vec<LlamaToken>,
+    mut prefix: usize,
+    steer: f32,
+    n_ctx: u32,
+    log: bool,
+) -> usize {
+    let n_prompt = tokens.len();
+    let stuck = k.stuck;
+    // Short of memory, what was set aside longest ago goes first.
+    while !k.keep.is_empty_aside() && free_bytes() < FREE_RESERVE {
+        k.keep.drop_oldest();
+        if log {
+            eprintln!("llama-keep: memory short, dropped a conversation set aside");
+        }
+    }
+    // How far the cache goes for this prompt — on a stuck model, only back to a point.
+    let live = if prefix < cached.len() && stuck {
+        kvkeep::point_at(&k.keep.points, prefix).map_or(0, |p| p.n)
+    } else {
+        prefix
+    };
+    let reach = |a: &kvkeep::Aside<LlamaToken, kvkeep::Pages>| {
+        let (m, _) = resume_len(model, &a.tokens, tokens, n_ctx);
+        let m = m.min(n_prompt.saturating_sub(1));
+        if m < a.tokens.len() && stuck {
+            kvkeep::point_at(&a.points, m).map_or(0, |p| p.n)
+        } else {
+            m
+        }
+    };
+    let found = k.keep.best_aside(steer, live, reach);
+    let lost = cached.len().saturating_sub(live);
+    // Leaving the conversation (keeping under three quarters of it), or going
+    // to another one: set it aside.
+    if lost >= kvkeep::LOSE_MIN && (found.is_some() || live * 4 < cached.len() * 3) {
+        set_aside(dec, k, cached, steer, live);
+    }
+    if let Some(i) = found {
+        let a = k.keep.take_aside(i);
+        let t0 = Instant::now();
+        dec.clear_kv_cache();
+        cached.clear();
+        k.keep.points.clear();
+        let put = put_state(dec, &a.state, LlamaStateSeqFlags::empty());
+        // The copy is in the cache now; its memory goes back at once.
+        drop(a.state);
+        if let Err(e) = put {
+            eprintln!("llama-keep: could not put a conversation back ({e}); reading it again");
+            dec.clear_kv_cache();
+            return 0;
+        }
+        let (m, spliced) = resume_len(model, &a.tokens, tokens, n_ctx);
+        if let Some(sp) = spliced {
+            *tokens = sp;
+        }
+        *cached = a.tokens;
+        k.keep.points = a.points;
+        prefix = m.min(tokens.len() - 1);
+        if log {
+            eprintln!("llama-keep: took up {} tokens set aside, resuming at {prefix} ({} ms)", cached.len(), t0.elapsed().as_millis());
+        }
+    }
+    // A stuck state cannot be cut back; go back to a point and cut the
+    // attention cache there instead.
+    if prefix < cached.len() && stuck {
+        if let Some(p) = kvkeep::point_at(&k.keep.points, prefix).cloned() {
+            let back = put_state(dec, &p.state, LlamaStateSeqFlags::PARTIAL_ONLY).is_ok()
+                && dec.clear_kv_cache_seq(Some(0), Some(p.n as u32), None);
+            if back {
+                cached.truncate(p.n);
+                if log {
+                    eprintln!("llama-keep: back to the point at {} (prompt diverged at {prefix})", p.n);
+                }
+                prefix = p.n;
+            } else {
+                eprintln!("llama-keep: could not go back to the point at {}; reading the prompt again", p.n);
+                dec.clear_kv_cache();
+                cached.clear();
+                prefix = 0;
+            }
+        }
+    }
+    k.keep.drop_points_after(prefix);
+    prefix
+}
+
 /// Decode `tokens[from..]` into the context in `n_batch`-sized chunks, setting
 /// logits on the final token. `n_batch` must be ≥ 1.
+///
+/// At each position in `stops`, before decoding on from it, `at_stop` runs —
+/// it takes a point there (kvkeep), so the batches are cut at them.
+#[allow(clippy::too_many_arguments)]
 fn decode_prompt(
     dec: &mut Decoder,
     batch: &mut LlamaBatch,
@@ -1706,12 +1983,18 @@ fn decode_prompt(
     from: usize,
     n_batch: usize,
     mut on_batch: impl FnMut(usize, usize),
+    stops: &[usize],
+    mut at_stop: impl FnMut(&mut Decoder, usize),
 ) -> Result<()> {
     let n_prompt = tokens.len();
     let mut pos = from;
     on_batch(pos, n_prompt); // initial position (KV-reused prefix counts as done)
     while pos < n_prompt {
-        let end = (pos + n_batch).min(n_prompt);
+        if stops.contains(&pos) {
+            at_stop(dec, pos);
+        }
+        let next_stop = stops.iter().copied().filter(|&s| s > pos).min().unwrap_or(usize::MAX);
+        let end = (pos + n_batch).min(n_prompt).min(next_stop);
         batch.clear();
         for (j, tok) in tokens[pos..end].iter().enumerate() {
             batch.add(*tok, (pos + j) as i32, &[0], pos + j == n_prompt - 1)?;
@@ -1885,6 +2168,7 @@ fn run_turn(
     steer: &mut f32,
     mtmd: Option<&mut MtmdContext>,
     media_cache: &mut Option<MediaCache>,
+    mut kept: Option<&mut Kept>,
     n_ctx: u32,
     req: &GenRequest,
     sink: &dyn EventSink,
@@ -2009,6 +2293,14 @@ fn run_turn(
                 }
             }
         }
+        // A text conversation this prompt does not go on from is dropped by
+        // the media prefill: set it aside first.
+        if let Some(k) = kept.as_deref_mut() {
+            if media_cache.is_none() && cached.len() >= kvkeep::LOSE_MIN {
+                set_aside(dec, k, cached, *steer, 0);
+            }
+            k.keep.points.clear();
+        }
         // The token-prefix cache can't describe media chunks; it is empty
         // while a conversation is in the media regime (and vice versa).
         cached.clear();
@@ -2044,6 +2336,10 @@ fn run_turn(
         if media_cache.take().is_some() {
             dec.clear_kv_cache();
             cached.clear();
+        }
+        // Whatever cleared the cache since the last turn took its points with it.
+        if let Some(k) = kept.as_deref_mut() {
+            k.keep.drop_points_after(cached.len());
         }
 
         // Diagnostic parity with the MLX engine: what the model actually sees.
@@ -2124,6 +2420,15 @@ fn run_turn(
             );
         }
 
+        // A conversation set aside that this prompt goes on from, the one in
+        // the cache set aside before it is lost, a point to go back to.
+        if let Some(k) = kept.as_deref_mut() {
+            if prefix < cached.len() || !k.keep.is_empty_aside() {
+                prefix = keep_before_cut(model, dec, k, cached, &mut tokens, prefix, *steer, n_ctx, dump_reuse);
+                n_prompt = tokens.len();
+            }
+        }
+
         // Drop everything in the KV at/after `prefix`, then decode only the new
         // tail. Partial removal is unsupported on hybrid/recurrent memories
         // (Qwen3.5/3.6 — seq_rm reports false): silently proceeding would
@@ -2161,10 +2466,25 @@ fn run_turn(
         // tolerate partial KV reuse (llama.cpp's decode returns an error); if so,
         // clear the KV and decode the whole prompt fresh. If that still fails, reset
         // state so the next turn / new chat starts clean instead of staying broken.
-        if let Err(e) = decode_prompt(dec, &mut batch, &tokens, prefix, n_batch, progress(prefix)) {
+        let stops = match kept.as_deref() {
+            Some(k) if k.stuck => point_stops(&k.keep.points, prefix, n_prompt, n_batch, dec.ctx().n_ubatch() as usize),
+            _ => Vec::new(),
+        };
+        let taken = |dec: &mut Decoder, n: usize| {
+            if let Some(k) = kept.as_deref_mut() {
+                match copy_state(dec, LlamaStateSeqFlags::PARTIAL_ONLY) {
+                    Ok(state) => k.keep.add_point(n, state, points_cap()),
+                    Err(e) => eprintln!("llama-keep: no point at {n} ({e})"),
+                }
+            }
+        };
+        if let Err(e) = decode_prompt(dec, &mut batch, &tokens, prefix, n_batch, progress(prefix), &stops, taken) {
             eprintln!("prompt decode (reuse from {prefix}) failed: {e:#}; retrying from a clean KV");
             dec.clear_kv_cache();
-            if let Err(e2) = decode_prompt(dec, &mut batch, &tokens, 0, n_batch, progress(0)) {
+            if let Some(k) = kept.as_mut() {
+                k.keep.points.clear();
+            }
+            if let Err(e2) = decode_prompt(dec, &mut batch, &tokens, 0, n_batch, progress(0), &[], |_: &mut Decoder, _| {}) {
                 dec.clear_kv_cache();
                 cached.clear();
                 return Err(e2).context(trf!("提示词解码失败", "prompt decode failed"));
@@ -5845,7 +6165,7 @@ mod agent_e2e {
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} ────────\n{}", raw.trim().chars().take(400).collect::<String>());
             match parse_tool_call(&raw) {
@@ -5953,7 +6273,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(500).collect::<String>());
 
@@ -6077,7 +6397,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(400).collect::<String>());
             match parse_tool_call(&raw) {
@@ -6179,7 +6499,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(600).collect::<String>());
 
@@ -6287,7 +6607,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(400).collect::<String>());
 
@@ -6436,7 +6756,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} · RAW ────────\n{}", raw.trim().chars().take(400).collect::<String>());
 
@@ -6557,7 +6877,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             // The app resets its KV between our direct calls differently; keep it
             // simple and correct by re-decoding each step from the cache we hold.
             let raw = sink.buf.into_inner();
@@ -6676,7 +6996,7 @@ if __name__ == "__main__":
                 },
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut None, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             eprintln!("\n──────── STEP {step} ────────\n{}", raw.trim());
 
@@ -6830,7 +7150,7 @@ mod vision_e2e {
             };
             let sink = Stats { buf: RefCell::new(String::new()), reused: Default::default(), prompt: Default::default() };
             let cancel = AtomicBool::new(false);
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel)
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel)
                 .expect("run_turn");
             (sink.buf.into_inner(), sink.reused.get(), sink.prompt.get())
         };
@@ -6917,7 +7237,7 @@ mod vision_e2e {
             };
             let sink = Collector { buf: RefCell::new(String::new()) };
             let cancel = AtomicBool::new(false);
-            run_turn(&model, ctx, cached, &mut 0.0, Some(&mut mtmd), media_cache, n_ctx, &req, &sink, &cancel)
+            run_turn(&model, ctx, cached, &mut 0.0, Some(&mut mtmd), media_cache, None, n_ctx, &req, &sink, &cancel)
                 .expect("run_turn");
             let out = sink.buf.into_inner();
             eprintln!("--- reply: {out}");
@@ -7242,7 +7562,7 @@ mod browser_task_probe {
         for step in 0..16 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 1024, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let call = parse_tool_call(&raw);
             eprintln!("--- step {step}: {}", call.as_ref().map(|(n,a)| format!("{n} {a}")).unwrap_or_else(|| format!("(no tool) {}", raw.trim().chars().take(80).collect::<String>())));
@@ -7387,7 +7707,7 @@ mod browser_tasks_e2e {
         for step in 0..max_steps {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 1024, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(model, &mut ctx, &mut cached, &mut 0.0, Some(mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(model, &mut ctx, &mut cached, &mut 0.0, Some(mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let call = parse_tool_call(&raw);
             let Some((tname, args)) = call else {
@@ -7788,7 +8108,7 @@ mod prefill_progress_e2e {
             params: GenParams { temperature: 0.0, max_tokens: 8, think: Some(false), ..Default::default() },
         };
         let sink = AllEvents { evs: RefCell::new(Vec::new()) };
-        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut media_cache, n_ctx, &req, &sink, &cancel)
+        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut media_cache, None, n_ctx, &req, &sink, &cancel)
             .expect("run_turn long");
         let evs = sink.evs.into_inner();
         let reply: String = evs
@@ -7828,7 +8148,7 @@ mod prefill_progress_e2e {
             params: GenParams { temperature: 0.0, max_tokens: 8, think: Some(false), ..Default::default() },
         };
         let sink2 = AllEvents { evs: RefCell::new(Vec::new()) };
-        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut media_cache, n_ctx, &req2, &sink2, &cancel)
+        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, None, &mut media_cache, None, n_ctx, &req2, &sink2, &cancel)
             .expect("run_turn short");
         let prefills2: Vec<(u32, u32)> = sink2
             .evs
@@ -7998,7 +8318,7 @@ mod media_prefill_e2e {
             params: GenParams { temperature: 0.0, max_tokens: 12, think: Some(false), ..Default::default() },
         };
         let sink = AllEvents { evs: RefCell::new(Vec::new()) };
-        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel)
+        run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel)
             .expect("run_turn media");
         let evs = sink.evs.into_inner();
         let prefills: Vec<(u32, u32)> = evs
@@ -8150,7 +8470,7 @@ pw.addEventListener("input",render);render();
         for step in 0..20 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 700, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((name, args)) = parse_tool_call(&raw) else {
                 eprintln!("--- step {step}: (no tool) {}", strip_think(&raw).chars().take(80).collect::<String>());
@@ -8310,7 +8630,7 @@ document.getElementById("submit").addEventListener("click",function(){
         for step in 0..18 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 900, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((name, args)) = parse_tool_call(&raw) else {
                 eprintln!("--- step {step}: FINAL: {}", strip_think(&raw).chars().take(100).collect::<String>());
@@ -8493,7 +8813,7 @@ mod visual_verify_e2e {
         for step in 0..10 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.3, max_tokens: 500, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((name, args)) = parse_tool_call(&raw) else {
                 final_text = strip_think(&raw);
@@ -8652,7 +8972,7 @@ document.getElementById("check").addEventListener("click",function(){
         for step in 0..14 {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.2, max_tokens: 600, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(&model, &mut ctx, &mut cached, &mut 0.0, Some(&mut mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((name, args)) = parse_tool_call(&raw) else {
                 eprintln!("--- step {step}: FINAL: {}", strip_think(&raw).chars().take(90).collect::<String>());
@@ -8784,7 +9104,7 @@ mod real_scenarios_e2e {
         for step in 0..max_steps {
             let req = GenRequest { messages: messages.clone(), params: GenParams { temperature: 0.25, max_tokens: 900, think: Some(false), ..Default::default() } };
             let sink = Collector { buf: RefCell::new(String::new()) };
-            run_turn(model, &mut ctx, &mut cached, &mut 0.0, Some(mtmd), &mut media_cache, n_ctx, &req, &sink, &cancel).expect("run_turn");
+            run_turn(model, &mut ctx, &mut cached, &mut 0.0, Some(mtmd), &mut media_cache, None, n_ctx, &req, &sink, &cancel).expect("run_turn");
             let raw = sink.buf.into_inner();
             let Some((tname, args)) = parse_tool_call(&raw) else { final_text = strip_think(&raw); eprintln!("  [{name}] s{step} FINAL: {}", final_text.chars().take(90).collect::<String>()); break; };
             eprintln!("  [{name}] s{step}: {tname} {}", args.to_string().chars().take(120).collect::<String>());
@@ -9289,5 +9609,124 @@ mod think_off_prefix {
     fn the_prefix_matches_what_the_prompt_appends() {
         // The two spellings live apart; if they drift the prefix silently dies.
         assert_eq!(THINK_OFF_PREFIX, "<think>\n\n</think>\n\n");
+    }
+}
+
+/// E2E (kvkeep): going back to a conversation after another reads only what
+/// it adds, and so does a regenerated answer — on a model that cannot cut its
+/// state back (Qwen3.5/3.6/4), by going back to a point — and the answer
+/// regenerated greedily is the one given the first time.
+///
+///   CHATY_TEST_MODEL=/path/model.gguf cargo test --release -p chaty --lib keep_e2e -- --ignored --nocapture --test-threads=1
+#[cfg(test)]
+mod keep_e2e {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Reply {
+        text: RefCell<String>,
+        stats: RefCell<Option<GenStats>>,
+    }
+    impl EventSink for Reply {
+        fn emit(&self, ev: StreamEvent) -> Result<()> {
+            match ev {
+                StreamEvent::Token { text } => self.text.borrow_mut().push_str(&text),
+                StreamEvent::Done { stats } => *self.stats.borrow_mut() = Some(stats),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    fn msg(role: Role, content: &str) -> ChatMessage {
+        ChatMessage { images: Vec::new(), role, content: content.into(), reasoning_content: None }
+    }
+
+    #[test]
+    #[ignore]
+    fn a_conversation_resumes_and_an_answer_regenerates_from_the_cache() {
+        let Ok(model_path) = std::env::var("CHATY_TEST_MODEL") else {
+            eprintln!("SKIP: set CHATY_TEST_MODEL=/path/to/model.gguf");
+            return;
+        };
+        let backend = llama_backend().unwrap();
+        let model = LlamaModel::load_from_file(backend, &model_path, &LlamaModelParams::default().with_n_gpu_layers(999))
+            .expect("load model");
+        let n_ctx = 16384u32;
+        let nt = crate::gpu::cpu_worker_threads() as i32;
+        let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(n_ctx)).with_n_threads(nt).with_n_threads_batch(nt);
+        let mut dec = Decoder::Plain(model.new_context(backend, params).expect("ctx"));
+        let mut kept = Kept { keep: kvkeep::Keep::default(), stuck: model.is_hybrid() || model.is_recurrent() };
+        let mut cached = Vec::new();
+        let cancel = AtomicBool::new(false);
+        let mut turn = |messages: &[ChatMessage]| -> (String, GenStats) {
+            let req = GenRequest {
+                messages: messages.to_vec(),
+                params: GenParams { temperature: 0.0, max_tokens: 24, think: Some(false), ..GenParams::default() },
+            };
+            let sink = Reply::default();
+            run_turn(&model, &mut dec, &mut cached, &mut 0.0, None, &mut None, Some(&mut kept), n_ctx, &req, &sink, &cancel)
+                .expect("run_turn");
+            let stats = sink.stats.borrow_mut().take().expect("done");
+            (sink.text.into_inner(), stats)
+        };
+
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../CHANGELOG.md")).unwrap();
+        // 13 000 characters: a prompt whose last micro-batch does not start
+        // where a batch does.
+        let chars = std::env::var("DOC_CHARS").ok().and_then(|v| v.parse().ok()).unwrap_or(13000);
+        let doc: String = doc.chars().take(chars).collect();
+        let mut a = vec![
+            msg(Role::System, &format!("Answer questions about this changelog in one short sentence.\n\n{doc}")),
+            msg(Role::User, "What is the newest version called?"),
+        ];
+        let (a1, s1) = turn(&a);
+        eprintln!("A1 prompt={} reused={} {a1:?}", s1.prompt_tokens, s1.reused);
+        assert!(s1.prompt_tokens > 2000, "the document is long");
+
+        // Regenerate: the same prompt again, the reply dropped.
+        let (again, s) = turn(&a);
+        eprintln!("A1 again prompt={} reused={} {again:?}", s.prompt_tokens, s.reused);
+        assert!(s.prompt_tokens - s.reused <= 512, "a regenerated answer re-reads only its end: {} of {}", s.reused, s.prompt_tokens);
+        assert_eq!(again, a1, "greedy, from the same cache, the same answer");
+
+        a.push(msg(Role::Assistant, &a1));
+        a.push(msg(Role::User, "Name one thing it changed."));
+        let (a2, s2) = turn(&a);
+        eprintln!("A2 prompt={} reused={}", s2.prompt_tokens, s2.reused);
+
+        // Another conversation, then back.
+        let (_, sb) = turn(&[msg(Role::User, "What is the capital of Canada?")]);
+        eprintln!("B prompt={} reused={}", sb.prompt_tokens, sb.reused);
+        a.push(msg(Role::Assistant, &a2));
+        a.push(msg(Role::User, "And the version before it?"));
+        let (_, s3) = turn(&a);
+        eprintln!("A3 prompt={} reused={}", s3.prompt_tokens, s3.reused);
+        assert!(s3.reused >= s2.prompt_tokens, "back to the conversation: {} reused of {}", s3.reused, s3.prompt_tokens);
+        assert_eq!(kept.keep.aside_len(), 0, "the copy taken up is not kept twice");
+    }
+}
+
+#[cfg(test)]
+mod point_stop_tests {
+    use super::*;
+
+    fn at(n: usize) -> kvkeep::Point<kvkeep::Pages> {
+        kvkeep::Point { n, state: std::rc::Rc::new(kvkeep::Pages::new(0).unwrap()) }
+    }
+
+    #[test]
+    fn points_go_where_micro_batches_begin() {
+        // A first turn: its last micro-batch's start, and every step of a long read.
+        assert_eq!(point_stops(&[], 0, 3536, 2048, 512), vec![3072]);
+        assert_eq!(point_stops(&[], 0, 20000, 2048, 512), vec![8192, 16384, 19968]);
+        // A later turn: where it begins, and its last micro-batch if it is long.
+        assert_eq!(point_stops(&[], 10439, 10457, 2048, 512), vec![10439]);
+        assert_eq!(point_stops(&[], 1000, 2600, 2048, 512), vec![1000, 2536]);
+        // Not where a point is already; a prompt of one token, none.
+        assert_eq!(point_stops(&[at(10439)], 10439, 10457, 2048, 512), Vec::<usize>::new());
+        assert_eq!(point_stops(&[], 0, 1, 2048, 512), Vec::<usize>::new());
+        assert_eq!(point_stops(&[], 0, 300, 2048, 512), Vec::<usize>::new());
     }
 }

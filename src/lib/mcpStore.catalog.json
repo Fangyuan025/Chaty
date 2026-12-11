@@ -6,65 +6,73 @@
       "title": { "zh": "GitHub", "en": "GitHub" },
       "desc": {
         "zh": "官方托管的 GitHub MCP：仓库、issue、PR、代码搜索。远程 HTTP，零本地依赖；需要 GitHub PAT。",
-        "en": "GitHub's hosted MCP: repos, issues, PRs, code search. Remote HTTP, zero local runtime; needs a GitHub PAT."
+        "en": "GitHub's hosted MCP: repos, issues, PRs, code search. Remote HTTP, zero local runtime; needs a GitHub PAT.",
+        "pt": "O MCP hospedado do GitHub: repositórios, issues, PRs, busca de código. HTTP remoto, nada para rodar localmente; precisa de um PAT do GitHub."
       },
       "transport": "http",
       "url": "https://api.githubcopilot.com/mcp/",
       "needsToken": true,
       "permNote": {
         "zh": "可读写你的 GitHub 账号可及的仓库与 issue/PR",
-        "en": "Reads and writes repos, issues and PRs your GitHub account can reach"
+        "en": "Reads and writes repos, issues and PRs your GitHub account can reach",
+        "pt": "Lê e escreve repositórios, issues e PRs que sua conta do GitHub alcança"
       },
       "probe": null
     },
     {
       "id": "filesystem",
-      "title": { "zh": "文件系统（工作区外）", "en": "Filesystem (outside workspace)" },
+      "title": { "zh": "文件系统（工作区外）", "en": "Filesystem (outside workspace)", "pt": "Sistema de arquivos (fora do workspace)" },
       "desc": {
         "zh": "官方文件系统 MCP，读写你指定的一个目录——给智能体一个工作区之外的受控落点。",
-        "en": "The official filesystem MCP scoped to ONE directory you choose — a controlled foothold outside the workspace."
+        "en": "The official filesystem MCP scoped to ONE directory you choose — a controlled foothold outside the workspace.",
+        "pt": "O MCP oficial de sistema de arquivos restrito a UMA pasta que você escolhe — um acesso controlado fora do workspace."
       },
       "transport": "stdio",
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem@2026.7.10", "{dir}"],
       "placeholders": [
-        { "key": "dir", "label": { "zh": "允许访问的目录", "en": "Directory to allow" } }
+        { "key": "dir", "label": { "zh": "允许访问的目录", "en": "Directory to allow", "pt": "Pasta a permitir" } }
       ],
       "permNote": {
         "zh": "只能读写你在此指定的目录",
-        "en": "Can only read/write the directory you specify here"
+        "en": "Can only read/write the directory you specify here",
+        "pt": "Só pode ler/escrever a pasta que você indicar aqui"
       },
       "probe": { "tool": "list_allowed_directories", "args": {}, "expect": "{dir}" }
     },
     {
       "id": "memory",
-      "title": { "zh": "知识图谱记忆", "en": "Knowledge-graph memory" },
+      "title": { "zh": "知识图谱记忆", "en": "Knowledge-graph memory", "pt": "Memória em grafo de conhecimento" },
       "desc": {
         "zh": "官方 memory MCP：实体-关系知识图谱，跨对话持久（本地 JSON 文件）。",
-        "en": "The official memory MCP: an entity-relation knowledge graph, persisted locally as JSON."
+        "en": "The official memory MCP: an entity-relation knowledge graph, persisted locally as JSON.",
+        "pt": "O MCP oficial de memória: um grafo de conhecimento de entidades e relações, salvo localmente em JSON."
       },
       "transport": "stdio",
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-memory@2026.7.4"],
       "permNote": {
         "zh": "读写本地记忆文件(memory.json)",
-        "en": "Reads/writes a local memory file (memory.json)"
+        "en": "Reads/writes a local memory file (memory.json)",
+        "pt": "Lê/escreve um arquivo de memória local (memory.json)"
       },
       "probe": { "tool": "read_graph", "args": {}, "expect": "entities" }
     },
     {
       "id": "everything",
-      "title": { "zh": "参考演示服务器", "en": "Reference demo server" },
+      "title": { "zh": "参考演示服务器", "en": "Reference demo server", "pt": "Servidor de demonstração de referência" },
       "desc": {
         "zh": "MCP 官方参考服务器（echo、求和、图片等 13 个演示工具）——验证接线、体验 MCP 的最快方式。",
-        "en": "The official MCP reference server (13 demo tools: echo, sum, images…) — the fastest way to verify wiring."
+        "en": "The official MCP reference server (13 demo tools: echo, sum, images…) — the fastest way to verify wiring.",
+        "pt": "O servidor de referência oficial do MCP (13 ferramentas de demonstração: echo, sum, imagens…) — o jeito mais rápido de verificar a ligação."
       },
       "transport": "stdio",
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-everything@2026.7.4"],
       "permNote": {
         "zh": "演示工具，无真实副作用",
-        "en": "Demo tools, no real side effects"
+        "en": "Demo tools, no real side effects",
+        "pt": "Ferramentas de demonstração, sem efeitos colaterais reais"
       },
       "probe": { "tool": "echo", "args": { "message": "chaty-cert" }, "expect": "chaty-cert" }
     }

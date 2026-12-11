@@ -8,7 +8,7 @@ import { resolveToolFormat, type CallFormat } from "../lib/callFormat";
 import { open } from "../lib/dialog";
 import { attachmentName, pastedFile } from "../lib/paste";
 import { askAttention, holdAwake } from "../lib/busy";
-import { agentLang, useI18n, type TKey } from "../lib/i18n";
+import { agentLang, pick, useI18n, type TKey } from "../lib/i18n";
 import { watchContentHeight } from "../lib/autoGrow";
 /** Matches `.cm-input` max-height. */
 const CM_COMPOSER_MAX_H = 200;
@@ -2297,7 +2297,7 @@ export function CodeMode({
       { cmd: "/help", desc: t("cmSlashHelp") },
       ...activeBuiltins.map((b) => ({
         cmd: `/${b.name}`,
-        desc: lang === "zh" ? b.desc.zh : b.desc.en,
+        desc: pick(b.desc, lang),
       })),
       ...skills.map((s) => ({
         cmd: `/${s.name}`,
@@ -2332,7 +2332,7 @@ export function CodeMode({
       toggleBypass();
     } else if (cmd === "/help") {
       const allSkills = [
-        ...activeBuiltins.map((b) => ({ name: b.name, d: lang === "zh" ? b.desc.zh : b.desc.en })),
+        ...activeBuiltins.map((b) => ({ name: b.name, d: pick(b.desc, lang) })),
         ...skills.map((s) => ({ name: s.name, d: s.prompt.replace(/\s+/g, " ").slice(0, 48) })),
       ];
       const skillLines = allSkills.length

@@ -5340,20 +5340,20 @@ ${pdf ? ready : ""}
           {imageMode ? (
             // Loading an image model IS the mode switch: chat and Code need a
             // language model, so the studio is the one mode there is.
-            <div className="mode-switch" role="tablist" aria-label="Mode">
+            <div className="mode-switch" role="tablist" aria-label={t("modeSwitch")}>
               <button className="mode-tab active" role="tab" aria-selected title={t("imgModeTip")} aria-label={t("modeImage")}>
                 <Icon name="image" size={15} strokeWidth={1.7} />
               </button>
             </div>
           ) : musicMode ? (
             // So is loading a music model: the music studio is the mode.
-            <div className="mode-switch" role="tablist" aria-label="Mode">
+            <div className="mode-switch" role="tablist" aria-label={t("modeSwitch")}>
               <button className="mode-tab active" role="tab" aria-selected title={t("musModeTip")} aria-label={t("modeMusic")}>
                 <Icon name="music" size={15} strokeWidth={1.7} />
               </button>
             </div>
           ) : (
-            <div className="mode-switch" role="tablist" aria-label="Mode">
+            <div className="mode-switch" role="tablist" aria-label={t("modeSwitch")}>
               <button
                 // Away from chat: a reply being written there, or finished
                 // while you were away — the same hairline as the Code tab's.

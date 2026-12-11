@@ -1537,7 +1537,10 @@ final class Engine: @unchecked Sendable {
     /// this list, but those were written by the library's decode loop, whose
     /// M-RoPE positions drift after images — the next turn trims them away
     /// and re-evaluates that text instead of trusting them).
-    var kvCache: [KVCache]?
+    var kvCache: [KVCache]? {
+        // Its points are of this cache and no other.
+        didSet { if case .none = kvCache { points.removeAll() } }
+    }
     var kvTokens: [Int] = []
     /// Inkling: the text of what the cache holds, as scalars, and its ids —
     /// what the next prompt starts from (see `inklingPrompt`).
@@ -1582,6 +1585,56 @@ final class Engine: @unchecked Sendable {
     /// The block the CURRENT prompt ends with, so the turn it produces can be
     /// recorded whole.
     var pendingBlock: [Int] = []
+    /// The turn records the conversation in `kvCache` replays from: kept
+    /// while it is set aside, so going back to it replays what it holds.
+    var kvTurnKeys: Set<String> = []
+    /// The records of the conversation a side generation set aside for the
+    /// time it runs (see `generate`).
+    var outerTurnKeys: Set<String> = []
+
+    /// A conversation's cache set aside while another runs, as it was —
+    /// going back to it goes on from where it was, not from the start. Kept
+    /// by reference: a cache set aside is not written to again until it is
+    /// taken up. The app's other engine does the same (kvkeep.rs).
+    struct Aside {
+        var cache: [KVCache]
+        var tokens: [Int]
+        var evaluated: Int
+        var imageKeys: [String]
+        var state: LMOutput.State?
+        var anchor: (text: [Unicode.Scalar], ids: [Int])?
+        var turnKeys: Set<String>
+        var points: [Point]
+        var bytes: Int
+        var used: UInt64
+    }
+
+    /// A place in the conversation in `kvCache` that a cache which cannot be
+    /// cut back (a hybrid model's: Qwen3.5/3.8, Inkling 2) can go back to —
+    /// what a regenerated answer or an edited question goes back to, instead
+    /// of the whole conversation read again. Its recurrent layers' state
+    /// there, shared with the cache until the cache moves on; its attention
+    /// layers (nil) are cut back to it. `boundary`: where a turn's new text
+    /// began, which a prompt can be encoded on from (`inklingPrompt`).
+    struct Point {
+        var n: Int
+        var layers: [KVCache?]
+        var state: LMOutput.State?
+        var boundary: Bool
+        var bytes: Int
+    }
+    var points: [Point] = []
+    static let maxPoints = 8
+    static let pointStep = 8192
+    var asides: [Aside] = []
+    var asideClock: UInt64 = 0
+    /// What a cache must lose to be set aside, and a set-aside one must give
+    /// beyond the cache in place to be taken up.
+    static let keepMin = 256
+    /// The most the caches set aside come to, and what is left free whatever
+    /// is set aside.
+    static let asideCap = 8 << 30
+    static let freeReserve = 4 << 30
 
     static let prefillChunk = 512
     /// What a `prepare` call is given: each model's own chunk boundaries as
@@ -1682,6 +1735,168 @@ final class Engine: @unchecked Sendable {
         // out): adding them again would count them twice.
         let pages = Int(stats.free_count) + Int(stats.external_page_count) + Int(stats.purgeable_count)
         return pages * Int(sysconf(Int32(_SC_PAGESIZE)))
+    }
+
+    /// Take a point at `n` in `cache`, if every layer of it either cuts back
+    /// or keeps its state in arrays a copy can share. The points stay spread
+    /// over the conversation and the last two stay: the most `maxPoints`, and
+    /// at most an eighth of free memory.
+    func takePoint(_ n: Int, cache: [KVCache], state: LMOutput.State?, boundary: Bool) {
+        guard n > 0 else { return }
+        var layers: [KVCache?] = []
+        var arrays: [MLXArray] = []
+        for c in cache {
+            if c.isTrimmable {
+                layers.append(nil)
+                continue
+            }
+            guard c is ArraysCache else { return }
+            let copy = c.copy()
+            guard type(of: copy) == type(of: c) else { return }
+            arrays += copy.state
+            layers.append(copy)
+        }
+        // Computed now, not left as work that keeps what it reads alive.
+        eval(arrays)
+        let bytes = arrays.reduce(0) { $0 + $1.nbytes }
+        points.removeAll { $0.n == n }
+        points.append(Point(n: n, layers: layers, state: state, boundary: boundary, bytes: bytes))
+        points.sort { $0.n < $1.n }
+        let cap = min(1 << 30, (Self.reclaimableMemory() ?? 0) / 8)
+        while points.count > 2,
+            points.count > Self.maxPoints || points.reduce(0, { $0 + $1.bytes }) > cap
+        {
+            // The one nearest the one before it, the last two left alone.
+            let i = (0 ..< points.count - 2).min { a, b in
+                (points[a].n - (a > 0 ? points[a - 1].n : 0)) < (points[b].n - (b > 0 ? points[b - 1].n : 0))
+            }!
+            points.remove(at: i)
+        }
+    }
+
+    /// Take the cache in `kvCache` back to the last point at or before `upTo`:
+    /// its attention layers cut back, its recurrent ones as they were there.
+    /// The point stays, for going back to again. Returns where it now ends.
+    func backToPoint(upTo: Int) -> Int? {
+        guard var cache = kvCache, let p = points.last(where: { $0.n <= upTo }),
+            p.layers.count == cache.count, kvEvaluated >= p.n
+        else { return nil }
+        for (i, layer) in p.layers.enumerated() {
+            if let saved = layer {
+                cache[i] = saved.copy()
+            } else if cache[i].trim(kvEvaluated - p.n) != kvEvaluated - p.n {
+                return nil
+            }
+        }
+        kvCache = cache
+        kvEvaluated = p.n
+        kvTokens = Array(kvTokens[..<p.n])
+        kvState = p.state
+        kvImageKeys = []
+        points.removeAll { $0.n > p.n }
+        return p.n
+    }
+
+    /// Before this prompt cuts the cache back: if most of the conversation in
+    /// it would go, set it aside; if a set-aside conversation goes on further
+    /// into this prompt, take it up in its place. Switching to another chat
+    /// and back re-read the whole of the first on every switch — 19 s on
+    /// Inkling 2 Mini for a conversation that opens on a 3 600-token document,
+    /// where the next turn takes 3.5. Off with CHATY_KEEP=0.
+    func keepBeforeCut(tokens: [Int], textOnly: Bool) {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHATY_KEEP"] != "0", tokens.count > 1 else { return }
+        let log = env["CHATY_MLX_DUMP_REUSE"] != nil || env["CHATY_DUMP_REUSE"] == "1"
+        // How far a cache goes into this prompt, as the reuse below will take
+        // it: a cache that cannot be cut back goes no further than all of it,
+        // or than its last point within what this prompt shares with it.
+        func reach(_ cache: [KVCache]?, _ held: [Int], _ evaluated: Int, _ points: [Point]) -> Int {
+            guard let cache, !held.isEmpty, evaluated >= held.count else { return 0 }
+            let limit = min(held.count, tokens.count - 1)
+            var common = 0
+            while common < limit, held[common] == tokens[common] { common += 1 }
+            if common < evaluated, !cache.allSatisfy({ $0.isTrimmable }) {
+                return textOnly ? (points.last { $0.n <= common }?.n ?? 0) : 0
+            }
+            return common
+        }
+        func bytes(_ cache: [KVCache]) -> Int {
+            cache.reduce(0) { sum, c in sum + c.state.reduce(0) { $0 + $1.nbytes } }
+        }
+        // Free for caches set aside: what the system can hand out and the GPU
+        // still take, less what is left free whatever is set aside. Below
+        // zero, memory is short by that much.
+        func spare() -> Int {
+            var f = Self.reclaimableMemory() ?? 0
+            if let rec = GPU.maxRecommendedWorkingSetBytes() {
+                f = min(f, Int(rec) - Memory.snapshot().activeMemory - Self.contextHeadroom)
+            }
+            return f - Self.freeReserve
+        }
+        // Short of memory, what was set aside longest ago goes first.
+        var room = spare()
+        while room < 0, let i = asides.indices.min(by: { asides[$0].used < asides[$1].used }) {
+            room += asides[i].bytes
+            asides.remove(at: i)
+            if log { FileHandle.standardError.write("mlx-keep: memory short, dropped a conversation set aside\n".data(using: .utf8)!) }
+        }
+        let live = reach(kvCache, kvTokens, kvEvaluated, points)
+        var found: Int? = nil
+        var furthest = live
+        for (i, a) in asides.enumerated() {
+            let r = reach(a.cache, a.tokens, a.evaluated, a.points)
+            if r >= live + Self.keepMin, r * 4 >= a.tokens.count, r > furthest {
+                found = i
+                furthest = r
+            }
+        }
+        let taken = found.map { asides.remove(at: $0) }
+        let lost = kvEvaluated - live
+        if let cache = kvCache, kvEvaluated >= kvTokens.count, lost >= Self.keepMin,
+            taken != nil || live * 4 < kvEvaluated * 3
+        {
+            let size = bytes(cache) + points.reduce(0) { $0 + $1.bytes }
+            // What is set aside may come to what is spare: half of what would
+            // be free with none of it kept.
+            let limit = min(Self.asideCap, max(0, room))
+            if size <= limit {
+                // The same conversation, set aside earlier and gone on from
+                // since, is in this one.
+                asides.removeAll { a in kvTokens.starts(with: a.tokens) }
+                var held = asides.reduce(0) { $0 + $1.bytes }
+                while held + size > limit, let i = asides.indices.min(by: { asides[$0].used < asides[$1].used }) {
+                    held -= asides[i].bytes
+                    asides.remove(at: i)
+                }
+                asideClock += 1
+                asides.append(
+                    Aside(
+                        cache: cache, tokens: kvTokens, evaluated: kvEvaluated, imageKeys: kvImageKeys,
+                        state: kvState, anchor: inklingAnchor, turnKeys: kvTurnKeys, points: points,
+                        bytes: size, used: asideClock))
+            }
+            if log {
+                FileHandle.standardError.write(
+                    ("mlx-keep: \(size <= limit ? "set aside" : "not set aside,") \(kvEvaluated) tokens"
+                        + " (\(size >> 20) MiB; room \(limit >> 20) MiB)\n").data(using: .utf8)!)
+            }
+            kvCache = nil
+        }
+        if let a = taken {
+            kvCache = a.cache
+            kvTokens = a.tokens
+            kvEvaluated = a.evaluated
+            kvImageKeys = a.imageKeys
+            kvState = a.state
+            inklingAnchor = a.anchor
+            kvTurnKeys = a.turnKeys
+            points = a.points
+            if log {
+                FileHandle.standardError.write(
+                    ("mlx-keep: took up \(a.evaluated) tokens set aside, resuming at \(furthest)\n")
+                        .data(using: .utf8)!)
+            }
+        }
     }
 
     /// A first run through the model on a throwaway cache, for a load that
@@ -2217,9 +2432,18 @@ final class Engine: @unchecked Sendable {
             text = expanded
         }
         let scalars = Array(text.unicodeScalars)
-        if let a = inklingAnchor, !a.ids.isEmpty, scalars.count > a.text.count,
-            scalars[..<a.text.count].elementsEqual(a.text)
-        {
+        // The cache's own text, or a set-aside conversation's this prompt
+        // goes on from: the longest that it begins with.
+        let atPoints = points.filter { $0.boundary && $0.n <= kvTokens.count }.map { p in
+            let ids = Array(kvTokens[..<p.n])
+            return (text: Array(tok.decode(tokenIds: ids, skipSpecialTokens: false).unicodeScalars), ids: ids)
+        }
+        let anchors = ([inklingAnchor] + asides.map(\.anchor) + atPoints).compactMap { $0 }
+            .filter { a in
+                !a.ids.isEmpty && scalars.count > a.text.count
+                    && scalars[..<a.text.count].elementsEqual(a.text)
+            }
+        if let a = anchors.max(by: { $0.text.count < $1.text.count }) {
             var rest = String.UnicodeScalarView()
             rest.append(contentsOf: scalars[a.text.count...])
             return a.ids + tok.encode(text: String(rest), addSpecialTokens: false)
@@ -2235,6 +2459,7 @@ final class Engine: @unchecked Sendable {
         // chat re-read the whole of it (0% reused, Qwen3.6 35B).
         if params.scratch == true {
             let saved = (kvCache, kvTokens, kvEvaluated, kvImageKeys, kvState, pendingBlock, liveTurnKeys)
+            let savedMore = (inklingAnchor, kvTurnKeys, outerTurnKeys, asides, points)
             kvCache = nil
             kvTokens = []
             kvEvaluated = 0
@@ -2242,10 +2467,17 @@ final class Engine: @unchecked Sendable {
             kvState = nil
             pendingBlock = []
             liveTurnKeys = nil
+            inklingAnchor = nil
+            // Its records stay while the side generation runs, and no
+            // conversation is set aside or taken up by it.
+            outerTurnKeys = asides.reduce(outerTurnKeys.union(kvTurnKeys)) { $0.union($1.turnKeys) }
+            kvTurnKeys = []
+            asides = []
             var side = params
             side.scratch = nil
             await generate(messages: messages, params: side)
             (kvCache, kvTokens, kvEvaluated, kvImageKeys, kvState, pendingBlock, liveTurnKeys) = saved
+            (inklingAnchor, kvTurnKeys, outerTurnKeys, asides, points) = savedMore
             return
         }
         guard let container else {
@@ -2278,6 +2510,8 @@ final class Engine: @unchecked Sendable {
             kvImageKeys = []
             kvState = nil
             kvEvaluated = 0
+            kvTurnKeys = []
+            asides = []
             Memory.clearCache()
             out.error("生成失败 (generation failed): \(error)")
         }
@@ -2781,6 +3015,7 @@ final class Engine: @unchecked Sendable {
             // isn't supported (hybrid / recurrent attention can't rewind).
             var start = 0
             var state: LMOutput.State? = nil
+            keepBeforeCut(tokens: tokens, textOnly: mediaRuns.isEmpty)
             if let cached = kvCache, !kvTokens.isEmpty {
                 var common = 0
                 while common < min(kvTokens.count, tokens.count - 1),
@@ -2897,6 +3132,17 @@ final class Engine: @unchecked Sendable {
                         for c in cached { _ = c.trim(excess) }
                         kvEvaluated = common
                         start = common
+                    } else if mediaRuns.isEmpty, ProcessInfo.processInfo.environment["CHATY_KEEP"] != "0",
+                        let n = backToPoint(upTo: common)
+                    {
+                        start = n
+                        if ProcessInfo.processInfo.environment["CHATY_MLX_DUMP_REUSE"] != nil
+                            || ProcessInfo.processInfo.environment["CHATY_DUMP_REUSE"] == "1"
+                        {
+                            FileHandle.standardError.write(
+                                "mlx-keep: back to the point at \(n) (prompt diverged at \(common))\n"
+                                    .data(using: .utf8)!)
+                        }
                     } else {
                         kvCache = nil
                     }
@@ -2926,6 +3172,15 @@ final class Engine: @unchecked Sendable {
                 (prefillEnd - start) > Self.prefillEventThreshold || start < lastMediaEnd
             var pos = start
             var legacyWhole = false
+            // Points, for a cache that cannot be cut back: where this turn's
+            // text begins, where its last chunk does — what a regenerated
+            // answer goes back to — and every `pointStep` of a long read. At a
+            // chunk's start only, so the text after a point is read in the
+            // chunks it was read in the first time, and the reply is the same.
+            let takesPoints =
+                mediaRuns.isEmpty && !warm.allSatisfy({ $0.isTrimmable })
+                && ProcessInfo.processInfo.environment["CHATY_KEEP"] != "0"
+            var nextStep = start + Self.pointStep
             /// Ordinary text, fed in chunks, positions threaded. Returns false
             /// if the caller should stop (cancelled).
             func runText(to stopAt: Int) -> Bool {
@@ -2937,6 +3192,13 @@ final class Engine: @unchecked Sendable {
                         self.finish(
                             prompt: total, done: 0, tps: 0, reason: "cancelled", generated: nil)
                         return false
+                    }
+                    if takesPoints {
+                        let lastChunk = stopAt == prefillEnd && pos + chunk >= stopAt
+                        if pos == start || lastChunk || pos >= nextStep {
+                            self.takePoint(pos, cache: warm, state: state, boundary: pos == start)
+                        }
+                        if pos >= nextStep { nextStep = pos + Self.pointStep }
                     }
                     let end = min(pos + chunk, stopAt)
                     let chunkText = LMInput.Text(
@@ -3750,6 +4012,7 @@ final class Engine: @unchecked Sendable {
             kvEvaluated = evaluated
             // What this turn occupies, against the text the app will store for
             // it, so the next prompt can replay rather than re-encode.
+            kvTurnKeys = liveTurnKeys ?? []
             if let ids = lastGeneratedIds, !ids.isEmpty, let tok = lastTokenizer {
                 let whole = tok.decode(tokenIds: ids, skipSpecialTokens: false)
                 // Under two keys, because the app stores a turn one of two
@@ -3802,8 +4065,11 @@ final class Engine: @unchecked Sendable {
                 // turn fell back to being re-encoded from its text, the ids no
                 // longer matched what the cache held, and the whole conversation
                 // was re-read. On every step, from that step on.
+                kvTurnKeys = (liveTurnKeys ?? []).union(keys)
                 if let live = liveTurnKeys {
-                    let keep = live.union(keys)
+                    // A set-aside conversation's turns are still in it.
+                    var keep = live.union(keys).union(outerTurnKeys)
+                    for a in asides { keep.formUnion(a.turnKeys) }
                     turnOrder.removeAll { key in
                         guard !keep.contains(key) else { return false }
                         turnIds.removeValue(forKey: key)
@@ -3822,6 +4088,7 @@ final class Engine: @unchecked Sendable {
             kvImageKeys = []
             kvState = nil
             kvEvaluated = 0
+            kvTurnKeys = []
         }
         out.emit([
             "event": "done", "promptTokens": prompt, "completionTokens": done,

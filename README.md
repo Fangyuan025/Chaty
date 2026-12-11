@@ -149,7 +149,7 @@ A frontier model can hold a workflow together on its own. A model that fits on y
 | **Edits that land** | An edit is checked against the file while it's still being written. A retyped line with the wrong spaces, escapes or line numbers still lands when exactly one place fits. |
 | **Slips caught at the step** | Repeated calls, empty arguments and plans left unexecuted are noticed where they happen, with a correction that shows the model what it wrote. |
 | **Nothing done on red** | Changes since the last passing run are verified before a turn may end. |
-| **A cache that carries over** | Each turn's prompt is an append to the last, so the model's cache is reused instead of read again from the top. |
+| **A cache that carries over** | Each turn's prompt is an append to the last, so the model's cache is reused instead of read again from the top — and a conversation you leave keeps its own, so going back to it, regenerating an answer or editing a question doesn't read it all again either. |
 | **One app** | No server, no port, no API key, no config file. |
 
 ## Models

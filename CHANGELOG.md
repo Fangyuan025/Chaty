@@ -43,6 +43,25 @@
 - **The model menu is grouped** by what a model is for — chat, image,
   music — when the folder holds more than one kind.
 
+### Back where you were
+
+- **Going back to a conversation goes on from where it was.** The engine
+  held one conversation in memory: open another, come back, and the first
+  was read again from its start before a word of the reply — 22 seconds on
+  Qwen4 35B-A3B for a chat that opens on a 10,000-token document, two and a
+  half minutes on QwQ 32B, 17 seconds on Inkling 2 Mini (MLX) for one of
+  3,600. A conversation you leave now stays in memory as it was, as much as
+  memory spares, and coming back to it starts at once: 0.2 seconds on
+  Qwen4, under one on QwQ, under two on Inkling. When memory runs short,
+  the one left longest ago goes first.
+- **Regenerating an answer or editing a question reads only that turn
+  again.** On models that read in a way that can't be wound back — Qwen3.5,
+  3.6, 3.8 and 4, Inkling 2 — either one read the whole conversation again.
+  The engine now marks places in a conversation as it reads it and goes
+  back to the last one before the change: on Qwen4 35B-A3B 22 seconds
+  became 0.15, and on Qwen3.8 27B (MLX) a regenerated first answer about a
+  document came in 7 seconds instead of 39.
+
 ### Documents read as they are
 
 - **A spreadsheet's dates read as dates.** A date in an Excel sheet is a
@@ -94,6 +113,13 @@
   shows when its row cuts it short, and the version at the foot of the
   sidebar, the canvas's preview and the handles that resize the sidebar
   and the canvas's panes have none.
+- **Portuguese throughout.** Code mode's permission modes and plan mode,
+  its summaries of tool calls and what a running step is doing were in
+  English in the Portuguese app, as were the slash commands' and the MCP
+  store's descriptions; they are in Portuguese now. What a built-in skill
+  does, in Settings, follows the app's language — the Chinese app showed
+  six in English, the English app one in Chinese — and a description its
+  row cuts short shows whole on hover.
 - **New conversations suggest something new.** Four ideas are drawn from
   twenty-six, each of a different kind — explain, write, code, plan, think,
   learn — drawn again for each new conversation, with **Other ideas** for
