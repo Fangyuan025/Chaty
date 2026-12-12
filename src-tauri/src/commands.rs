@@ -395,6 +395,7 @@ pub async fn load_model(
     }
     *state.engine.write().await = Some(backend);
     *state.model.write().await = Some(info.clone());
+    state.went_on.lock().unwrap().clear();
     Ok(info)
 }
 
@@ -454,6 +455,27 @@ pub async fn kept_caches() -> Vec<KeptCache> {
     })
     .await
     .unwrap_or_default()
+}
+
+/// A turn of a conversation or Code session goes on with the model loaded
+/// now: what other models kept of it goes from the store, and the model menu
+/// says *cached* beside the model it was last run on only. Once a load, a
+/// conversation; does not wait.
+async fn drop_other_models_caches(state: &AppState, request: &GenRequest) {
+    let Some(tag) = request.params.keep_tag.clone().filter(|t| !t.is_empty() && !request.params.scratch) else { return };
+    let Some(root) = crate::inference::kvkeep::store_dir() else { return };
+    // The loaded model's own folder is left be, so an engine that does not
+    // say which it is (one older than this) leaves every folder be.
+    let Some(own) = state.model.read().await.as_ref().and_then(|m| m.keep_dir.clone()).map(PathBuf::from) else { return };
+    if !state.went_on.lock().unwrap().insert(tag.clone()) {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let went = crate::inference::kvkeep::forget_on_disk_except(&root, std::slice::from_ref(&tag), Some(&own));
+        if went > 0 {
+            eprintln!("keep: {went} kept by another model for this conversation gone");
+        }
+    });
 }
 
 /// Conversations or Code sessions were deleted: what the loaded engine keeps
@@ -2127,6 +2149,7 @@ pub async fn generate(
     // there any more, while the page that took the turn over waited on a
     // reply that had already failed.
     let ending = sink.clone();
+    drop_other_models_caches(&state, &request).await;
     let outcome = backend.generate(request, sink, cancel).await;
 
     // The turn is over, however it ended. Write the reply down and let go of

@@ -61,9 +61,11 @@
   disk holds at most 20 GB of it, never more than half the free space, and
   the model used longest ago goes first. Deleting a conversation or a Code
   session deletes what is kept of it, in memory and on disk.
-- **The model menu says where a conversation's cache is.** Open it on a
-  conversation or a Code session, and a model that still holds its cache
-  says *cached*: switch to it, and it goes on without being read again.
+- **The model menu says where a conversation's cache is.** A conversation
+  keeps the cache of the model it was last run on: going on with another
+  model deletes what the others kept of it. Open the menu on a conversation
+  or a Code session, and that model says *cached*: switch to it, and it goes
+  on without being read again.
 - **Regenerating an answer or editing a question reads only that turn
   again.** On models that read in a way that can't be wound back — Qwen3.5,
   3.6, 3.8 and 4, Inkling 2 — either one read the whole conversation again.

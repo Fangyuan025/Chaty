@@ -1049,14 +1049,30 @@ pub fn kept_tags(root: &Path, engines: &[String]) -> Vec<(String, Vec<(String, u
     out
 }
 
+/// The folder in `root` of the store `key` names (see `Store::new`).
+pub fn folder(root: &Path, key: &str) -> PathBuf {
+    root.join(hash_key(key))
+}
+
 /// The conversations and Code sessions `tags` names were deleted: what every
 /// model's folder keeps of them goes, entry and files — `file`, and for MLX
 /// its `<file>.…` parts. A manifest keeps its time, which says when its model
 /// was last used. How many went.
 pub fn forget_on_disk(root: &Path, tags: &[String]) -> usize {
+    forget_on_disk_except(root, tags, None)
+}
+
+/// As `forget_on_disk`, leaving the folder `except` as it is: a conversation
+/// goes on with another model, and only what the model it goes on with keeps
+/// of it is kept — the folder of the model loaded now, which holds it in
+/// memory and saves it when it unloads.
+pub fn forget_on_disk_except(root: &Path, tags: &[String], except: Option<&Path>) -> usize {
     let mut went = 0;
     for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let dir = d.path();
+        if except.is_some_and(|x| x.file_name() == dir.file_name()) {
+            continue;
+        }
         let path = dir.join(MANIFEST);
         let Ok(bytes) = std::fs::read(&path) else { continue };
         let Ok(mut m) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
@@ -1503,6 +1519,51 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(&mlx).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["1ab.safetensors", "1abc.safetensors", "manifest.json"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A conversation went on with A, then B, and now goes on with C: only
+    /// what C keeps of it is kept — A's and B's go, C's folder is left be,
+    /// and the other conversations they keep stay.
+    #[test]
+    fn a_conversation_keeps_the_cache_of_the_model_it_went_on_with_only() {
+        let root = tmp("wenton");
+        let tokens: Vec<u32> = (0..300).collect();
+        let (x, y) = (mem(&pattern(60_000, 3)), mem(&pattern(60_000, 4)));
+        let item = |state, tag: &str| Item {
+            tokens: &tokens,
+            model: Src::Part(state),
+            head: None,
+            points: vec![],
+            steer: 0.0,
+            used: 1,
+            tag: Some(tag.into()),
+            at: 0,
+        };
+        let engines = ["llama:1".to_string()];
+        let mut dirs = Vec::new();
+        for key in ["A", "B", "C"] {
+            let mut st = Store::new(root.clone(), key.into(), "llama", engines[0].clone(), key.into());
+            st.save(vec![item(&x, "x"), item(&y, "y")], |t| t).unwrap();
+            assert_eq!(st.dir, folder(&root, key));
+            dirs.push(st.dir.clone());
+        }
+        let held = |tag: &str| {
+            let mut m: Vec<String> = kept_tags(&root, &engines)
+                .into_iter()
+                .filter(|(_, tags)| tags.iter().any(|(t, _)| t == tag))
+                .map(|(m, _)| m)
+                .collect();
+            m.sort();
+            m
+        };
+        assert_eq!(held("x"), ["A", "B", "C"]);
+        assert_eq!(forget_on_disk_except(&root, &["x".to_string()], Some(&dirs[2])), 2);
+        assert_eq!(held("x"), ["C"]);
+        assert_eq!(held("y"), ["A", "B", "C"]);
+        for d in &dirs[..2] {
+            assert_eq!(std::fs::read_dir(d).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "kv")).count(), 1);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

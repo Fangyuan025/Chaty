@@ -1173,6 +1173,7 @@ impl LlamaEngine {
         let info = ModelInfo {
             name,
             path: path.to_string(),
+            keep_dir: kvkeep::store_dir().map(|root| kvkeep::folder(&root, &store_key(path, mtp)).to_string_lossy().into_owned()),
             backend: "llama.cpp".to_string(),
             loaded: true,
             arch: (!arch.is_empty()).then(|| arch.clone()),

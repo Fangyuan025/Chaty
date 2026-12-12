@@ -25,6 +25,10 @@ pub struct AppState {
     /// bound to that page. A page that arrives afterwards asks for this, is
     /// handed everything generated so far, and takes over receiving the rest.
     pub live: Mutex<Option<LiveTurn>>,
+    /// The conversations and Code sessions the model loaded now has run a
+    /// turn of, whose caches other models kept are gone: a conversation keeps
+    /// the cache of the model it was last run on only. Emptied by each load.
+    pub went_on: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A generation in progress, held by the app rather than by a page.

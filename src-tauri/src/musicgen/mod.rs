@@ -124,6 +124,7 @@ pub fn load(path: &Path, opts: &MusicLoadOptions, progress: impl Fn(f32)) -> any
     let info = ModelInfo {
         name: name.clone(),
         path: path.to_string_lossy().to_string(),
+        keep_dir: None,
         backend: "audio.cpp".into(),
         loaded: true,
         arch: Some(probe.family_name.clone()),

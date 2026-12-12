@@ -175,6 +175,7 @@ pub fn load(
     let info = ModelInfo {
         name: name.clone(),
         path: path.to_string_lossy().to_string(),
+        keep_dir: None,
         backend: "sd.cpp".into(),
         loaded: true,
         arch: Some(probe.family_name.clone()),
@@ -274,6 +275,7 @@ fn load_mlx(
     let info = ModelInfo {
         name: name.clone(),
         path: path.to_string_lossy().to_string(),
+        keep_dir: None,
         backend: "mlx".into(),
         loaded: true,
         arch: Some(probe.family_name.clone()),

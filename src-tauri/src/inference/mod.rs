@@ -812,6 +812,10 @@ pub struct GenStats {
 pub struct ModelInfo {
     pub name: String,
     pub path: String,
+    /// The folder of the store of what is kept (kvkeep.rs) this load reads
+    /// and saves to; `None` when nothing is kept on disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_dir: Option<String>,
     pub backend: String,
     pub loaded: bool,
     /// Model architecture from GGUF metadata (e.g. "llama", "qwen2").

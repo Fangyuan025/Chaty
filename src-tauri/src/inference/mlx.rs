@@ -455,12 +455,14 @@ impl MlxEngine {
         // has there: the sidecar reads back what its last load saved, and
         // writes there what memory has no room for (kvkeep.rs, KeepStore.swift).
         let mut load = json!({ "cmd": "load", "path": dir, "nCtx": n_ctx, "ctxKnown": n_ctx_known, "speculative": speculative });
+        let mut keep_dir = None;
         if let Some(root) = super::kvkeep::store_dir() {
             let key = format!("mlx|{dir}|{}|mtp={speculative}", super::kvkeep::dir_stamp(&dir_path));
             let engine = super::kvkeep::engine_id("mlx", sidecar);
             let st = super::kvkeep::Store::new(root, key.clone(), "mlx", engine.clone(), dir.to_string());
             let room = st.room(0);
             load["keepDir"] = json!(st.dir());
+            keep_dir = Some(st.dir().to_string_lossy().into_owned());
             load["keepKey"] = json!(key);
             load["keepEngine"] = json!(engine);
             load["keepModel"] = json!(dir);
@@ -541,6 +543,7 @@ impl MlxEngine {
         let info = ModelInfo {
             name: name.clone(),
             path: dir.to_string(),
+            keep_dir,
             backend: "mlx".into(),
             loaded: true,
             arch: loaded["arch"].as_str().map(str::to_string),

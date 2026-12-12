@@ -94,6 +94,7 @@ pub fn mock_info(n_ctx: Option<u32>) -> super::ModelInfo {
     super::ModelInfo {
         name: "mock".into(),
         path: "mock".into(),
+        keep_dir: None,
         backend: "mock".into(),
         loaded: true,
         arch: None,
