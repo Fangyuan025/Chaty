@@ -87,7 +87,6 @@ import { notePreview } from "./lib/notifyText";
 // markers alone, which matters here: the content has to rejoin with the
 // reasoning into exactly what the model generated, or the prefix breaks.
 import { thinkPart as turnReasoning, stripThink as turnAnswer } from "./lib/agentLoop";
-import { copyToClipboard } from "./lib/clipboard";
 import {
   agentSetShell,
   cancelGeneration,
@@ -275,10 +274,6 @@ function parseHfDeepLink(raw: string): { repo: string; file?: string } | null {
     return null;
   }
 }
-
-const copyText = (t: string) => {
-  void copyToClipboard(t);
-};
 
 /** Clean a model-generated search query (strip reasoning/quotes, keep it short). */
 function cleanQuery(raw: string): string {
@@ -4672,34 +4667,48 @@ ${pdf ? ready : ""}
                     })()}
                     {streamingId !== m.id && m.content.trim() && (
                       <div className="msg-actions">
+                        {/* Drawn as the question's are, the copy turning to a tick. */}
+                        <UserCopy content={stripThink(m.content)} title={t("copyTitle")} />
                         <button
-                          className="msg-action"
-                          title={t("copyTitle")}
-                          onClick={() => copyText(stripThink(m.content))}
-                        >
-                          {t("copy")}
-                        </button>
-                        <button
-                          className="msg-action"
+                          className="user-edit"
                           title={t("regenTitle")}
+                          aria-label={t("regenerate")}
                           onClick={() => regenerate(i)}
                           disabled={busy || !!codeAct.run}
                         >
-                          {t("regenerate")}
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4v5h-5" />
+                          </svg>
                         </button>
                         <button
-                          className="msg-action"
+                          className="user-edit"
                           title={t("forkTitle")}
+                          aria-label={t("fork")}
                           onClick={() => handleFork(i)}
                         >
-                          {t("fork")}
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <circle cx="6.5" cy="5.5" r="2.2" />
+                            <circle cx="6.5" cy="18.5" r="2.2" />
+                            <circle cx="17.5" cy="5.5" r="2.2" />
+                            <path d="M6.5 7.7v8.6M17.5 7.7c0 4.8-3.6 6.3-9.4 8.9" />
+                          </svg>
                         </button>
                         <button
-                          className="msg-action"
-                          title={t("rereadTitle")}
+                          className="user-edit"
+                          title={speaking ? t("rereadStop") : t("rereadTitle")}
+                          aria-label={speaking ? t("rereadStop") : t("reread")}
                           onClick={() => (speaking ? stopSpeaking() : speakText(m.content))}
                         >
-                          {speaking ? t("rereadStop") : t("reread")}
+                          {speaking ? (
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                              <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+                            </svg>
+                          ) : (
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z" />
+                              <path d="M15.5 9.2a4 4 0 0 1 0 5.6M18.2 6.6a7.6 7.6 0 0 1 0 10.8" />
+                            </svg>
+                          )}
                         </button>
                       </div>
                     )}

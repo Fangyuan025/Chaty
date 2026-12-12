@@ -139,6 +139,9 @@
   用不超过12个汉字的简短短语概括这条消息". They take the answer now, in chat
   and in Code; and a Code session's summary no longer keeps the model's
   own markup.
+- **A reply's actions are icons.** Copy, regenerate, branch and read aloud
+  under a reply were words; they are icons drawn as a question's copy and
+  edit are, and the copy turns to a tick once it is copied.
 - **New conversations suggest something new.** Four ideas are drawn from
   twenty-six, each of a different kind — explain, write, code, plan, think,
   learn — drawn again for each new conversation, with **Other ideas** for
