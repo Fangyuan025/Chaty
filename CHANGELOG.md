@@ -1,5 +1,64 @@
 # Changelog
 
+## v2.4.7 — Where you left off (2026-12-12)
+
+### Back where you were
+
+- **Going back to a conversation goes on from where it was — after another
+  model, a reload or a restart too.** The engine held one conversation in
+  memory: open another, come back, and the first was read again from its
+  start before a word of the reply — 22 seconds on Qwen4 35B-A3B for a chat
+  that opens on a 10,000-token document, two and a half minutes on QwQ 32B,
+  17 seconds on Inkling 2 Mini (MLX) for one of 3,600 — and whatever
+  unloaded the model, another model, a setting that reloads it or quitting,
+  lost all of it. A conversation you leave, in chat or in Code, is now kept
+  as it was: in memory as much as memory spares, on disk past that, and on
+  disk when the model goes. Coming back to it starts at once, speculative
+  decoding on or off: 0.2 seconds on Qwen4, under two on Inkling; back on
+  Qwen4 from another model, 0.4 seconds, and on Inkling 2 seconds instead of
+  19. When memory runs short, what was left longest ago goes to disk; the
+  disk holds at most 20 GB of it, never more than half the free space, and
+  the model used longest ago goes first. Deleting a conversation or a Code
+  session deletes what is kept of it, in memory and on disk.
+- **The model menu says where a conversation's cache is.** A conversation
+  keeps the cache of the model it was last run on: going on with another
+  model deletes what the others kept of it. Open the menu on a conversation
+  or a Code session, and that model says *cached*: switch to it, and it goes
+  on without being read again.
+- **Regenerating an answer or editing a question reads only that turn
+  again.** On models that read in a way that can't be wound back — Qwen3.5,
+  3.6, 3.8 and 4, Inkling 2 — either one read the whole conversation again.
+  The engine now marks places in a conversation as it reads it and goes
+  back to the last one before the change: on Qwen4 35B-A3B 22 seconds
+  became 0.15, and on Qwen3.8 27B (MLX) a regenerated first answer about a
+  document came in 7 seconds instead of 39.
+- **Keeping it on disk is a switch.** **Settings → Model → Cache** shows
+  how much the caches take on disk, with **Clear** to delete them; turn
+  **Keep caches on disk** off and they stay in memory only, gone when the
+  model unloads, and what is on disk goes. It covers chats and Code sessions
+  alike.
+
+### Smaller things
+
+- **Portuguese throughout.** Code mode's permission modes and plan mode,
+  its summaries of tool calls and what a running step is doing were in
+  English in the Portuguese app, as were the slash commands' and the MCP
+  store's descriptions; they are in Portuguese now. What a built-in skill
+  does, in Settings, follows the app's language — the Chinese app showed
+  six in English, the English app one in Chinese — and a description its
+  row cuts short shows whole on hover.
+- **Titles that are titles.** With thinking off, Inkling 2 works a short
+  answer out in one block of text and gives it in the next; a new
+  conversation's title, a web search's query and a long conversation's
+  summary took the first, so a chat about the Silk Road was named "用户要求
+  用不超过12个汉字的简短短语概括这条消息". They take the answer now, in chat
+  and in Code; one it was still working out when it reached its length is
+  not taken at all, and the conversation keeps its first words as its title.
+  A Code session's summary no longer keeps the model's own markup.
+- **A reply's actions are icons.** Copy, regenerate, branch and read aloud
+  under a reply were words; they are icons drawn as a question's copy and
+  edit are, and the copy turns to a tick once it is copied.
+
 ## v2.4.6 — Second thoughts (2026-12-07)
 
 ### Every answer kept
@@ -42,37 +101,6 @@
   in the sidebar, as they go between tabs in a browser.
 - **The model menu is grouped** by what a model is for — chat, image,
   music — when the folder holds more than one kind.
-
-### Back where you were
-
-- **Going back to a conversation goes on from where it was — after another
-  model, a reload or a restart too.** The engine held one conversation in
-  memory: open another, come back, and the first was read again from its
-  start before a word of the reply — 22 seconds on Qwen4 35B-A3B for a chat
-  that opens on a 10,000-token document, two and a half minutes on QwQ 32B,
-  17 seconds on Inkling 2 Mini (MLX) for one of 3,600 — and whatever
-  unloaded the model, another model, a setting that reloads it or quitting,
-  lost all of it. A conversation you leave, in chat or in Code, is now kept
-  as it was: in memory as much as memory spares, on disk past that, and on
-  disk when the model goes. Coming back to it starts at once, speculative
-  decoding on or off: 0.2 seconds on Qwen4, under two on Inkling; back on
-  Qwen4 from another model, 0.4 seconds, and on Inkling 2 seconds instead of
-  19. When memory runs short, what was left longest ago goes to disk; the
-  disk holds at most 20 GB of it, never more than half the free space, and
-  the model used longest ago goes first. Deleting a conversation or a Code
-  session deletes what is kept of it, in memory and on disk.
-- **The model menu says where a conversation's cache is.** A conversation
-  keeps the cache of the model it was last run on: going on with another
-  model deletes what the others kept of it. Open the menu on a conversation
-  or a Code session, and that model says *cached*: switch to it, and it goes
-  on without being read again.
-- **Regenerating an answer or editing a question reads only that turn
-  again.** On models that read in a way that can't be wound back — Qwen3.5,
-  3.6, 3.8 and 4, Inkling 2 — either one read the whole conversation again.
-  The engine now marks places in a conversation as it reads it and goes
-  back to the last one before the change: on Qwen4 35B-A3B 22 seconds
-  became 0.15, and on Qwen3.8 27B (MLX) a regenerated first answer about a
-  document came in 7 seconds instead of 39.
 
 ### Documents read as they are
 
@@ -125,23 +153,6 @@
   shows when its row cuts it short, and the version at the foot of the
   sidebar, the canvas's preview and the handles that resize the sidebar
   and the canvas's panes have none.
-- **Portuguese throughout.** Code mode's permission modes and plan mode,
-  its summaries of tool calls and what a running step is doing were in
-  English in the Portuguese app, as were the slash commands' and the MCP
-  store's descriptions; they are in Portuguese now. What a built-in skill
-  does, in Settings, follows the app's language — the Chinese app showed
-  six in English, the English app one in Chinese — and a description its
-  row cuts short shows whole on hover.
-- **Titles that are titles.** With thinking off, Inkling 2 works a short
-  answer out in one block of text and gives it in the next; a new
-  conversation's title, a web search's query and a long conversation's
-  summary took the first, so a chat about the Silk Road was named "用户要求
-  用不超过12个汉字的简短短语概括这条消息". They take the answer now, in chat
-  and in Code; and a Code session's summary no longer keeps the model's
-  own markup.
-- **A reply's actions are icons.** Copy, regenerate, branch and read aloud
-  under a reply were words; they are icons drawn as a question's copy and
-  edit are, and the copy turns to a tick once it is copied.
 - **New conversations suggest something new.** Four ideas are drawn from
   twenty-six, each of a different kind — explain, write, code, plan, think,
   learn — drawn again for each new conversation, with **Other ideas** for

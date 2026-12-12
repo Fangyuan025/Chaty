@@ -381,35 +381,21 @@ jobs:
           files: dist/*
           generate_release_notes: true
           body: |
-            ## Every answer kept
+            ## Back where you were
 
-            Regenerate keeps the answer it replaces: ‹ 1 / 2 › under the reply turns between them.
-            Editing a question keeps the first version and everything said after it, to come back
-            to as it was.
-
-            ## Told when it's done
-
-            Switch to another app while a reply is written, a Code turn works, a picture or a piece
-            of music is made or a model downloads, and a system notification says when it is done —
-            or, in Code, when the turn waits on your approval or answer. Click it to go back to that
-            conversation. Settings → General → Notify when done turns it off.
-
-            ## Finding your way
-
-            Settings can be searched, in either language, from the settings panel and from the
-            command palette, which now lists actions, models, recent conversations and settings in
-            groups. Click a conversation's title for the outline of what you said in it and go back
-            to any of it; ⌥↑ and ⌥↓ step through your messages, Ctrl+Tab through the sidebar. The
-            model menu is grouped by kind — chat, image, music.
+            Going back to a conversation, in chat or in Code, goes on from where it was instead of
+            reading it all again — after switching to another model and back, a setting that
+            reloads the model, or quitting Chaty. On Qwen4 35B-A3B, 22 seconds before the first word
+            became a fraction of one. Regenerating an answer or editing a question reads only that
+            turn again, on Qwen3.5–4 and Inkling 2 too. The model menu marks the model that holds a
+            conversation's cache, and Settings → Model → Cache shows what it takes on disk, clears
+            it, or keeps it in memory only.
 
             ## Smaller things
 
-            Button tips come in the theme's colours rather than the system's, once the pointer
-            has stayed on the button a moment. A new conversation suggests four things drawn from twenty-six, with Other
-            ideas for four more. A model that only thinks — Qwen3's Thinking releases, QwQ,
-            DeepSeek-R1's distills — shows thinking as Always on instead of a switch that did
-            nothing. Engine updates carry Olala, Maxwell-V1, Unlimited-OCR-2 and GigaChat 4 again,
-            and the bundled llama.cpp moves to upstream b13085.
+            Code mode, the slash commands and the MCP store in Portuguese; Inkling 2's chat titles
+            are titles again; a reply's copy, regenerate, branch and read-aloud are icons, copy
+            turning to a tick.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a
