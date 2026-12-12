@@ -4,7 +4,7 @@
 // routinely sail past their turn end and re-open the channel, and streaming
 // buffers end mid-marker. Each case is a leak we shipped at least once.
 import { describe, expect, it } from "vitest";
-import { answerOnly, cutOffReply, normalizeChannels, stripThink } from "./voiceText";
+import { answerOnly, cleanTitle, cutOffReply, lastTextBlock, normalizeChannels, stripThink } from "./voiceText";
 
 describe("normalizeChannels", () => {
   it("leaves marker-free text untouched", () => {
@@ -153,6 +153,28 @@ describe("stripThink / answerOnly on channel input", () => {
     expect(
       answerOnly("<|channel>thought\na<channel|>speak this<|channel>thought\nnot this"),
     ).toBe("speak this");
+  });
+});
+
+describe("side answers in blocks", () => {
+  // Inkling 2 Mini (MLX), thinking off, asked for a chat title: it works the
+  // title out in a text block, closes it, and gives the title in the next.
+  const raw =
+    "<|message_model|><|content_thinking|><|end_message|><|message_model|><|content_text|>" +
+    "用户要求用不超过12个汉字的简短短语概括这条消息的主题，作为对话标题。\n\n" +
+    "数一下：\n- “丝绸之路历史介绍” = 丝(1)绸2之3路4历5史6介7绍8，8字。可以。<|end_message|>" +
+    "<|message_model|><|content_text|>丝绸之路历史介绍<|end_message|>";
+
+  it("takes the title from the last text block", () => {
+    expect(cleanTitle(raw)).toBe("丝绸之路历史介绍");
+  });
+
+  it("leaves an answer in one block, or none, as it is", () => {
+    const one = "<|message_model|><|content_thinking|><|end_message|><|message_model|><|content_text|>请假邮件撰写请求<|end_message|>";
+    expect(lastTextBlock(one)).toBe(one);
+    expect(cleanTitle(one)).toBe("请假邮件撰写请求");
+    expect(lastTextBlock("<think>x</think>Git 分支合并")).toBe("<think>x</think>Git 分支合并");
+    expect(cleanTitle("<think>x</think>Git 分支合并")).toBe("Git 分支合并");
   });
 });
 

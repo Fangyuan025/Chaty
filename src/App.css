@@ -1040,6 +1040,17 @@ body {
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
+/* The conversation in view still has its cache on this model: a word, in the
+   accent, set before the size. */
+.mm-kept {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--accent);
+}
+.mm-kept + .mm-size {
+  margin-left: 8px;
+}
 .mm-trail {
   flex-shrink: 0;
   width: 28px;

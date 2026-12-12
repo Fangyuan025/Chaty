@@ -342,6 +342,8 @@ pub struct MlxEngine {
 }
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// A quit that saves what is kept first: some gigabytes written at most.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(20);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Max silence mid-generation before we declare the sidecar wedged. Prefill
 /// progress lines count as activity, so only a genuine stall trips this.
@@ -449,11 +451,22 @@ impl MlxEngine {
         if ev["event"] != "ready" {
             bail!(trf!("MLX 引擎握手失败(首个事件:{ev})", "the MLX engine handshake failed (first event: {ev})"));
         }
-        writeln!(
-            stdin_pipe,
-            "{}",
-            json!({ "cmd": "load", "path": dir, "nCtx": n_ctx, "ctxKnown": n_ctx_known, "speculative": speculative })
-        )?;
+        // This model's folder in the store of what is kept, and the room it
+        // has there: the sidecar reads back what its last load saved, and
+        // writes there what memory has no room for (kvkeep.rs, KeepStore.swift).
+        let mut load = json!({ "cmd": "load", "path": dir, "nCtx": n_ctx, "ctxKnown": n_ctx_known, "speculative": speculative });
+        if let Some(root) = super::kvkeep::store_dir() {
+            let key = format!("mlx|{dir}|{}|mtp={speculative}", super::kvkeep::dir_stamp(&dir_path));
+            let engine = super::kvkeep::engine_id("mlx", sidecar);
+            let st = super::kvkeep::Store::new(root, key.clone(), "mlx", engine.clone(), dir.to_string());
+            let room = st.room(0);
+            load["keepDir"] = json!(st.dir());
+            load["keepKey"] = json!(key);
+            load["keepEngine"] = json!(engine);
+            load["keepModel"] = json!(dir);
+            load["keepRoom"] = json!(room);
+        }
+        writeln!(stdin_pipe, "{load}")?;
         stdin_pipe.flush()?;
 
         let loaded = {
@@ -590,6 +603,27 @@ impl MlxEngine {
         Ok((Self { jobs: jobs_tx, child, stdin }, info))
     }
 
+    /// Ask the sidecar to save what it keeps and go, and wait for it to — a
+    /// few seconds at most for what it writes (see `SAVE_TIMEOUT`).
+    fn quit_saving(&self) {
+        let _ = send_cmd(&self.stdin, &json!({ "cmd": "quit", "save": true }));
+        drop(self.stdin.lock().map(|mut s| s.take()));
+        let deadline = Instant::now() + SAVE_TIMEOUT;
+        while Instant::now() < deadline {
+            let gone = match self.child.lock() {
+                Ok(mut guard) => match guard.as_mut() {
+                    Some(c) => !matches!(c.try_wait(), Ok(None)),
+                    None => true,
+                },
+                Err(_) => true,
+            };
+            if gone {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn kill(&self) {
         // Closing stdin first lets a healthy sidecar exit on its own; the
         // kill after is for a wedged one. wait() is what guarantees the
@@ -660,6 +694,15 @@ impl InferenceBackend for MlxEngine {
 
     fn unload(&self) {
         self.kill();
+    }
+
+    fn unload_saving(&self) {
+        self.quit_saving();
+        self.kill();
+    }
+
+    fn forget_kept(&self, tags: &[String]) {
+        let _ = send_cmd(&self.stdin, &json!({ "cmd": "forget", "tags": tags }));
     }
 
     async fn generate(
@@ -815,6 +858,7 @@ fn run_generation(
                 "think": p.think,
                 "effort": p.effort,
                 "scratch": p.scratch,
+                "keepTag": p.keep_tag,
             },
         }),
     )?;

@@ -94,6 +94,12 @@ fn res<T: serde::Serialize>(r: Result<T, String>) -> Result<Value, String> {
 }
 
 fn load_engine(path: &str, n_ctx: Option<u32>, speculative: bool) -> Result<ModelInfo, String> {
+    // As the app does: the model in place goes first, what it keeps saved —
+    // the same model loaded again reads it back.
+    let old = engine_slot().lock().unwrap().take();
+    if let Some(old) = old {
+        old.unload_saving();
+    }
     let (engine, info): (Engine, ModelInfo) = if path == "mock" {
         let e = MockBackend::new("mock");
         let info = chaty_lib::inference::mock::mock_info(n_ctx);
@@ -106,9 +112,7 @@ fn load_engine(path: &str, n_ctx: Option<u32>, speculative: bool) -> Result<Mode
         let (e, info) = LlamaSidecar::load(path, None, n_ctx, None, speculative, |_| {}).map_err(|e| format!("{e:#}"))?;
         (Arc::new(e), info)
     };
-    if let Some(old) = engine_slot().lock().unwrap().replace(engine) {
-        old.unload();
-    }
+    engine_slot().lock().unwrap().replace(engine);
     Ok(info)
 }
 
@@ -124,6 +128,16 @@ async fn dispatch(cmd: &str, args: Value, id: u64) {
                 Ok(p) => res(load_engine(&p, n_ctx, speculative)),
                 Err(e) => Err(e),
             }
+        }
+        // As the app's: the engine goes, and with `save` what it keeps goes to
+        // CHATY_KEEP_DIR first.
+        "eject_model" => {
+            let save = b_arg(&args, "save").unwrap_or(false);
+            let old = engine_slot().lock().unwrap().take();
+            if let Some(old) = old {
+                let _ = tokio::task::spawn_blocking(move || if save { old.unload_saving() } else { old.unload() }).await;
+            }
+            Ok(json!(null))
         }
         "generate" => {
             let engine = engine_slot().lock().unwrap().clone();
@@ -410,6 +424,10 @@ fn main() {
     // Bench hook: point the automation browser at a real profile so a harness
     // can drive a signed-in site the way the app does. The app sets this from
     // its own data dir; headless otherwise runs on a throwaway profile.
+    // Where the engines save what they keep (the app uses its cache folder).
+    if let Ok(dir) = std::env::var("CHATY_KEEP_DIR") {
+        chaty_lib::inference::kvkeep::set_store_dir(Some(std::path::PathBuf::from(dir)));
+    }
     if let Ok(dir) = std::env::var("CHATY_BROWSER_PROFILE") {
         chaty_lib::browser::set_profile_dir(std::path::PathBuf::from(dir));
     }

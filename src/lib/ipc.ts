@@ -34,6 +34,11 @@ export interface GenParams {
   /** A side generation (a title, a search-query rewrite) that must leave the
    *  conversation's cache as it was — see GenParams::scratch in the engine. */
   scratch?: boolean;
+  /** Whose turn this is — the conversation's or the Code session's id — so
+   *  the engine knows what it keeps of it by it (the model menu says which
+   *  model still holds a conversation's cache). A chat turn given `save` is
+   *  tagged with its conversation. */
+  keepTag?: string;
   /** Native reasoning-effort rung for models whose chat template takes a
    *  `reasoning_effort` kwarg (Qwen3.8: "low" | "medium" | "xhigh"). Ignored
    *  by every other model. */
@@ -1770,14 +1775,41 @@ export async function generate(
    *  the stream up where it left off. */
   save?: { conversationId: string; messageId: string; model?: string },
 ): Promise<void> {
+  const tagged =
+    save?.conversationId && !request.params?.keepTag && !request.params?.scratch
+      ? { ...request, params: { ...request.params, keepTag: save.conversationId } }
+      : request;
   await asJob(
     async () => {
       const channel = new Channel<StreamEvent>();
       channel.onmessage = onEvent;
-      await invoke("generate", { request, save: save ?? null, onEvent: channel });
+      await invoke("generate", { request: tagged, save: save ?? null, onEvent: channel });
     },
     { show: false },
   );
+}
+
+/** A conversation's cache that a model's engine saved: `model` holds the
+ *  cache of conversation (or Code session) `tag`, last used at `at` (ms). */
+export interface KeptCache {
+  model: string;
+  tag: string;
+  at: number;
+}
+
+/** What each model's engine saved of the conversations it ran, as of its
+ *  last unload (the model loaded now: as of before it). */
+export async function keptCaches(): Promise<KeptCache[]> {
+  return await invoke<KeptCache[]>("kept_caches");
+}
+
+/** The Code session in view, for the model menu (CodeMode sets it). */
+let codeSessionInView = "";
+export function setCodeSessionInView(sid: string) {
+  codeSessionInView = sid;
+}
+export function codeSessionInViewNow(): string {
+  return codeSessionInView;
 }
 
 /** A turn that was still generating when this page loaded. */

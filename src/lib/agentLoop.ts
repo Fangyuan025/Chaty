@@ -71,7 +71,7 @@ import {
   messageTokens,
   rawMessageTokens,
 } from "./ctxBudget";
-import { dropOrphanThought, normalizeChannels, withoutToolCallSpans } from "./voiceText";
+import { dropOrphanThought, lastTextBlock, normalizeChannels, withoutToolCallSpans } from "./voiceText";
 import { asksAboutThePast, jitHintFor, missingArgLadder, type HintKey } from "./jitHints";
 import {
   argsExample,
@@ -3957,7 +3957,9 @@ export async function runAgentTurn(
         if (ev.type === "token") out += ev.text;
       },
     );
-    return out.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    // A model's own markup (Inkling's blocks, Gemma's channels) is not
+    // summary text: only the answer of what it wrote is.
+    return stripThink(lastTextBlock(out)).trim();
   };
   // The prior conversation goes in exactly as the last turn sent it. The
   // engine still holds that prompt, so this turn is a pure append onto it, and
@@ -4198,7 +4200,7 @@ export async function runAgentTurn(
     let raw = "";
     try {
       await generate(
-        { messages, params: { temperature: 0.3, topP: opts.sampling?.topP ?? 0.9, maxTokens: 400, think: false } },
+        { messages, params: { temperature: 0.3, topP: opts.sampling?.topP ?? 0.9, maxTokens: 400, think: false, keepTag: turnSessionId || undefined } },
         (ev) => {
           if (ev.type === "token") raw += ev.text;
         },
@@ -4651,6 +4653,7 @@ export async function runAgentTurn(
             think: stepThink,
             effort: opts.effort,
             thinkBudget: stepThink === false ? 0 : thinkBudget,
+            keepTag: turnSessionId || undefined,
           },
         },
         (ev) => {

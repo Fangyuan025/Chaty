@@ -896,6 +896,17 @@ export const T = {
     pt: "Para ver mais, chame search_history com session igual a esse id.",
   },
   visionBadge: { zh: "视觉", en: "Vision", pt: "Visão" },
+  keptCacheBadge: { zh: "有缓存", en: "cached", pt: "em cache" },
+  keptCacheTipChat: {
+    zh: "这段对话的缓存还留在这个模型上：换过去接着聊，不用从头重读",
+    en: "This conversation's cache is still kept for this model: switch to it and the chat goes on without being read again",
+    pt: "O cache desta conversa continua guardado para este modelo: troque para ele e a conversa segue sem ser relida",
+  },
+  keptCacheTipCode: {
+    zh: "这个会话的缓存还留在这个模型上：换过去接着做，不用从头重读",
+    en: "This session's cache is still kept for this model: switch to it and the session goes on without being read again",
+    pt: "O cache desta sessão continua guardado para este modelo: troque para ele e a sessão segue sem ser relida",
+  },
   visionBadgeTip: { zh: "支持视觉——加载后可直接理解图片", en: "Vision-capable — understands images once loaded", pt: "Capaz de visão — entende imagens uma vez carregadas" },
   mlxBadgeTip: { zh: "MLX 文件夹模型，由 Apple Silicon 专用引擎运行", en: "MLX folder model — runs on the Apple-Silicon-native engine", pt: "Modelo em pasta MLX — roda no motor nativo Apple-Silicon" },
   storeSearchPh: { zh: "搜索模型，或粘贴仓库链接…", en: "Search models, or paste a repo link…", pt: "Pesquisar modelos ou colar um link…" },

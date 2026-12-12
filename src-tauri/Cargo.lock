@@ -875,6 +875,7 @@ dependencies = [
  "chrono",
  "codepage",
  "cpal",
+ "crc32fast",
  "dom_smoothie",
  "encoding_rs",
  "fast2s",

@@ -9,14 +9,15 @@
 //! The protocol is JSON lines, one object each way per line. Commands carry
 //! the UI language (`lang`), so what the engine says follows it.
 //!
-//!   → {"cmd":"load","path","gpuLayers","nCtx","nCtxKnown"?,"speculative"}
+//!   → {"cmd":"load","path","gpuLayers","nCtx","nCtxKnown"?,"speculative","keepDir"?}
 //!       ← {"event":"progress","frac"}…  {"event":"loaded","info":ModelInfo} | {"event":"error","message","unknownArch"?}
 //!   → {"cmd":"generate","id","req":GenRequest}   ← {"event":"ev","id","data":StreamEvent}… {"event":"end","id","error"?}
 //!   → {"cmd":"collect","id","req":GenRequest}    ← {"event":"end","id","text"|"error"}
 //!   → {"cmd":"cancel","id"}
 //!   → {"cmd":"embed_load","path"}                ← {"event":"embed_ready"} | {"event":"error","message"}
 //!   → {"cmd":"embed","id","texts"}               ← {"event":"embedded","id","vectors":[base64 f32 LE]} | {"event":"end","id","error"}
-//!   → {"cmd":"quit"}
+//!   → {"cmd":"forget","tags"}                    (what is kept of these conversations goes)
+//!   → {"cmd":"quit","save"?}                     (save: what is kept goes to keepDir first)
 //!
 //! It starts with {"event":"ready","protocol":PROTOCOL}. A closed stdin ends it.
 
@@ -44,6 +45,8 @@ pub const PROTOCOL: &str = "1";
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A quit that saves what is kept first: some 8 GB written at most.
+const SAVE_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn exe_name() -> &'static str {
     if cfg!(windows) {
@@ -220,9 +223,14 @@ impl Proc {
     /// Ask it to leave, and make sure it has — its exit is what gives the
     /// model's memory back.
     fn quit(&self) {
-        let _ = self.send(json!({ "cmd": "quit" }));
+        self.quit_with(false);
+    }
+
+    /// `quit`, saving what the engine keeps to disk first when `save`.
+    fn quit_with(&self, save: bool) {
+        let _ = self.send(json!({ "cmd": "quit", "save": save }));
         drop(self.stdin.lock().unwrap().take());
-        let deadline = Instant::now() + QUIT_TIMEOUT;
+        let deadline = Instant::now() + if save { SAVE_TIMEOUT } else { QUIT_TIMEOUT };
         loop {
             let done = match self.child.lock().unwrap().as_mut() {
                 Some(c) => !matches!(c.try_wait(), Ok(None)),
@@ -309,7 +317,7 @@ impl LlamaSidecar {
         let (proc, control) = Proc::spawn(exe)?;
         proc.send(json!({
             "cmd": "load", "path": path, "gpuLayers": gpu_pref, "nCtx": n_ctx_pref, "nCtxKnown": n_ctx_known,
-            "speculative": speculative,
+            "speculative": speculative, "keepDir": super::kvkeep::store_dir(),
         }))?;
         let deadline = Instant::now() + LOAD_TIMEOUT;
         loop {
@@ -401,6 +409,14 @@ impl InferenceBackend for LlamaSidecar {
 
     fn unload(&self) {
         self.proc.quit();
+    }
+
+    fn unload_saving(&self) {
+        self.proc.quit_with(true);
+    }
+
+    fn forget_kept(&self, tags: &[String]) {
+        let _ = self.proc.send(json!({ "cmd": "forget", "tags": tags }));
     }
 
     async fn generate(&self, req: GenRequest, sink: Channel<StreamEvent>, cancel: Arc<AtomicBool>) -> Result<()> {
@@ -573,6 +589,7 @@ pub fn serve() -> ! {
                     let n_ctx = cmd["nCtx"].as_u64().map(|n| n as u32);
                     let n_ctx_known = cmd["nCtxKnown"].as_u64().map(|n| n as u32);
                     let speculative = cmd["speculative"].as_bool().unwrap_or(false);
+                    super::kvkeep::set_store_dir(cmd["keepDir"].as_str().filter(|d| !d.is_empty()).map(PathBuf::from));
                     let last = Mutex::new(-1.0f32);
                     let tick = out.clone();
                     let progress = Arc::new(move |f: f32| {
@@ -667,7 +684,27 @@ pub fn serve() -> ! {
                     });
                 });
             }
-            "quit" => leave(),
+            "forget" => {
+                let tags: Vec<String> = serde_json::from_value(cmd["tags"].clone()).unwrap_or_default();
+                if let Some(e) = engine.lock().unwrap().clone() {
+                    e.forget(tags);
+                }
+            }
+            "quit" => {
+                if cmd["save"].as_bool() == Some(true) {
+                    // What is generating stops; the save runs once it has.
+                    for c in cancels.lock().unwrap().values() {
+                        c.store(true, Ordering::SeqCst);
+                    }
+                    if let Some(e) = engine.lock().unwrap().clone() {
+                        match e.save() {
+                            Ok(said) => eprintln!("llama-keep: {said}"),
+                            Err(err) => eprintln!("llama-keep: not saved ({err:#})"),
+                        }
+                    }
+                }
+                leave()
+            }
             other => out.emit(&json!({ "event": "error", "id": id, "message": format!("unknown command: {other}") })),
         }
     }

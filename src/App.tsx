@@ -81,7 +81,7 @@ import { MusicSidebar } from "./components/MusicSidebar";
 import { MusicComponentsModal } from "./components/MusicComponentsModal";
 import { useMusicStudio } from "./lib/useMusicStudio";
 import { musicLoadOptions } from "./lib/musicGen";
-import { answerOnly, cleanTitle, cutSentences, forSpeech, stripThink } from "./lib/voiceText";
+import { answerOnly, cleanTitle, cutSentences, forSpeech, lastTextBlock, stripThink } from "./lib/voiceText";
 import { notePreview } from "./lib/notifyText";
 // The reasoning/answer split the agent loop uses. Its stripThink leaves source
 // markers alone, which matters here: the content has to rejoin with the
@@ -105,6 +105,8 @@ import {
   musicModelProbe,
   listConversations,
   listModels,
+  keptCaches,
+  codeSessionInViewNow,
   loadModel,
   logAppError,
   ejectModel,
@@ -280,7 +282,7 @@ const copyText = (t: string) => {
 
 /** Clean a model-generated search query (strip reasoning/quotes, keep it short). */
 function cleanQuery(raw: string): string {
-  const t = answerOnly(raw);
+  const t = answerOnly(lastTextBlock(raw));
   const firstLine = t.split("\n").map((s) => s.trim()).find(Boolean) ?? "";
   return firstLine.replace(/^["'「『《]+|["'」』》]+$/g, "").trim().slice(0, 80);
 }
@@ -375,6 +377,9 @@ export default function App() {
   const [model, setModel] = useState<ModelInfo | null>(null);
   const [availableModels, setAvailableModels] = useState<ModelEntry[]>([]);
   const [showModelMenu, setShowModelMenu] = useState(false);
+  /** Models that still hold the cache of the conversation in view, and when
+   *  it was last used there (see `refreshModels`). */
+  const [keptHere, setKeptHere] = useState<Map<string, number>>(() => new Map());
   const [showKeys, setShowKeys] = useState(false);
   /** Typed into the model menu to find a model among many. */
   const [modelFilter, setModelFilter] = useState("");
@@ -2444,6 +2449,15 @@ export default function App() {
     } catch (e) {
       console.error(e);
     }
+    // Which other models still hold the cache of the conversation (or Code
+    // session) in view: the menu says so beside them.
+    const tag = appMode === "code" ? codeSessionInViewNow() : conversationId ?? "";
+    try {
+      const kept = tag ? await keptCaches() : [];
+      setKeptHere(new Map(kept.filter((k) => k.tag === tag).map((k) => [k.model, k.at])));
+    } catch {
+      setKeptHere(new Map());
+    }
   }
 
   /** Hot-swap to another already-discovered model. An image model that is
@@ -3240,7 +3254,7 @@ ${pdf ? ready : ""}
       setComposing(false);
     }
 
-    const summary = stripThink(out).trim();
+    const summary = stripThink(lastTextBlock(out)).trim();
     if (!summary) return null;
     compacted.current.set(convId, { summary, covered: splitAt, print: historyPrint(msgs, splitAt) });
     return { summary: t("contextSummary") + summary, tail };
@@ -5548,6 +5562,11 @@ ${pdf ? ready : ""}
                               ) : null}
                               {m.kind === "music" && (m.missing ?? []).length > 0 ? (
                                 <span className="mm-warn" title={t("musMissingBadgeTip")}>!</span>
+                              ) : null}
+                              {!active && keptHere.has(m.path) ? (
+                                <span className="mm-kept" title={t(appMode === "code" ? "keptCacheTipCode" : "keptCacheTipChat")}>
+                                  {t("keptCacheBadge")}
+                                </span>
                               ) : null}
                               {m.sizeMb ? (
                                 <span className="mm-size">{fmtGbFromMb(m.sizeMb)}</span>

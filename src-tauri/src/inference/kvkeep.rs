@@ -19,14 +19,31 @@
 //!   that differs after one of them goes back to it, the attention cache cut
 //!   to the same position.
 //!
+//! And both last past the engine: before the model is unloaded — the app
+//! quitting, the same model loaded again, another kind of model taking its
+//! place — what is kept goes to disk (`Store`), and the next load of the same
+//! model reads back the tokens of each, its state only when a prompt goes on
+//! from it.
+//!
 //! This is the bookkeeping, the same whatever a state is; `llama.rs` takes the
 //! states and puts them back.
 
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-/// What a copied state weighs.
+use serde::{Deserialize, Serialize};
+
+/// What a copied state weighs: in memory, and on disk.
 pub trait StateBytes {
     fn byte_len(&self) -> usize;
+    fn disk_len(&self) -> usize {
+        0
+    }
+    /// The file it is in goes when it does, whatever a manifest says: the
+    /// conversation it is of was deleted.
+    fn release(&self) {}
 }
 
 /// A state copied out of the cache, in memory of its own: pages mapped for it
@@ -95,6 +112,83 @@ impl Pages {
             &self.buf
         }
     }
+
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        let len = self.len;
+        // SAFETY: `len` bytes mapped (or held) writable for as long as `self` lives.
+        unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), len) }
+    }
+
+    /// A copy of `bytes`.
+    fn from_bytes(bytes: &[u8]) -> std::io::Result<Self> {
+        let mut p = Self::new(bytes.len()).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+        p.as_mut_slice().copy_from_slice(bytes);
+        Ok(p)
+    }
+
+    /// `len` bytes of `file` from `off` (a multiple of `ALIGN`) to write in
+    /// place: what is written goes to the file — the system writes it back
+    /// as it sees fit — and holds no memory of its own.
+    #[cfg(unix)]
+    fn of_file_writable(file: &std::fs::File, off: u64, len: usize) -> std::io::Result<Self> {
+        use std::os::unix::io::AsRawFd;
+        if len == 0 {
+            return Ok(Self { ptr: std::ptr::NonNull::dangling().as_ptr(), len });
+        }
+        // SAFETY: a shared read-write mapping of a stretch of an open file
+        // the caller made long enough, checked against MAP_FAILED.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                off as libc::off_t,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self { ptr: ptr.cast(), len })
+    }
+
+    /// `len` bytes of `file` from `off` (a multiple of `ALIGN`), read only.
+    /// Mapped where it can be: pages read from the file are the file's, which
+    /// the system takes back when it needs them without writing them anywhere.
+    fn of_file(file: &std::fs::File, off: u64, len: usize) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            if len == 0 {
+                return Ok(Self { ptr: std::ptr::NonNull::dangling().as_ptr(), len });
+            }
+            // SAFETY: a private read-only mapping of an open file, checked
+            // against MAP_FAILED; it outlives the descriptor, as mappings do.
+            let ptr = unsafe {
+                libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), off as libc::off_t)
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(std::io::Error::last_os_error());
+            }
+            // All of it is about to be read, start to end: in large reads
+            // ahead of the reader, not a page at a time as it gets there.
+            // SAFETY: the mapping just made.
+            unsafe { libc::madvise(ptr, len, libc::MADV_SEQUENTIAL | libc::MADV_WILLNEED) };
+            Ok(Self { ptr: ptr.cast(), len })
+        }
+        #[cfg(not(unix))]
+        {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut f = file;
+            f.seek(SeekFrom::Start(off))?;
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(len).map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+            buf.resize(len, 0);
+            f.read_exact(&mut buf)?;
+            Ok(Self { buf, len })
+        }
+    }
 }
 
 impl Drop for Pages {
@@ -110,6 +204,160 @@ impl Drop for Pages {
 impl StateBytes for Pages {
     fn byte_len(&self) -> usize {
         self.len
+    }
+}
+
+/// A file of the store's, deleted when the last state in it goes — unless a
+/// manifest names it, and the next load is to read it.
+pub struct DiskFile {
+    path: PathBuf,
+    named: std::sync::atomic::AtomicBool,
+}
+
+impl DiskFile {
+    fn new(path: PathBuf) -> Arc<Self> {
+        Arc::new(Self { path, named: std::sync::atomic::AtomicBool::new(false) })
+    }
+}
+
+impl Drop for DiskFile {
+    fn drop(&mut self) {
+        if !self.named.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Where on disk a state is: a stretch of one of the store's files, and the
+/// checksum it was written with.
+#[derive(Clone)]
+pub struct Region {
+    pub file: Arc<DiskFile>,
+    pub off: u64,
+    pub len: usize,
+    pub crc: u32,
+}
+
+impl Region {
+    /// The bytes, checked: a file cut short or changed since (the power going
+    /// as it was written) is an error, never a cache of something else.
+    fn read(&self) -> std::io::Result<Pages> {
+        let file = std::fs::File::open(&self.file.path)?;
+        let pages = Pages::of_file(&file, self.off, self.len)?;
+        if crc32fast::hash(pages.as_slice()) != self.crc {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "checksum mismatch"));
+        }
+        Ok(pages)
+    }
+}
+
+/// A state, in memory or on disk.
+pub enum Part {
+    Mem(Pages),
+    Disk(Region),
+}
+
+/// A state's bytes, for as long as they are read.
+pub enum Opened<'a> {
+    Mem(&'a Pages),
+    Read(Pages),
+}
+
+impl Opened<'_> {
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            Opened::Mem(p) => p.as_slice(),
+            Opened::Read(p) => p.as_slice(),
+        }
+    }
+}
+
+impl Part {
+    /// What the state takes, wherever it is.
+    pub fn len(&self) -> usize {
+        match self {
+            Part::Mem(p) => p.len,
+            Part::Disk(r) => r.len,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn open(&self) -> std::io::Result<Opened<'_>> {
+        match self {
+            Part::Mem(p) => Ok(Opened::Mem(p)),
+            Part::Disk(r) => r.read().map(Opened::Read),
+        }
+    }
+
+    fn file(&self) -> Option<&Arc<DiskFile>> {
+        match self {
+            Part::Mem(_) => None,
+            Part::Disk(r) => Some(&r.file),
+        }
+    }
+}
+
+/// Memory: a state on disk holds none, and disk.
+impl StateBytes for Part {
+    fn byte_len(&self) -> usize {
+        match self {
+            Part::Mem(p) => p.len,
+            Part::Disk(_) => 0,
+        }
+    }
+
+    fn disk_len(&self) -> usize {
+        match self {
+            Part::Mem(_) => 0,
+            Part::Disk(r) => r.len,
+        }
+    }
+
+    fn release(&self) {
+        if let Part::Disk(r) = self {
+            r.file.named.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// A state copied out of the llama.cpp engine's caches: the model's, and with
+/// an MTP head at work, the head's — its draft cache follows the model's
+/// position for position, and taken up without it the head would guess from
+/// another conversation. A point has only the model's recurrent part: the
+/// head's cache is attention alone, cut back with the model's.
+pub struct Saved {
+    pub model: Part,
+    pub head: Option<Part>,
+}
+
+impl Saved {
+    /// What it takes on disk.
+    pub fn len(&self) -> usize {
+        self.model.len() + self.head.as_ref().map_or(0, Part::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl StateBytes for Saved {
+    fn byte_len(&self) -> usize {
+        self.model.byte_len() + self.head.as_ref().map_or(0, StateBytes::byte_len)
+    }
+
+    fn disk_len(&self) -> usize {
+        self.model.disk_len() + self.head.as_ref().map_or(0, StateBytes::disk_len)
+    }
+
+    fn release(&self) {
+        self.model.release();
+        if let Some(h) = &self.head {
+            h.release();
+        }
     }
 }
 
@@ -137,11 +385,28 @@ pub struct Aside<T, S> {
     /// every token differently, so it is only resumed at the same one.
     pub steer: f32,
     used: u64,
+    /// Whose it is: the conversation or Code session that last went on from
+    /// it (`GenParams::keep_tag`), for the model menu to say where a
+    /// conversation's cache is.
+    pub tag: Option<String>,
+    /// When it was set aside, in ms since the epoch.
+    pub at: u64,
 }
 
 impl<T, S: StateBytes> Aside<T, S> {
+    /// Memory it holds.
     pub fn bytes(&self) -> usize {
         self.state.byte_len() + points_bytes(&self.points)
+    }
+
+    /// Disk it holds.
+    pub fn disk_bytes(&self) -> usize {
+        self.state.disk_len() + self.points.iter().map(|p| p.state.disk_len()).sum::<usize>()
+    }
+
+    /// When it was last set aside, against the others.
+    pub fn used(&self) -> u64 {
+        self.used
     }
 }
 
@@ -167,14 +432,24 @@ pub fn point_at<S>(points: &[Point<S>], n: usize) -> Option<&Point<S>> {
 pub struct Keep<T, S> {
     /// The live cache's points, by position.
     pub points: Vec<Point<S>>,
+    /// Whose the conversation in the cache is (see `Aside::tag`).
+    pub tag: Option<String>,
+    /// The conversation in the cache was deleted (`forget`): it is neither
+    /// set aside nor saved, until a turn makes it another's.
+    pub gone: bool,
     aside: Vec<Aside<T, S>>,
     clock: u64,
 }
 
 impl<T, S> Default for Keep<T, S> {
     fn default() -> Self {
-        Self { points: Vec::new(), aside: Vec::new(), clock: 0 }
+        Self { points: Vec::new(), tag: None, gone: false, aside: Vec::new(), clock: 0 }
     }
+}
+
+/// Now, in ms since the epoch.
+pub fn wall_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
@@ -203,12 +478,71 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
         self.aside.iter().map(Aside::bytes).sum()
     }
 
+    pub fn aside_disk_bytes(&self) -> usize {
+        self.aside.iter().map(Aside::disk_bytes).sum()
+    }
+
     pub fn aside_len(&self) -> usize {
         self.aside.len()
     }
 
     pub fn is_empty_aside(&self) -> bool {
         self.aside.is_empty()
+    }
+
+    pub fn asides(&self) -> &[Aside<T, S>] {
+        &self.aside
+    }
+
+    /// When the next one set aside will have been.
+    pub fn now(&self) -> u64 {
+        self.clock + 1
+    }
+
+    /// A conversation read back from disk, set aside when it was saved.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore(&mut self, tokens: Vec<T>, state: S, points: Vec<Point<S>>, steer: f32, used: u64, tag: Option<String>, at: u64) {
+        self.clock = self.clock.max(used);
+        self.aside.push(Aside { tokens, state, points, steer, used, tag, at });
+    }
+
+    /// Set the live conversation aside as written to disk, with the points
+    /// written with it; the live cache keeps its own up to `keep_upto`.
+    pub fn set_aside_on_disk(&mut self, tokens: Vec<T>, state: S, points: Vec<Point<S>>, steer: f32, keep_upto: usize) {
+        self.drop_points_after(keep_upto);
+        self.clock += 1;
+        self.aside.retain(|a| !(a.steer == steer && tokens.starts_with(&a.tokens)));
+        self.aside.push(Aside { tokens, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms() });
+    }
+
+    /// The conversation in memory set aside longest ago goes to disk —
+    /// `write` gives it there, or None and it goes altogether. False if no
+    /// conversation is in memory.
+    pub fn spill_oldest(&mut self, write: impl FnOnce(&Aside<T, S>) -> Option<(S, Vec<Point<S>>)>) -> bool {
+        let Some(i) = (0..self.aside.len()).filter(|&i| self.aside[i].bytes() > 0).min_by_key(|&i| self.aside[i].used) else {
+            return false;
+        };
+        match write(&self.aside[i]) {
+            Some((state, points)) => {
+                self.aside[i].state = state;
+                self.aside[i].points = points;
+            }
+            None => {
+                self.aside.remove(i);
+            }
+        }
+        true
+    }
+
+    /// The conversation on disk set aside longest ago goes. False if none was.
+    pub fn drop_oldest_on_disk(&mut self) -> bool {
+        match (0..self.aside.len()).filter(|&i| self.aside[i].disk_bytes() > 0).min_by_key(|&i| self.aside[i].used) {
+            Some(i) => {
+                self.aside.remove(i);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The conversation set aside that this prompt can resume furthest, if it
@@ -230,8 +564,11 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
         best.map(|(i, _)| i)
     }
 
+    /// Take a conversation set aside up again: it is the one in the cache now.
     pub fn take_aside(&mut self, i: usize) -> Aside<T, S> {
-        self.aside.remove(i)
+        let a = self.aside.remove(i);
+        self.tag.clone_from(&a.tag);
+        a
     }
 
     /// Set the live conversation aside, with its points. The live cache keeps
@@ -242,7 +579,7 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
         let points = self.points.clone();
         self.drop_points_after(keep_upto);
         self.clock += 1;
-        let entry = Aside { tokens, state, points, steer, used: self.clock };
+        let entry = Aside { tokens, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms() };
         let size = entry.bytes();
         if size > budget {
             return false;
@@ -253,9 +590,10 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
         true
     }
 
-    /// The conversation set aside longest unused goes. False if none was.
+    /// The conversation set aside longest unused goes, of those in memory —
+    /// one on disk gives nothing back. False if none was.
     pub fn drop_oldest(&mut self) -> bool {
-        match (0..self.aside.len()).min_by_key(|&i| self.aside[i].used) {
+        match (0..self.aside.len()).filter(|&i| self.aside[i].bytes() > 0).min_by_key(|&i| self.aside[i].used) {
             Some(i) => {
                 self.aside.remove(i);
                 true
@@ -267,6 +605,586 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
     /// Everything set aside goes (memory is short).
     pub fn clear_aside(&mut self) {
         self.aside.clear();
+    }
+
+    /// The conversations and Code sessions `tags` names were deleted: what is
+    /// kept of them goes, in memory and on disk, and the cache, if it holds
+    /// one of them, is not kept past it. How many went.
+    pub fn forget(&mut self, tags: &[String]) -> usize {
+        let of = |t: &Option<String>| t.as_ref().is_some_and(|t| tags.contains(t));
+        let release = |state: &S, points: &[Point<S>]| {
+            state.release();
+            points.iter().for_each(|p| p.state.release());
+        };
+        let before = self.aside.len();
+        self.aside.retain(|a| {
+            let goes = of(&a.tag);
+            if goes {
+                release(&a.state, &a.points);
+            }
+            !goes
+        });
+        let mut went = before - self.aside.len();
+        if of(&self.tag) {
+            self.tag = None;
+            self.gone = true;
+            self.points.iter().for_each(|p| p.state.release());
+            went += 1;
+        }
+        went
+    }
+}
+
+// ---- on disk -----------------------------------------------------------
+
+/// The most what is kept takes on disk, every model's together, and never
+/// more than half the disk's free space (what is kept counted as free). The
+/// model gone longest ago goes first.
+pub const DISK_CAP: u64 = 20 << 30;
+/// Where each state starts in a file: a mapping's offset is a multiple of the
+/// page size, 16 KiB on Apple silicon.
+const ALIGN: u64 = 64 << 10;
+const MANIFEST: &str = "manifest.json";
+const FORMAT: u32 = 2;
+
+/// The folder the store is in: the app's cache folder, given to the engine
+/// with each load. None: nothing is kept past the engine, nor on disk.
+static STORE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn set_store_dir(dir: Option<PathBuf>) {
+    *STORE_DIR.lock().unwrap() = dir;
+}
+
+pub fn store_dir() -> Option<PathBuf> {
+    STORE_DIR.lock().unwrap().clone()
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct RegionMeta {
+    off: u64,
+    len: u64,
+    crc: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct PointMeta {
+    n: usize,
+    model: RegionMeta,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct EntryMeta {
+    file: String,
+    n_tokens: usize,
+    tokens: RegionMeta,
+    steer: f32,
+    used: u64,
+    model: RegionMeta,
+    head: Option<RegionMeta>,
+    points: Vec<PointMeta>,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    at: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    format: u32,
+    /// The model, the engine and the settings the states were made with.
+    key: String,
+    /// The engine binary's identity: a folder an older build saved is not
+    /// read again, and goes.
+    engine: String,
+    /// The model's path, for the model menu (`kept_tags`).
+    #[serde(default)]
+    model: String,
+    entries: Vec<EntryMeta>,
+}
+
+/// A conversation read back: its tokens, its state and points on disk.
+pub struct Entry<T> {
+    pub tokens: Vec<T>,
+    pub state: Saved,
+    pub points: Vec<Point<Saved>>,
+    pub steer: f32,
+    pub used: u64,
+    pub tag: Option<String>,
+    pub at: u64,
+}
+
+/// Where the bytes of a state to write come from: a state kept already, or
+/// written in place (straight out of the engine's cache, `len` bytes).
+pub enum Src<'a> {
+    Part(&'a Part),
+    Fill(usize, Filler<'a>),
+}
+
+/// Writes a state's bytes into the buffer it is given, all of it.
+pub type Filler<'a> = Box<dyn FnMut(&mut [u8]) -> std::io::Result<()> + 'a>;
+
+impl Src<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Src::Part(p) => p.len(),
+            Src::Fill(n, _) => *n,
+        }
+    }
+}
+
+/// A conversation to write.
+pub struct Item<'a, T> {
+    pub tokens: &'a [T],
+    pub model: Src<'a>,
+    pub head: Option<Src<'a>>,
+    pub points: Vec<(usize, Src<'a>)>,
+    pub steer: f32,
+    pub used: u64,
+    pub tag: Option<String>,
+    pub at: u64,
+}
+
+impl<T> Item<'_, T> {
+    /// What it takes on disk.
+    pub fn size(&self) -> u64 {
+        let n = self.tokens.len() * 4
+            + self.model.len()
+            + self.head.as_ref().map_or(0, Src::len)
+            + self.points.iter().map(|(_, s)| s.len()).sum::<usize>();
+        n as u64 + ALIGN * (3 + self.points.len() as u64)
+    }
+
+    /// Kept already, whole, in one of the store's files: written again as it is.
+    fn file(&self) -> Option<&Arc<DiskFile>> {
+        let Src::Part(m) = &self.model else { return None };
+        let file = m.file()?;
+        let in_it = |s: &Src| matches!(s, Src::Part(p) if p.file().is_some_and(|f| Arc::ptr_eq(f, file)));
+        (self.head.as_ref().is_none_or(in_it) && self.points.iter().all(|(_, s)| in_it(s))).then_some(file)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct SaveReport {
+    pub written: usize,
+    pub kept: usize,
+    pub left_out: usize,
+    pub bytes: u64,
+}
+
+/// What is kept, on disk: a folder per model (`root`/<hash of `key`>), with
+/// a manifest and a file per conversation — written as the engine sets one
+/// aside where memory has no room for it, or before it goes. A load reads
+/// back its model's folder.
+pub struct Store {
+    root: PathBuf,
+    dir: PathBuf,
+    key: String,
+    model: String,
+    engine: String,
+    /// The engine's kind (`llama`): another build's folders of the same kind go.
+    kind: String,
+    /// What each file the store wrote or read back holds, by its name.
+    entries: std::collections::HashMap<String, EntryMeta>,
+    next: u64,
+}
+
+fn region(file: &Arc<DiskFile>, m: &RegionMeta) -> Region {
+    Region { file: Arc::clone(file), off: m.off, len: m.len as usize, crc: m.crc }
+}
+
+fn hash_key(key: &str) -> String {
+    let mut a = crc32fast::Hasher::new();
+    a.update(key.as_bytes());
+    let mut b = crc32fast::Hasher::new_with_initial(0x9e37_79b9);
+    b.update(key.as_bytes());
+    format!("{:08x}{:08x}", a.finalize(), b.finalize())
+}
+
+/// Bytes free on the volume `path` is on (or would be, made).
+fn free_disk(path: &Path) -> u64 {
+    let mut at = path;
+    while !at.exists() {
+        match at.parent() {
+            Some(p) => at = p,
+            None => return 0,
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(at.as_os_str().as_bytes()) else { return 0 };
+        // SAFETY: a NUL-terminated path and a zeroed statvfs to fill in.
+        let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut v) } != 0 {
+            return 0;
+        }
+        v.f_bavail as u64 * v.f_frsize as u64
+    }
+    #[cfg(not(unix))]
+    {
+        let at = std::fs::canonicalize(at).unwrap_or_else(|_| at.to_path_buf());
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        disks
+            .iter()
+            .filter(|d| at.starts_with(d.mount_point()))
+            .max_by_key(|d| d.mount_point().as_os_str().len())
+            .map_or(0, |d| d.available_space())
+    }
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
+}
+
+impl Store {
+    /// `kind` and `engine`: the engine and its binary (see `Manifest`);
+    /// `model`, the model's path.
+    pub fn new(root: PathBuf, key: String, kind: &str, engine: String, model: String) -> Self {
+        let dir = root.join(hash_key(&key));
+        Self { root, dir, key, model, engine, kind: kind.to_string(), entries: Default::default(), next: wall_ms() }
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(&self.dir)
+            .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "kv")).collect())
+            .unwrap_or_default()
+    }
+
+    /// Delete every state file of this model's no manifest names and no state
+    /// in memory refers to.
+    fn sweep(&self, named: &[String]) {
+        for p in self.files() {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+            if !named.contains(&name) {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+
+    /// The conversations saved for this model, as it was saved: another key's
+    /// in its folder go, as does anything a save cut short left.
+    pub fn restore<T>(&mut self, from_u32: impl Fn(u32) -> T) -> Vec<Entry<T>> {
+        let manifest: Option<Manifest> = std::fs::read(self.dir.join(MANIFEST)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let Some(manifest) = manifest.filter(|m| m.format == FORMAT && m.key == self.key && m.engine == self.engine) else {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            return Vec::new();
+        };
+        self.sweep(&manifest.entries.iter().map(|e| e.file.clone()).collect::<Vec<_>>());
+        let mut out = Vec::new();
+        for e in manifest.entries {
+            // Named by the manifest: kept until a save leaves it out.
+            let file = DiskFile::new(self.dir.join(&e.file));
+            file.named.store(true, std::sync::atomic::Ordering::Relaxed);
+            let Ok(bytes) = region(&file, &e.tokens).read() else { continue };
+            let tokens: Vec<T> =
+                bytes.as_slice().chunks_exact(4).map(|b| from_u32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))).collect();
+            if tokens.len() != e.n_tokens {
+                continue;
+            }
+            let state = Saved { model: Part::Disk(region(&file, &e.model)), head: e.head.as_ref().map(|h| Part::Disk(region(&file, h))) };
+            let points = e
+                .points
+                .iter()
+                .map(|p| Point { n: p.n, state: Rc::new(Saved { model: Part::Disk(region(&file, &p.model)), head: None }) })
+                .collect();
+            self.entries.insert(e.file.clone(), e.clone());
+            out.push(Entry { tokens, state, points, steer: e.steer, used: e.used, tag: e.tag.clone(), at: e.at });
+        }
+        out
+    }
+
+    /// What this model's folder may take with `wanted` in it: what the cap
+    /// and the disk leave beside the other models' folders, those gone
+    /// longest ago deleted until it is `wanted` or there are none left.
+    /// Folders an older build of this engine saved go first.
+    pub fn room(&self, wanted: u64) -> u64 {
+        let mut others: Vec<(std::time::SystemTime, PathBuf, u64)> = Vec::new();
+        for d in std::fs::read_dir(&self.root).into_iter().flatten().flatten() {
+            let path = d.path();
+            if path == self.dir || !path.is_dir() {
+                continue;
+            }
+            // Read loosely: the other engine writes its own manifests, with the
+            // same `format` and `engine` fields. No manifest: what a session
+            // that ended without saving left.
+            let m: Option<serde_json::Value> = std::fs::read(path.join(MANIFEST)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            let stale = m.as_ref().is_none_or(|m| {
+                let engine = m["engine"].as_str().unwrap_or_default();
+                engine.is_empty()
+                    || (engine.split(':').next() == Some(self.kind.as_str())
+                        && (m["format"].as_u64() != Some(FORMAT as u64) || engine != self.engine))
+            });
+            if stale {
+                let _ = std::fs::remove_dir_all(&path);
+                continue;
+            }
+            let when = std::fs::metadata(path.join(MANIFEST)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            others.push((when, path.clone(), dir_size(&path)));
+        }
+        others.sort();
+        let mine = dir_size(&self.dir);
+        let held: u64 = mine + others.iter().map(|o| o.2).sum::<u64>();
+        let free = free_disk(&self.root);
+        let cap = DISK_CAP.min((free + held) / 2);
+        let mut theirs: u64 = others.iter().map(|o| o.2).sum();
+        for (_, path, size) in &others {
+            if theirs + wanted <= cap {
+                break;
+            }
+            let _ = std::fs::remove_dir_all(path);
+            theirs -= size;
+        }
+        cap.saturating_sub(theirs)
+    }
+
+    /// This model's folder.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// A name no file in the folder has.
+    fn fresh(&mut self) -> (String, PathBuf) {
+        loop {
+            self.next += 1;
+            let name = format!("{:x}.kv", self.next);
+            let path = self.dir.join(&name);
+            if !path.exists() {
+                return (name, path);
+            }
+        }
+    }
+
+    /// Write a conversation to a file of its own; its state and points, as
+    /// they are on disk now.
+    pub fn write<T: Copy>(&mut self, item: Item<'_, T>, to_u32: impl Fn(T) -> u32) -> std::io::Result<(Saved, Vec<Point<Saved>>)> {
+        std::fs::create_dir_all(&self.dir)?;
+        let (name, path) = self.fresh();
+        let file = DiskFile::new(path.clone());
+        let meta = write_item(&path, item, &to_u32)?;
+        let state = Saved { model: Part::Disk(region(&file, &meta.model)), head: meta.head.as_ref().map(|h| Part::Disk(region(&file, h))) };
+        let points =
+            meta.points.iter().map(|p| Point { n: p.n, state: Rc::new(Saved { model: Part::Disk(region(&file, &p.model)), head: None }) }).collect();
+        self.entries.insert(name.clone(), EntryMeta { file: name, ..meta });
+        Ok((state, points))
+    }
+
+    /// Save `items`, the most recently used first, as many as `room` leaves:
+    /// one kept in a file already is named as it is, the rest written. The
+    /// manifest is replaced last, in one rename — a save cut short leaves the
+    /// last one whole — and names every file the next load is to read.
+    pub fn save<T: Copy>(&mut self, items: Vec<Item<'_, T>>, to_u32: impl Fn(T) -> u32) -> std::io::Result<SaveReport> {
+        std::fs::create_dir_all(&self.dir)?;
+        let wanted: u64 = items.iter().map(Item::size).sum();
+        let room = self.room(wanted);
+        let mut report = SaveReport::default();
+        let mut metas: Vec<EntryMeta> = Vec::new();
+        let mut named: Vec<Arc<DiskFile>> = Vec::new();
+        for item in items {
+            let size = item.size();
+            if report.bytes + size > room {
+                report.left_out += 1;
+                continue;
+            }
+            let used = item.used;
+            if let Some(file) = item.file() {
+                let name = file.path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+                if let Some(meta) = self.entries.get(&name) {
+                    metas.push(EntryMeta { used, tag: item.tag.clone(), at: item.at, ..meta.clone() });
+                    named.push(Arc::clone(file));
+                    report.kept += 1;
+                    report.bytes += size;
+                    continue;
+                }
+            }
+            let (name, path) = self.fresh();
+            match write_item(&path, item, &to_u32) {
+                Ok(meta) => {
+                    metas.push(EntryMeta { file: name, ..meta });
+                    report.written += 1;
+                    report.bytes += size;
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_file(&path);
+                    eprintln!("kv-store: could not save a conversation ({err})");
+                    report.left_out += 1;
+                }
+            }
+        }
+        let manifest = Manifest { format: FORMAT, key: self.key.clone(), engine: self.engine.clone(), model: self.model.clone(), entries: metas };
+        let tmp = self.dir.join(format!("{MANIFEST}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec(&manifest).map_err(std::io::Error::other)?)?;
+        std::fs::rename(&tmp, self.dir.join(MANIFEST))?;
+        for f in &named {
+            f.named.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.sweep(&manifest.entries.iter().map(|e| e.file.clone()).collect::<Vec<_>>());
+        Ok(report)
+    }
+}
+
+/// What each model's saved conversations are, by the model's path: the tag
+/// of each and when it was last used (ms), from the manifests in `root` that
+/// one of `engines` (the engine binaries there are now) saved — another
+/// build's are not read again.
+pub fn kept_tags(root: &Path, engines: &[String]) -> Vec<(String, Vec<(String, u64)>)> {
+    let mut out = Vec::new();
+    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let m: Option<serde_json::Value> = std::fs::read(d.path().join(MANIFEST)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let Some(m) = m else { continue };
+        let engine = m["engine"].as_str().unwrap_or_default();
+        let model = m["model"].as_str().unwrap_or_default();
+        if model.is_empty() || !engines.iter().any(|e| e == engine) {
+            continue;
+        }
+        let tags: Vec<(String, u64)> = m["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some((e["tag"].as_str()?.to_string(), e["at"].as_u64().unwrap_or(0))))
+            .collect();
+        if !tags.is_empty() {
+            out.push((model.to_string(), tags));
+        }
+    }
+    out
+}
+
+/// The conversations and Code sessions `tags` names were deleted: what every
+/// model's folder keeps of them goes, entry and files — `file`, and for MLX
+/// its `<file>.…` parts. A manifest keeps its time, which says when its model
+/// was last used. How many went.
+pub fn forget_on_disk(root: &Path, tags: &[String]) -> usize {
+    let mut went = 0;
+    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = d.path();
+        let path = dir.join(MANIFEST);
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let Ok(mut m) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+        let Some(entries) = m["entries"].as_array_mut() else { continue };
+        let mut files = Vec::new();
+        entries.retain(|e| {
+            let goes = e["tag"].as_str().is_some_and(|t| tags.iter().any(|g| g == t));
+            if goes {
+                files.extend(e["file"].as_str().map(str::to_string));
+            }
+            !goes
+        });
+        if files.is_empty() {
+            continue;
+        }
+        let when = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let tmp = dir.join(format!("{MANIFEST}.forget"));
+        let written = serde_json::to_vec(&m)
+            .ok()
+            .is_some_and(|b| std::fs::write(&tmp, b).is_ok() && std::fs::rename(&tmp, &path).is_ok());
+        if !written {
+            // The manifest still names them; better the cache than a manifest
+            // that names files that are gone.
+            let _ = std::fs::remove_file(&tmp);
+            continue;
+        }
+        went += files.len();
+        if let (Some(t), Ok(f)) = (when, std::fs::File::options().write(true).open(&path)) {
+            let _ = f.set_modified(t);
+        }
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if files.iter().any(|f| name == *f || name.strip_prefix(f.as_str()).is_some_and(|r| r.starts_with('.'))) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    went
+}
+
+/// A model folder as it is now: what its files come to, and when the last of
+/// them was written.
+pub fn dir_stamp(dir: &Path) -> String {
+    let (mut size, mut newest) = (0u64, 0u64);
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if let Ok(m) = std::fs::metadata(e.path()) {
+            size += m.len();
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            newest = newest.max(t);
+        }
+    }
+    format!("{size}:{newest}")
+}
+
+/// An engine binary as it is now — `kind`, its path, its size and when it
+/// was written — as a store's folder names what saved it.
+pub fn engine_id(kind: &str, exe: &Path) -> String {
+    let stamp = std::fs::metadata(exe)
+        .map(|m| {
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            format!("{}:{t}", m.len())
+        })
+        .unwrap_or_default();
+    format!("{kind}:{}:{stamp}", exe.display())
+}
+
+/// Write one conversation's file: its tokens, state and points, each from a
+/// multiple of `ALIGN`, each with its checksum.
+fn write_item<T: Copy>(path: &Path, item: Item<'_, T>, to_u32: &impl Fn(T) -> u32) -> std::io::Result<EntryMeta> {
+    // Read as well as written: a shared mapping to write in place needs both.
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
+    let mut at = 0u64;
+    let mut put = |f: &mut std::fs::File, src: Src<'_>| -> std::io::Result<RegionMeta> {
+        let off = at.next_multiple_of(ALIGN);
+        let len = src.len();
+        let crc = match src {
+            Src::Part(p) => {
+                let bytes = p.open()?;
+                f.seek_to(off)?;
+                f.write_all(bytes.as_slice())?;
+                crc32fast::hash(bytes.as_slice())
+            }
+            Src::Fill(n, mut fill) => {
+                // Straight into the file: no copy of it held in memory.
+                #[cfg(unix)]
+                {
+                    f.set_len(off + n as u64)?;
+                    let mut out = Pages::of_file_writable(f, off, n)?;
+                    fill(out.as_mut_slice())?;
+                    crc32fast::hash(out.as_slice())
+                }
+                #[cfg(not(unix))]
+                {
+                    let mut out = Pages::new(n).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+                    fill(out.as_mut_slice())?;
+                    f.seek_to(off)?;
+                    f.write_all(out.as_slice())?;
+                    crc32fast::hash(out.as_slice())
+                }
+            }
+        };
+        at = off + len as u64;
+        Ok(RegionMeta { off, len: len as u64, crc })
+    };
+    let tok: Vec<u8> = item.tokens.iter().flat_map(|t| to_u32(*t).to_le_bytes()).collect();
+    let n_tokens = item.tokens.len();
+    let tokens = put(&mut f, Src::Part(&Part::Mem(Pages::from_bytes(&tok)?)))?;
+    let model = put(&mut f, item.model)?;
+    let head = match item.head {
+        Some(h) => Some(put(&mut f, h)?),
+        None => None,
+    };
+    let mut points = Vec::new();
+    for (n, src) in item.points {
+        points.push(PointMeta { n, model: put(&mut f, src)? });
+    }
+    f.set_len(at)?;
+    Ok(EntryMeta { file: String::new(), n_tokens, tokens, steer: item.steer, used: item.used, model, head, points, tag: item.tag, at: item.at })
+}
+
+trait SeekTo {
+    fn seek_to(&mut self, off: u64) -> std::io::Result<()>;
+}
+
+impl SeekTo for std::fs::File {
+    fn seek_to(&mut self, off: u64) -> std::io::Result<()> {
+        use std::io::Seek;
+        self.seek(std::io::SeekFrom::Start(off)).map(|_| ())
     }
 }
 
@@ -402,5 +1320,215 @@ mod tests {
         let a = k.take_aside(0);
         assert_eq!(a.points.iter().map(|p| p.n).collect::<Vec<_>>(), vec![300, 600, 900]);
         assert_eq!(a.bytes(), 50 + 15);
+    }
+
+    // ---- on disk ----
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("chaty-kvstore-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn mem(bytes: &[u8]) -> Part {
+        Part::Mem(Pages::from_bytes(bytes).unwrap())
+    }
+
+    fn bytes(p: &Part) -> Vec<u8> {
+        p.open().unwrap().as_slice().to_vec()
+    }
+
+    fn pattern(n: usize, seed: u8) -> Vec<u8> {
+        (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
+    }
+
+    /// A conversation saved — a state written in place, one copied, its
+    /// points — reads back as it was, under its model's key only.
+    #[test]
+    fn what_is_saved_reads_back_for_the_same_model_only() {
+        let root = tmp("roundtrip");
+        let (model, head, point) = (pattern(300_000, 1), pattern(70_000, 2), pattern(5_000, 3));
+        let pt = mem(&point);
+        let tokens: Vec<u32> = (0..1000).collect();
+        {
+            let mut st = Store::new(root.clone(), "model-a".into(), "llama", "llama:1".into(), "m".into());
+            let m = model.clone();
+            let item = Item {
+                tokens: &tokens,
+                model: Src::Fill(m.len(), Box::new(move |buf: &mut [u8]| {
+                    buf.copy_from_slice(&m);
+                    Ok(())
+                })),
+                head: Some(Src::Part(&mem(&head))),
+                points: vec![(512, Src::Part(&pt))],
+                steer: 0.5,
+                used: 7,
+                tag: Some("conv-1".into()),
+                at: 42,
+            };
+            let r = st.save(vec![item], |t| t).unwrap();
+            assert_eq!((r.written, r.kept, r.left_out), (1, 0, 0));
+        }
+        let mut st = Store::new(root.clone(), "model-a".into(), "llama", "llama:1".into(), "m".into());
+        let back = st.restore(|t| t);
+        assert_eq!(back.len(), 1);
+        let e = &back[0];
+        assert_eq!(e.tokens, tokens);
+        assert_eq!((e.steer, e.used, e.tag.as_deref(), e.at), (0.5, 7, Some("conv-1"), 42));
+        // The model menu reads whose it is — for this engine build only.
+        assert_eq!(kept_tags(&root, &["llama:1".into()]), vec![("m".to_string(), vec![("conv-1".to_string(), 42)])]);
+        assert!(kept_tags(&root, &["llama:2".into()]).is_empty());
+        assert_eq!(bytes(&e.state.model), model);
+        assert_eq!(bytes(e.state.head.as_ref().unwrap()), head);
+        assert_eq!(e.points.len(), 1);
+        assert_eq!(e.points[0].n, 512);
+        assert_eq!(bytes(&e.points[0].state.model), point);
+        // On disk, it holds no memory.
+        assert_eq!((e.state.byte_len(), e.state.disk_len()), (0, model.len() + head.len()));
+        // Another model's load does not see it, and leaves it be.
+        let mut other = Store::new(root.clone(), "model-b".into(), "llama", "llama:1".into(), "m".into());
+        assert!(other.restore(|t: u32| t).is_empty());
+        drop(back);
+        let mut again = Store::new(root.clone(), "model-a".into(), "llama", "llama:1".into(), "m".into());
+        assert_eq!(again.restore(|t: u32| t).len(), 1);
+        // Another build of the engine does not read it.
+        let mut newer = Store::new(root.clone(), "model-a".into(), "llama", "llama:2".into(), "m".into());
+        assert!(newer.restore(|t: u32| t).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A state changed on disk since it was written is an error, not a cache.
+    #[test]
+    fn a_state_changed_on_disk_is_refused() {
+        let root = tmp("crc");
+        let tokens: Vec<u32> = (0..10).collect();
+        let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        let state = mem(&pattern(200_000, 9));
+        let (saved, _) = st
+            .write(Item { tokens: &tokens, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }, |t| t)
+            .unwrap();
+        let Part::Disk(r) = &saved.model else { panic!("not on disk") };
+        let mut f = std::fs::OpenOptions::new().write(true).open(&r.file.path).unwrap();
+        f.seek_to(r.off + 1000).unwrap();
+        f.write_all(&[0xff; 8]).unwrap();
+        drop(f);
+        assert!(saved.model.open().is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Saved again unchanged, a conversation read back keeps its file; one
+    /// set aside on disk and then let go takes its file with it.
+    #[test]
+    fn files_are_kept_while_named_and_go_with_their_state() {
+        let root = tmp("files");
+        let tokens: Vec<u32> = (0..300).collect();
+        let state = mem(&pattern(100_000, 4));
+        let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        st.save(vec![Item { tokens: &tokens, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }], |t| t).unwrap();
+        let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        let back = st.restore(|t: u32| t);
+        let e = &back[0];
+        let item = Item { tokens: &e.tokens, model: Src::Part(&e.state.model), head: None, points: vec![], steer: e.steer, used: 2, tag: None, at: 0 };
+        let r = st.save(vec![item], |t| t).unwrap();
+        assert_eq!((r.written, r.kept), (0, 1));
+        let dir = st.dir.clone();
+        let files = || std::fs::read_dir(&dir).unwrap().flatten().filter(|d| d.path().extension().is_some_and(|x| x == "kv")).count();
+        assert_eq!(files(), 1);
+        // Named by the manifest: dropping the state leaves the file.
+        drop(back);
+        assert_eq!(files(), 1);
+        // Written for a conversation set aside this session, never named.
+        let (written, _) =
+            st.write(Item { tokens: &tokens, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 3, tag: None, at: 0 }, |t| t).unwrap();
+        assert_eq!(files(), 2);
+        drop(written);
+        assert_eq!(files(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A conversation deleted goes from what is kept: from a folder's
+    /// manifest and its file for a model not loaded, and from what a loaded
+    /// one read back, file and all; the cache, if it was the one, is kept no
+    /// longer.
+    #[test]
+    fn a_deleted_conversation_goes_from_memory_and_disk() {
+        let root = tmp("forget");
+        let tokens: Vec<u32> = (0..300).collect();
+        let (a, b) = (mem(&pattern(60_000, 1)), mem(&pattern(60_000, 2)));
+        let item = |state, tag: &str| Item {
+            tokens: &tokens,
+            model: Src::Part(state),
+            head: None,
+            points: vec![],
+            steer: 0.0,
+            used: 1,
+            tag: Some(tag.into()),
+            at: 0,
+        };
+        let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        st.save(vec![item(&a, "a"), item(&b, "b")], |t| t).unwrap();
+        let dir = st.dir.clone();
+        drop(st);
+        let files = || std::fs::read_dir(&dir).unwrap().flatten().filter(|d| d.path().extension().is_some_and(|x| x == "kv")).count();
+        assert_eq!(files(), 2);
+        let gone = |t: &str| vec![t.to_string()];
+        assert_eq!(forget_on_disk(&root, &gone("a")), 1);
+        assert_eq!(files(), 1);
+        let left = kept_tags(&root, &["llama:1".to_string()]);
+        assert_eq!(left[0].1.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(forget_on_disk(&root, &gone("a")), 0);
+
+        let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        let mut keep: Keep<u32, Saved> = Keep::default();
+        for e in st.restore(|t: u32| t) {
+            keep.restore(e.tokens, e.state, e.points, e.steer, e.used, e.tag, e.at);
+        }
+        keep.tag = Some("c".into());
+        assert_eq!(keep.forget(&["x".to_string()]), 0);
+        assert_eq!(files(), 1);
+        assert_eq!(keep.forget(&["b".to_string(), "c".to_string()]), 2);
+        assert!(keep.is_empty_aside() && keep.gone && keep.tag.is_none());
+        assert_eq!(files(), 0);
+
+        // MLX's folder: an entry's file is its id, its parts `<id>.…`.
+        let mlx = root.join("mlxmodel");
+        std::fs::create_dir_all(&mlx).unwrap();
+        let manifest = serde_json::json!({ "format": 2, "key": "k", "engine": "mlx:1", "model": "m",
+            "entries": [{ "file": "1a", "tag": "a" }, { "file": "1ab", "tag": "b" }] });
+        std::fs::write(mlx.join(MANIFEST), manifest.to_string()).unwrap();
+        for f in ["1a.safetensors", "1a.p0.safetensors", "1ab.safetensors", "1abc.safetensors"] {
+            std::fs::write(mlx.join(f), b"x").unwrap();
+        }
+        assert_eq!(forget_on_disk(&root, &gone("a")), 1);
+        let mut names: Vec<String> = std::fs::read_dir(&mlx).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["1ab.safetensors", "1abc.safetensors", "manifest.json"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Room for one model's conversations is made by deleting the folders of
+    /// the models used longest ago, and those another build saved.
+    #[test]
+    fn room_is_made_from_the_models_used_longest_ago() {
+        let root = tmp("room");
+        let tokens: Vec<u32> = (0..10).collect();
+        let state = mem(&pattern(50_000, 5));
+        let save = |key: &str, engine: &str| {
+            let mut st = Store::new(root.clone(), key.into(), "llama", engine.into(), "m".into());
+            st.save(vec![Item { tokens: &tokens, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }], |t| t).unwrap();
+            st.dir.clone()
+        };
+        let old_build = save("a", "llama:0");
+        let older = save("b", "llama:1");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let newer = save("c", "llama:1");
+        let me = Store::new(root.clone(), "d".into(), "llama", "llama:1".into(), "m".into());
+        // Asked for nothing: only the other build's folder goes.
+        me.room(0);
+        assert!(!old_build.exists() && older.exists() && newer.exists());
+        // Asked for more than the disk holds: the others go, the oldest first.
+        me.room(u64::MAX / 4);
+        assert!(!older.exists() && !newer.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

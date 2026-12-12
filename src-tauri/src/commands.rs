@@ -198,7 +198,9 @@ pub async fn load_model(
             sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
             sys.process(pid).map(|p| p.memory()).unwrap_or(0)
         };
-        let _ = tokio::task::spawn_blocking(move || old.unload()).await;
+        // The conversations its engine keeps go to disk first: the same
+        // model loaded again, now or after others, goes on from them.
+        let _ = tokio::task::spawn_blocking(move || old.unload_saving()).await;
 
         // Verify the eject: footprint must fall to at most `pre - old/2`
         // (or to a small absolute floor). Failing loudly here beats wiring a
@@ -417,6 +419,63 @@ pub async fn cancel_load() -> Result<(), String> {
 /// Same synchronous teardown as a model switch, minus the next load — there is
 /// no second model going resident, so the post-eject memory verification (which
 /// only guards against stacking two models) isn't needed here.
+/// A conversation's cache a model's engine saved (see `kept_caches`).
+#[derive(Serialize)]
+pub struct KeptCache {
+    model: String,
+    tag: String,
+    at: u64,
+}
+
+/// Which model's engine saved the cache of which conversation or Code session
+/// — for the model menu, to say where the conversation in view goes on
+/// without being read again. Only what the engines there are now would read
+/// back: another build's caches are not.
+#[tauri::command]
+pub async fn kept_caches() -> Vec<KeptCache> {
+    let Some(root) = crate::inference::kvkeep::store_dir() else { return Vec::new() };
+    tokio::task::spawn_blocking(move || {
+        use crate::inference::kvkeep::engine_id;
+        use crate::runtimes::{active_binary, Engine};
+        let mut engines = Vec::new();
+        for exe in [active_binary(Engine::Llama), crate::inference::llama_sidecar::find_sidecar(), std::env::current_exe().ok()]
+            .into_iter()
+            .flatten()
+        {
+            engines.push(engine_id("llama", &exe));
+        }
+        for exe in [active_binary(Engine::Mlx), crate::inference::mlx::find_sidecar()].into_iter().flatten() {
+            engines.push(engine_id("mlx", &exe));
+        }
+        crate::inference::kvkeep::kept_tags(&root, &engines)
+            .into_iter()
+            .flat_map(|(model, tags)| tags.into_iter().map(move |(tag, at)| KeptCache { model: model.clone(), tag, at }))
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Conversations or Code sessions were deleted: what the loaded engine keeps
+/// of them goes, and what every model's folder of the store keeps. Does not
+/// wait.
+pub fn forget_kept(app: &tauri::AppHandle, tags: Vec<String>) {
+    use tauri::Manager;
+    if tags.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let engine = app.state::<AppState>().engine.read().await.clone();
+        if let Some(e) = engine {
+            e.forget_kept(&tags);
+        }
+        if let Some(root) = crate::inference::kvkeep::store_dir() {
+            let _ = tokio::task::spawn_blocking(move || crate::inference::kvkeep::forget_on_disk(&root, &tags)).await;
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn eject_model(state: State<'_, AppState>) -> Result<(), String> {
     // Ask any in-flight generation to stop, then drop the engine.
@@ -425,8 +484,9 @@ pub async fn eject_model(state: State<'_, AppState>) -> Result<(), String> {
     *state.model.write().await = None;
     if let Some(old) = old {
         // Block until the worker's memory is actually released (synchronous
-        // teardown), mirroring the eject path in `load_model`.
-        let _ = tokio::task::spawn_blocking(move || old.unload()).await;
+        // teardown), mirroring the eject path in `load_model`. What it kept
+        // goes to disk, for the next load of the same model.
+        let _ = tokio::task::spawn_blocking(move || old.unload_saving()).await;
     }
     // A full eject means "free everything" — also drop the cached embedding
     // model (bge-m3, ~730 MB) so the knowledge base doesn't keep it resident.

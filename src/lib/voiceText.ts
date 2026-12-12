@@ -307,11 +307,22 @@ export function forSpeech(text: string): string {
 }
 
 /** Strip a model's reasoning/quotes from a generated title and clamp length. */
+/** What a side generation — a title, a search query, a summary — answered,
+ *  of what it wrote. A model that writes its turn in blocks (Inkling) may,
+ *  with thinking off, work the answer out in one text block and give it in
+ *  the next: "the user wants a title of at most 12 characters… count: 丝1
+ *  绸2…", then the title. The last text block is the answer. */
+export function lastTextBlock(raw: string): string {
+  const mark = "<|content_text|>";
+  const i = raw.lastIndexOf(mark);
+  return i > raw.indexOf(mark) ? raw.slice(i) : raw;
+}
+
 export function cleanTitle(raw: string): string {
   // answerOnly normalizes channel-style reasoning (Gemma 4) into <think> and
   // returns only the answer — empty if the model never left its reasoning,
   // in which case callers keep their default title rather than show thought text.
-  const t = answerOnly(raw);
+  const t = answerOnly(lastTextBlock(raw));
   const firstLine = t.split("\n").map((s) => s.trim()).find(Boolean) ?? "";
   return firstLine
     .replace(/^["'「『《<[(]+|["'」』》>\])。.!！?？:：]+$/g, "")

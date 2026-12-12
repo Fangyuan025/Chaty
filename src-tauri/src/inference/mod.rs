@@ -725,6 +725,11 @@ pub struct GenParams {
     /// Chat's think floor (experimental): until the reply has run this many
     /// tokens, a thought it is in may not close, nor the reply end. 0 = none.
     pub think_floor: u32,
+    /// Whose turn this is — the conversation's or the Code session's id — so
+    /// that what the engine keeps of it is known by it (the model menu says
+    /// which model still holds a conversation's cache). Not sampling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_tag: Option<String>,
 }
 
 impl Default for GenParams {
@@ -743,6 +748,7 @@ impl Default for GenParams {
             scratch: false,
             think_budget: 0,
             think_floor: 0,
+            keep_tag: None,
         }
     }
 }
@@ -1024,6 +1030,14 @@ pub trait InferenceBackend: Send + Sync {
     /// Synchronously release the model's memory (block until freed). Called
     /// before loading a replacement so two models never coexist in RAM.
     fn unload(&self) {}
+    /// `unload`, the conversations the engine keeps saved to disk first, for
+    /// the next load of the same model to go on from (see kvkeep).
+    fn unload_saving(&self) {
+        self.unload()
+    }
+    /// These conversations and Code sessions were deleted: what the engine
+    /// keeps of them, in memory and on disk, goes. Does not wait.
+    fn forget_kept(&self, _tags: &[String]) {}
     /// Short identifier for telemetry / UI ("mock", "llama.cpp", …).
     fn name(&self) -> &str;
 

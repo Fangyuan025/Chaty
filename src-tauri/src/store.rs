@@ -472,23 +472,30 @@ pub fn replace_messages(
 }
 
 #[tauri::command]
-pub fn delete_conversation(db: State<'_, Db>, id: String) -> Result<(), String> {
+pub fn delete_conversation(app: tauri::AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
     let conn = lock(&db)?;
     conn.execute("DELETE FROM messages WHERE conversation_id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM conversations WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    // What the engine keeps of it goes too (kvkeep).
+    crate::commands::forget_kept(&app, vec![id]);
     Ok(())
 }
 
 /// Delete EVERY conversation and message. Powers Settings → "clear all chats".
 #[tauri::command]
-pub fn clear_all_conversations(db: State<'_, Db>) -> Result<(), String> {
+pub fn clear_all_conversations(app: tauri::AppHandle, db: State<'_, Db>) -> Result<(), String> {
     let conn = lock(&db)?;
+    let ids: Vec<String> = conn
+        .prepare("SELECT id FROM conversations")
+        .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM messages", [])
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM conversations", [])
         .map_err(|e| e.to_string())?;
+    crate::commands::forget_kept(&app, ids);
     Ok(())
 }
 
@@ -1199,14 +1206,17 @@ pub fn code_session_rename(db: State<'_, Db>, id: String, title: String) -> Resu
 }
 
 #[tauri::command]
-pub fn code_session_delete(db: State<'_, Db>, id: String) -> Result<(), String> {
+pub fn code_session_delete(app: tauri::AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
     // Its background jobs go with it: the running ones stopped, the history dropped.
     crate::agent::bg_forget_session(&id);
     // And its browser tabs — off this thread: the browser may be busy.
     let owner = id.clone();
     std::thread::spawn(move || crate::browser::close_for(&owner));
     let conn = lock(&db)?;
-    delete_code_session_rows(&conn, &id).map_err(|e| e.to_string())
+    delete_code_session_rows(&conn, &id).map_err(|e| e.to_string())?;
+    // And what the engine keeps of it (kvkeep).
+    crate::commands::forget_kept(&app, vec![id]);
+    Ok(())
 }
 
 /// A session's row and the step texts kept for it.

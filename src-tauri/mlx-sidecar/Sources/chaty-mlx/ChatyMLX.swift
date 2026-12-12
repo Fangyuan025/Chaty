@@ -67,6 +67,9 @@ struct WireParams: Decodable {
     /// A side generation (a title, a search-query rewrite): run it on a cache
     /// of its own and leave the conversation's cache as it was.
     var scratch: Bool?
+    /// Whose turn this is (a conversation's or a Code session's id): what is
+    /// kept of it is known by it.
+    var keepTag: String?
 }
 
 /// The automatic context a model settled on on this machine before, and what
@@ -93,6 +96,18 @@ struct WireCmd: Decodable {
     let text: String?
     /// `think_floor`: the token count before which the thought may not close.
     let until: Int?
+    /// `load`: this model's folder in the store of what is kept, as the app
+    /// names it, the store's key and the engine's identity, the model's path,
+    /// and the bytes the folder may take (see KeepStore.swift).
+    let keepDir: String?
+    let keepKey: String?
+    let keepEngine: String?
+    let keepModel: String?
+    let keepRoom: Int?
+    /// `quit`: save what is kept first.
+    let save: Bool?
+    /// `forget`: the conversations and Code sessions deleted.
+    let tags: [String]?
 }
 
 // MARK: - serialized stdout writer
@@ -1600,17 +1615,37 @@ final class Engine: @unchecked Sendable {
     /// by reference: a cache set aside is not written to again until it is
     /// taken up. The app's other engine does the same (kvkeep.rs).
     struct Aside {
-        var cache: [KVCache]
+        /// Nil: on disk only, in `disk`.
+        var cache: [KVCache]?
         var tokens: [Int]
         var evaluated: Int
         var imageKeys: [String]
         var state: LMOutput.State?
         var anchor: (text: [Unicode.Scalar], ids: [Int])?
         var turnKeys: Set<String>
+        /// On disk, its points without their layers (read back with it).
         var points: [Point]
+        /// Memory it holds.
         var bytes: Int
         var used: UInt64
+        /// Whether its cache can be cut back (known without reading it).
+        var trimmable: Bool
+        /// Where it is on disk, if it is.
+        var disk: KeepDisk?
+        /// Whose it is: the conversation or Code session that last went on
+        /// from it (`WireParams.keepTag`), for the model menu.
+        var tag: String?
+        /// When it was set aside, in ms since the epoch.
+        var at: UInt64
     }
+    /// This model's folder in the store (see KeepStore.swift); nil, nothing
+    /// is kept on disk.
+    var store: KeepStore?
+    /// Whose the conversation in `kvCache` is (see `Aside.tag`).
+    var kvTag: String?
+    /// The conversation in `kvCache` was deleted (`forgetKept`): it is
+    /// neither set aside nor saved, until a turn makes it another's.
+    var kvGone = false
 
     /// A place in the conversation in `kvCache` that a cache which cannot be
     /// cut back (a hybrid model's: Qwen3.5/3.8, Inkling 2) can go back to —
@@ -1815,15 +1850,20 @@ final class Engine: @unchecked Sendable {
         // How far a cache goes into this prompt, as the reuse below will take
         // it: a cache that cannot be cut back goes no further than all of it,
         // or than its last point within what this prompt shares with it.
-        func reach(_ cache: [KVCache]?, _ held: [Int], _ evaluated: Int, _ points: [Point]) -> Int {
-            guard let cache, !held.isEmpty, evaluated >= held.count else { return 0 }
+        // A conversation on disk is known to cut back or not without reading it.
+        func reachOf(trimmable: Bool, _ held: [Int], _ evaluated: Int, _ points: [Point]) -> Int {
+            guard !held.isEmpty, evaluated >= held.count else { return 0 }
             let limit = min(held.count, tokens.count - 1)
             var common = 0
             while common < limit, held[common] == tokens[common] { common += 1 }
-            if common < evaluated, !cache.allSatisfy({ $0.isTrimmable }) {
+            if common < evaluated, !trimmable {
                 return textOnly ? (points.last { $0.n <= common }?.n ?? 0) : 0
             }
             return common
+        }
+        func reach(_ cache: [KVCache]?, _ held: [Int], _ evaluated: Int, _ points: [Point]) -> Int {
+            guard let cache else { return 0 }
+            return reachOf(trimmable: cache.allSatisfy { $0.isTrimmable }, held, evaluated, points)
         }
         func bytes(_ cache: [KVCache]) -> Int {
             cache.reduce(0) { sum, c in sum + c.state.reduce(0) { $0 + $1.nbytes } }
@@ -1842,50 +1882,92 @@ final class Engine: @unchecked Sendable {
         var found: Int? = nil
         var furthest = live
         for (i, a) in asides.enumerated() {
-            let r = reach(a.cache, a.tokens, a.evaluated, a.points)
+            let r = reachOf(trimmable: a.trimmable, a.tokens, a.evaluated, a.points)
             if r >= live + Self.keepMin, r * 4 >= a.tokens.count, r > furthest {
                 found = i
                 furthest = r
             }
         }
-        let taken = found.map { asides.remove(at: $0) }
-        // The cache grows by what this prompt reads beyond what it resumes:
-        // the caches set aside hold memory the conversation in hand would
-        // grow into, so short of that, what was set aside longest ago goes
-        // first — not the one taken up.
+        var taken = found.map { asides.remove(at: $0) }
+        // The cache grows by what this prompt reads beyond what it resumes —
+        // and one read back from disk takes what it held: the caches set
+        // aside hold memory the conversation in hand would grow into, so
+        // short of that, what was set aside longest ago goes to disk first
+        // (or, with nowhere on disk, goes) — not the one taken up.
         var room = spare() - max(0, tokens.count - furthest) * tokenCost
-        while room < 0, let i = asides.indices.min(by: { asides[$0].used < asides[$1].used }) {
+            - ((taken?.cache == nil) ? (taken?.disk?.loadBytes ?? 0) : 0)
+        while room < 0,
+            let i = asides.indices.filter({ asides[$0].cache != nil })
+                .min(by: { asides[$0].used < asides[$1].used })
+        {
             room += asides[i].bytes
-            asides.remove(at: i)
-            if log { FileHandle.standardError.write("mlx-keep: memory short, dropped a conversation set aside\n".data(using: .utf8)!) }
+            let moved = spillToDisk(i)
+            if log {
+                FileHandle.standardError.write(
+                    ("mlx-keep: memory short, \(moved ? "moved a conversation to disk" : "dropped a conversation set aside")\n")
+                        .data(using: .utf8)!)
+            }
+        }
+        if var a = taken, a.cache == nil, let disk = a.disk {
+            // Read back from disk.
+            let t0 = Date()
+            do {
+                let (cache, state, pts) = try KeepStore.read(disk, points: a.points)
+                a.cache = cache
+                a.state = state ?? a.state
+                a.points = pts
+                a.bytes = disk.loadBytes
+                taken = a
+                if log {
+                    FileHandle.standardError.write(
+                        ("mlx-keep: read \(a.evaluated) tokens back from disk (\(disk.loadBytes >> 20) MiB, "
+                            + "\(Int(Date().timeIntervalSince(t0) * 1000)) ms)\n").data(using: .utf8)!)
+                }
+            } catch {
+                // (`log` is the switch above here.)
+                FileHandle.standardError.write(Data("chaty-mlx: could not read a conversation back from disk: \(error)\n".utf8))
+                taken = nil
+                furthest = live
+            }
         }
         let lost = kvEvaluated - live
-        if let cache = kvCache, kvEvaluated >= kvTokens.count, lost >= Self.keepMin,
+        if !kvGone, let cache = kvCache, kvEvaluated >= kvTokens.count, lost >= Self.keepMin,
             taken != nil || live * 4 < kvEvaluated * 3
         {
             let size = bytes(cache) + points.reduce(0) { $0 + $1.bytes }
             // What is set aside may come to what is spare: half of what would
             // be free with none of it kept.
-            let limit = min(Self.asideCap, max(0, room))
+            let limit = env["CHATY_KEEP_MEM"] == "0" ? 0 : min(Self.asideCap, max(0, room))
+            // The same conversation, set aside earlier and gone on from
+            // since, is in this one.
+            asides.removeAll { a in kvTokens.starts(with: a.tokens) }
+            let entry = Aside(
+                cache: cache, tokens: kvTokens, evaluated: kvEvaluated, imageKeys: kvImageKeys,
+                state: kvState, anchor: inklingAnchor, turnKeys: kvTurnKeys, points: points,
+                bytes: size, used: asideClock + 1, trimmable: cache.allSatisfy { $0.isTrimmable },
+                disk: nil, tag: kvTag, at: KeepStore.nowMs())
+            var whereTo = "not set aside,"
             if size <= limit {
-                // The same conversation, set aside earlier and gone on from
-                // since, is in this one.
-                asides.removeAll { a in kvTokens.starts(with: a.tokens) }
                 var held = asides.reduce(0) { $0 + $1.bytes }
-                while held + size > limit, let i = asides.indices.min(by: { asides[$0].used < asides[$1].used }) {
+                while held + size > limit,
+                    let i = asides.indices.filter({ asides[$0].cache != nil })
+                        .min(by: { asides[$0].used < asides[$1].used })
+                {
                     held -= asides[i].bytes
-                    asides.remove(at: i)
+                    _ = spillToDisk(i)
                 }
                 asideClock += 1
-                asides.append(
-                    Aside(
-                        cache: cache, tokens: kvTokens, evaluated: kvEvaluated, imageKeys: kvImageKeys,
-                        state: kvState, anchor: inklingAnchor, turnKeys: kvTurnKeys, points: points,
-                        bytes: size, used: asideClock))
+                asides.append(entry)
+                whereTo = "set aside"
+            } else if store != nil {
+                // No room in memory: on disk, straight out of the cache.
+                asideClock += 1
+                asides.append(entry)
+                if spillToDisk(asides.count - 1) { whereTo = "set aside on disk," }
             }
             if log {
                 FileHandle.standardError.write(
-                    ("mlx-keep: \(size <= limit ? "set aside" : "not set aside,") \(kvEvaluated) tokens"
+                    ("mlx-keep: \(whereTo) \(kvEvaluated) tokens"
                         + " (\(size >> 20) MiB; room \(limit >> 20) MiB)\n").data(using: .utf8)!)
             }
             kvCache = nil
@@ -1899,12 +1981,185 @@ final class Engine: @unchecked Sendable {
             inklingAnchor = a.anchor
             kvTurnKeys = a.turnKeys
             points = a.points
+            kvTag = a.tag
             if log {
                 FileHandle.standardError.write(
                     ("mlx-keep: took up \(a.evaluated) tokens set aside, resuming at \(furthest)\n")
                         .data(using: .utf8)!)
             }
         }
+    }
+
+    /// The conversation set aside at `i` goes to disk, its memory freed — or,
+    /// with no store or the write failing, goes. True if it is on disk. One
+    /// on disk already is let go of in memory only.
+    @discardableResult
+    func spillToDisk(_ i: Int) -> Bool {
+        var a = asides[i]
+        guard let cache = a.cache else { return true }
+        if let disk = a.disk {
+            a.cache = nil
+            a.points = a.points.map { var p = $0; p.layers = []; return p }
+            a.bytes = 0
+            asides[i] = a
+            _ = disk
+            return true
+        }
+        guard let store else {
+            asides.remove(at: i)
+            return false
+        }
+        do {
+            let (file, layers) = try store.write(cache: cache, state: a.state, points: a.points)
+            let diskBytes = file.size
+            let disk = KeepDisk(file: file, pointLayers: layers, loadBytes: a.bytes, diskBytes: diskBytes)
+            store.remember(entryMeta(a, disk: disk))
+            a.disk = disk
+            a.cache = nil
+            a.points = a.points.map { var p = $0; p.layers = []; return p }
+            a.bytes = 0
+            asides[i] = a
+            fitDisk()
+            return asides.contains { $0.disk?.file === file }
+        } catch {
+            log("could not write a conversation to disk: \(error)")
+            asides.remove(at: i)
+            return false
+        }
+    }
+
+    /// What is on disk fits the room the store has: the oldest goes until it does.
+    func fitDisk() {
+        guard let store else { return }
+        func held() -> Int { asides.reduce(0) { $0 + ($1.disk?.diskBytes ?? 0) } }
+        while held() > store.room,
+            let i = asides.indices.filter({ asides[$0].disk != nil && asides[$0].cache == nil })
+                .min(by: { asides[$0].used < asides[$1].used })
+        {
+            asides.remove(at: i)
+        }
+    }
+
+    /// The manifest's record of a conversation set aside, on disk at `disk`.
+    func entryMeta(_ a: Aside, disk: KeepDisk) -> KeepEntryMeta {
+        var records: [String: [Int]] = [:]
+        for key in a.turnKeys { if let ids = turnIds[key] { records[key] = ids } }
+        return KeepEntryMeta(
+            file: disk.file.id, tokens: a.tokens, evaluated: a.evaluated, imageKeys: a.imageKeys,
+            anchorText: a.anchor.map { var v = String.UnicodeScalarView(); v.append(contentsOf: $0.text); return String(v) },
+            anchorIds: a.anchor?.ids, turnKeys: Array(a.turnKeys), records: records,
+            points: a.points.enumerated().map { k, p in
+                KeepPointMeta(n: p.n, boundary: p.boundary, bytes: p.bytes, layers: k < disk.pointLayers.count ? disk.pointLayers[k] : [])
+            },
+            trimmable: a.trimmable, loadBytes: disk.loadBytes, diskBytes: disk.diskBytes, used: a.used,
+            tag: a.tag, at: a.at)
+    }
+
+    /// Open this model's folder in the store and take what the last load of
+    /// it saved as set aside, on disk, to be read back when a prompt goes on
+    /// from it.
+    func openStore(_ store: KeepStore) {
+        self.store = store
+        let t0 = Date()
+        var tokens = 0
+        for (e, file) in store.restore() {
+            let disk = KeepDisk(
+                file: file, pointLayers: e.points.map(\.layers), loadBytes: e.loadBytes, diskBytes: e.diskBytes)
+            let anchor: (text: [Unicode.Scalar], ids: [Int])? =
+                e.anchorText.flatMap { t in e.anchorIds.map { (Array(t.unicodeScalars), $0) } }
+            for (key, ids) in e.records where turnIds[key] == nil {
+                turnIds[key] = ids
+                turnOrder.append(key)
+            }
+            asideClock = max(asideClock, e.used)
+            asides.append(
+                Aside(
+                    cache: nil, tokens: e.tokens, evaluated: e.evaluated, imageKeys: e.imageKeys, state: nil,
+                    anchor: anchor, turnKeys: Set(e.turnKeys),
+                    points: e.points.map { Point(n: $0.n, layers: [], state: nil, boundary: $0.boundary, bytes: $0.bytes) },
+                    bytes: 0, used: e.used, trimmable: e.trimmable, disk: disk, tag: e.tag, at: e.at))
+            tokens += e.evaluated
+        }
+        if !asides.isEmpty {
+            log("keep: \(asides.count) conversation(s) read back from disk (\(tokens) tokens, \(Int(Date().timeIntervalSince(t0) * 1000)) ms)")
+        }
+    }
+
+    /// Save the conversation in the cache and those set aside, the most
+    /// recent first, as many as the store has room for; those on disk
+    /// already stay where they are.
+    /// The conversations and Code sessions `tags` names were deleted: what is
+    /// kept of them goes, in memory and its files on disk, and the cache, if
+    /// it holds one of them, is not kept past it. How many went.
+    func forgetKept(_ tags: [String]) -> Int {
+        let of = { (t: String?) in t.map(tags.contains) ?? false }
+        var went = 0
+        asides.removeAll { a in
+            guard of(a.tag) else { return false }
+            a.disk?.file.named = false  // its files go with it
+            went += 1
+            return true
+        }
+        if of(kvTag) {
+            kvTag = nil
+            kvGone = true
+            went += 1
+        }
+        return went
+    }
+
+    func saveKept() -> String {
+        guard let store else { return "no store" }
+        let t0 = Date()
+        var items: [Aside] = []
+        if !kvGone, let cache = kvCache, kvEvaluated >= kvTokens.count, kvEvaluated >= Self.keepMin {
+            let size = cache.reduce(0) { s, c in s + c.state.reduce(0) { $0 + $1.nbytes } } + points.reduce(0) { $0 + $1.bytes }
+            items.append(
+                Aside(
+                    cache: cache, tokens: kvTokens, evaluated: kvEvaluated, imageKeys: kvImageKeys, state: kvState,
+                    anchor: inklingAnchor, turnKeys: kvTurnKeys, points: points, bytes: size, used: asideClock + 1,
+                    trimmable: cache.allSatisfy { $0.isTrimmable }, disk: nil, tag: kvTag, at: KeepStore.nowMs()))
+        }
+        items += asides.sorted { $0.used > $1.used }
+        var entries: [KeepEntryMeta] = []
+        var files: [KeepFile] = []
+        var total = 0, written = 0, kept = 0, left = 0
+        for a in items {
+            let estimate = a.disk?.diskBytes ?? a.bytes
+            if total + estimate > store.room {
+                left += 1
+                continue
+            }
+            if let disk = a.disk, var meta = store.meta(disk.file.id) {
+                meta.used = a.used
+                meta.tag = a.tag
+                meta.at = a.at
+                entries.append(meta)
+                files.append(disk.file)
+                total += disk.diskBytes
+                kept += 1
+                continue
+            }
+            guard let cache = a.cache else { left += 1; continue }
+            do {
+                let (file, layers) = try store.write(cache: cache, state: a.state, points: a.points)
+                let disk = KeepDisk(file: file, pointLayers: layers, loadBytes: a.bytes, diskBytes: file.size)
+                entries.append(entryMeta(a, disk: disk))
+                files.append(file)
+                total += disk.diskBytes
+                written += 1
+            } catch {
+                log("could not save a conversation: \(error)")
+                left += 1
+            }
+        }
+        do {
+            try store.commit(entries, files: files)
+        } catch {
+            return "save failed: \(error)"
+        }
+        return "saved \(written) conversation(s), \(kept) already on disk, \(left) left out "
+            + "(\(total >> 20) MiB, \(Int(Date().timeIntervalSince(t0) * 1000)) ms)"
     }
 
     /// A first run through the model on a throwaway cache, for a load that
@@ -2484,6 +2739,7 @@ final class Engine: @unchecked Sendable {
             asides = []
             var side = params
             side.scratch = nil
+            side.keepTag = nil
             await generate(messages: messages, params: side)
             (kvCache, kvTokens, kvEvaluated, kvImageKeys, kvState, pendingBlock, liveTurnKeys) = saved
             (inklingAnchor, kvTurnKeys, outerTurnKeys, asides, points) = savedMore
@@ -2520,7 +2776,9 @@ final class Engine: @unchecked Sendable {
             kvState = nil
             kvEvaluated = 0
             kvTurnKeys = []
-            asides = []
+            // Those on disk are as they were written.
+            asides.removeAll { $0.cache != nil && $0.disk == nil }
+            for i in asides.indices where asides[i].cache != nil { spillToDisk(i) }
             Memory.clearCache()
             out.error("生成失败 (generation failed): \(error)")
         }
@@ -3025,6 +3283,11 @@ final class Engine: @unchecked Sendable {
             var start = 0
             var state: LMOutput.State? = nil
             keepBeforeCut(tokens: tokens, textOnly: mediaRuns.isEmpty)
+            // Whose the cache is now: this turn's, if it says.
+            if let tag = p.keepTag {
+                kvTag = tag
+                kvGone = false
+            }
             if let cached = kvCache, !kvTokens.isEmpty {
                 var common = 0
                 while common < min(kvTokens.count, tokens.count - 1),
@@ -4159,6 +4422,14 @@ struct ChatyMLX {
                     await engine.load(
                         path: path, nCtx: cmd.nCtx, known: cmd.ctxKnown,
                         speculative: cmd.speculative ?? false)
+                    if engine.container != nil, let dir = cmd.keepDir, let key = cmd.keepKey,
+                        let id = cmd.keepEngine, ProcessInfo.processInfo.environment["CHATY_KEEP"] != "0"
+                    {
+                        engine.openStore(
+                            KeepStore(
+                                dir: URL(fileURLWithPath: dir), key: key, engine: id, model: cmd.keepModel ?? path,
+                                room: cmd.keepRoom ?? 0))
+                    }
                 case "generate":
                     guard let messages = cmd.messages else {
                         out.error("generate 缺少 messages (generate requires messages)")
@@ -4168,6 +4439,15 @@ struct ChatyMLX {
                     await generation?.value  // one at a time
                     generation = Task {
                         await engine.generate(messages: messages, params: params)
+                    }
+                case "forget":
+                    // After what is generating, before what comes next.
+                    let tags = cmd.tags ?? []
+                    let before = generation
+                    generation = Task {
+                        await before?.value
+                        let went = engine.forgetKept(tags)
+                        if went > 0 { log("keep: \(went) kept for a deleted conversation gone") }
                     }
                 case "cancel":
                     engine.cancelFlag.set()
@@ -4180,6 +4460,7 @@ struct ChatyMLX {
                 case "quit":
                     engine.cancelFlag.set()
                     await generation?.value
+                    if cmd.save == true { log("keep: " + engine.saveKept()) }
                     // _exit skips atexit/static destructors: MLX's Metal
                     // teardown segfaults when run from exit handlers (same
                     // class of crash as the app's old tray-quit issue), and

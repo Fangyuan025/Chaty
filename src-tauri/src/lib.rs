@@ -437,6 +437,13 @@ pub fn run() {
                 watch_fullscreen_exit(&w);
             }
 
+            // Where the chat engines save the conversations they keep, for
+            // the next load of the same model (inference/kvkeep.rs): a cache,
+            // the system's to clear when the disk runs short.
+            if let Ok(cache) = app.path().app_cache_dir() {
+                inference::kvkeep::set_store_dir(Some(cache.join("kv")));
+            }
+
             // ---- conversation database ----
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -602,6 +609,7 @@ pub fn run() {
             errlog::log_app_error,
             errlog::open_error_log,
             commands::eject_model,
+            commands::kept_caches,
             commands::cancel_load,
             commands::get_model,
             commands::debug_autorun,
@@ -840,6 +848,21 @@ pub fn run() {
                         if w.is_fullscreen().unwrap_or(false) {
                             let _ = w.set_fullscreen(false);
                             std::thread::sleep(std::time::Duration::from_millis(250));
+                        }
+                    }
+                    // The conversations the chat engine keeps go to disk, for
+                    // the same model's next load to go on from: what is being
+                    // written stops, the window goes, and the engine saves
+                    // (some seconds at most) before it is let go.
+                    {
+                        let st = app.state::<AppState>();
+                        st.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let engine = st.engine.try_read().ok().and_then(|g| g.clone());
+                        if let Some(engine) = engine {
+                            for w in app.webview_windows().values() {
+                                let _ = w.hide();
+                            }
+                            engine.unload_saving();
                         }
                     }
                     // Kill the automation browser first — the _exit below skips

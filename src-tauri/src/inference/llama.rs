@@ -667,6 +667,10 @@ enum Job {
         cancel: Arc<AtomicBool>,
         done: tokio::sync::oneshot::Sender<Result<String>>,
     },
+    /// Save what is kept to disk (`kvkeep::Store`), before the engine goes.
+    Save { done: std::sync::mpsc::Sender<Result<String>> },
+    /// Conversations and Code sessions deleted: what is kept of them goes.
+    Forget { tags: Vec<String> },
 }
 
 /// In-process sink that concatenates streamed token text (the non-IPC analogue
@@ -923,11 +927,12 @@ impl LlamaEngine {
                 let worker_model = model.clone();
                 let worker_mmproj = mmproj.clone();
                 let worker_gpu = layers > 0;
+                let worker_store = kvkeep::store_dir().map(|dir| kvkeep::Store::new(dir, store_key(path, mtp), "llama", engine_id(), path.to_string()));
                 let handle = std::thread::Builder::new()
                     .name("chaty-llama".into())
                     .spawn(move || {
                         worker(
-                            worker_model, n_ctx, n_threads, worker_mmproj, worker_gpu, mtp, rx,
+                            worker_model, n_ctx, n_threads, worker_mmproj, worker_gpu, mtp, worker_store, rx,
                             init_tx,
                         )
                     })
@@ -1313,9 +1318,29 @@ impl InferenceBackend for LlamaEngine {
     async fn generate_collect(&self, req: GenRequest, cancel: Arc<AtomicBool>) -> Result<String> {
         self.collect(req, cancel).await
     }
+
+    fn forget_kept(&self, tags: &[String]) {
+        self.forget(tags.to_vec());
+    }
 }
 
 impl LlamaEngine {
+    /// Save what is kept to disk, once the job in hand is done. Blocking.
+    pub fn save(&self) -> Result<String> {
+        let tx = self.tx.lock().unwrap().clone().ok_or_else(|| anyhow::anyhow!(trf!("模型已卸载", "model unloaded")))?;
+        let (done, done_rx) = std::sync::mpsc::channel();
+        tx.send(Job::Save { done }).map_err(|_| anyhow::anyhow!(trf!("推理线程已退出", "inference thread exited")))?;
+        done_rx.recv().map_err(|_| anyhow::anyhow!(trf!("推理线程已退出", "inference thread exited")))?
+    }
+
+    /// What is kept of these conversations and Code sessions goes, once the
+    /// job in hand is done: they were deleted.
+    pub fn forget(&self, tags: Vec<String>) {
+        if let Some(tx) = self.tx.lock().unwrap().clone() {
+            let _ = tx.send(Job::Forget { tags });
+        }
+    }
+
     /// Stream a completion into any sink: the app's IPC channel, or the
     /// sidecar's stdout (bin/chaty-llama.rs).
     pub async fn generate_to(&self, req: GenRequest, sink: Box<dyn EventSink + Send>, cancel: Arc<AtomicBool>) -> Result<()> {
@@ -1486,6 +1511,7 @@ impl<'m> Decoder<'m> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn worker(
     model: Arc<LlamaModel>,
     n_ctx: u32,
@@ -1493,6 +1519,7 @@ fn worker(
     mmproj: Option<String>,
     use_gpu: bool,
     mtp: bool,
+    store: Option<kvkeep::Store>,
     rx: Receiver<Job>,
     init: Sender<Result<Option<String>, String>>,
 ) {
@@ -1594,6 +1621,14 @@ fn worker(
         }
     });
     let _ = init.send(Ok(mtmd_err));
+    // The first pass through each kernel builds it — Metal compiles a
+    // pipeline the first time it runs, 31 of them on Qwen4 35B-A3B — and left
+    // to the first reply, that reply waited for it: 1.9 s before the first
+    // word of a conversation taken up from disk in 0.3. A short turn now, as
+    // the load ends and before anything is asked, through the path a reply
+    // takes: its prompt read in a batch, a few tokens written (with the MTP
+    // head, guessed and checked two at a time).
+    let bpt = warm_up(&model, &mut dec, n_ctx);
 
     // Tokens currently resident in the KV cache for sequence 0 (positions 0..len).
     let mut cached: Vec<LlamaToken> = Vec::new();
@@ -1615,8 +1650,30 @@ fn worker(
 
     // Conversations set aside and points to go back to (kvkeep), with the MTP
     // head's own cache alongside the model's. CHATY_KEEP=0 turns it off.
-    let mut kept = (std::env::var("CHATY_KEEP").as_deref() != Ok("0"))
-        .then(|| Kept { keep: kvkeep::Keep::default(), stuck: model.is_hybrid() || model.is_recurrent() });
+    let mut kept = (std::env::var("CHATY_KEEP").as_deref() != Ok("0")).then(|| Kept {
+        keep: kvkeep::Keep::default(),
+        stuck: model.is_hybrid() || model.is_recurrent(),
+        store,
+        bpt,
+    });
+    // What the last load of this model kept, read back from disk: the tokens
+    // now, a state when a prompt goes on from it.
+    if let Some(Kept { keep, store: Some(st), .. }) = kept.as_mut() {
+        let t0 = Instant::now();
+        let entries = st.restore(|t| LlamaToken::new(t as i32));
+        if !entries.is_empty() {
+            eprintln!(
+                "llama-keep: {} conversation(s) read back from disk ({} tokens, {} MiB, {} ms)",
+                entries.len(),
+                entries.iter().map(|e| e.tokens.len()).sum::<usize>(),
+                entries.iter().map(|e| e.state.len() + e.points.iter().map(|p| p.state.len()).sum::<usize>()).sum::<usize>() >> 20,
+                t0.elapsed().as_millis()
+            );
+        }
+        for e in entries {
+            keep.restore(e.tokens, e.state, e.points, e.steer, e.used, e.tag, e.at);
+        }
+    }
 
     while let Ok(job) = rx.recv() {
         match job {
@@ -1704,8 +1761,174 @@ fn worker(
                 .map(|()| sink.buf.into_inner());
                 let _ = done.send(result);
             }
+            Job::Save { done } => {
+                let result = match kept.as_mut() {
+                    Some(k) if k.store.is_some() => save_kept(&mut dec, k, &cached, steer, media_cache.is_none()),
+                    _ => Ok("nothing kept".to_string()),
+                };
+                let _ = done.send(result);
+            }
+            Job::Forget { tags } => {
+                if let Some(k) = kept.as_mut() {
+                    let went = k.keep.forget(&tags);
+                    if went > 0 {
+                        eprintln!("llama-keep: {went} kept for a deleted conversation gone");
+                    }
+                }
+            }
         }
     }
+}
+
+/// Where a turn run only for its own sake goes.
+struct NoSink;
+
+impl EventSink for NoSink {
+    fn emit(&self, _ev: StreamEvent) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// A first turn through the model, its cache emptied after (see the call in
+/// `worker`). Returns what the cache takes per token, the difference one more
+/// token makes to the whole copy of it (0 when unknown).
+fn warm_up(model: &LlamaModel, dec: &mut Decoder, n_ctx: u32) -> usize {
+    let t0 = Instant::now();
+    let req: GenRequest = match serde_json::from_value(serde_json::json!({
+        "messages": [{ "role": "user", "content":
+            "The quick brown fox jumps over the lazy dog. 你好，今天天气怎么样？ fn add(a: i32, b: i32) -> i32 { a + b } Say hi." }],
+        "params": { "maxTokens": 4, "temperature": 0.0, "think": false },
+    })) {
+        Ok(r) => r,
+        Err(_) => return 0,
+    };
+    let (mut cached, mut steer, mut media) = (Vec::new(), 0.0f32, None);
+    let ok = run_turn(model, dec, &mut cached, &mut steer, None, &mut media, None, n_ctx, &req, &NoSink, &AtomicBool::new(false));
+    let mut bpt = 0;
+    if let (Ok(()), Some(&last)) = (&ok, cached.last()) {
+        let before = state_size(dec);
+        let mut batch = LlamaBatch::new(1, 1);
+        if batch.add(last, cached.len() as i32, &[0], true).is_ok() && dec.decode(&mut batch).is_ok() {
+            bpt = state_size(dec).saturating_sub(before);
+        }
+    }
+    dec.clear_kv_cache();
+    match ok {
+        Ok(()) => eprintln!("[llama] warmed up in {} ms ({} KiB a token)", t0.elapsed().as_millis(), bpt >> 10),
+        Err(e) => eprintln!("[llama] warm-up failed ({e:#})"),
+    }
+    bpt
+}
+
+fn file_stamp(p: &Path) -> String {
+    std::fs::metadata(p)
+        .map(|m| {
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            format!("{}:{t}", m.len())
+        })
+        .unwrap_or_default()
+}
+
+/// What a store saved by this engine holds states of: the model file as it
+/// is, and whether an MTP head's cache is in them.
+fn store_key(path: &str, mtp: bool) -> String {
+    format!("llama|{path}|{}|mtp={mtp}", file_stamp(Path::new(path)))
+}
+
+/// This engine binary: another build's states are not read.
+fn engine_id() -> String {
+    kvkeep::engine_id("llama", &std::env::current_exe().unwrap_or_default())
+}
+
+/// The model's and the head's contexts, read side by side.
+fn contexts<'d, 'm>(dec: &'d mut Decoder<'m>) -> (&'d LlamaContext<'m>, Option<&'d LlamaContext<'m>>) {
+    match dec {
+        Decoder::Plain(ctx) => (ctx, None),
+        Decoder::Speculative { spec, head } => {
+            let with_head = *head;
+            let draft: *const LlamaContext<'m> = spec.draft_context_mut();
+            // SAFETY: the decoder's two contexts, distinct objects, both only
+            // read for as long as `dec` stays borrowed.
+            (spec.target_context(), with_head.then(|| unsafe { &*draft }))
+        }
+    }
+}
+
+/// Where a whole copy of sequence 0 in `ctx` is written: in place, straight
+/// out of the cache.
+fn fill_from<'a>(ctx: &'a LlamaContext<'_>) -> kvkeep::Src<'a> {
+    let flags = LlamaStateSeqFlags::empty();
+    let size = ctx.state_seq_get_size_ext(0, flags);
+    kvkeep::Src::Fill(
+        size,
+        Box::new(move |buf: &mut [u8]| {
+            // SAFETY: `buf` holds the `size` bytes llama.cpp said the state takes.
+            let n = unsafe { ctx.state_seq_get_data_ext(buf.as_mut_ptr(), 0, flags) };
+            if n == buf.len() {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(format!("state copy wrote {n} bytes of {}", buf.len())))
+            }
+        }),
+    )
+}
+
+/// The conversation in the cache, to write: its state straight out of the
+/// caches, its points as they are kept.
+fn live_item<'a>(dec: &'a mut Decoder, keep: &'a kvkeep::Keep<LlamaToken, Saved>, tokens: &'a [LlamaToken], steer: f32) -> kvkeep::Item<'a, LlamaToken> {
+    let (model, head) = contexts(dec);
+    kvkeep::Item {
+        tokens,
+        model: fill_from(model),
+        head: head.map(fill_from),
+        points: keep.points.iter().map(|p| (p.n, kvkeep::Src::Part(&p.state.model))).collect(),
+        steer,
+        used: keep.now(),
+        tag: keep.tag.clone(),
+        at: kvkeep::wall_ms(),
+    }
+}
+
+fn aside_item(a: &kvkeep::Aside<LlamaToken, Saved>) -> kvkeep::Item<'_, LlamaToken> {
+    kvkeep::Item {
+        tokens: &a.tokens,
+        model: kvkeep::Src::Part(&a.state.model),
+        head: a.state.head.as_ref().map(kvkeep::Src::Part),
+        points: a.points.iter().map(|p| (p.n, kvkeep::Src::Part(&p.state.model))).collect(),
+        steer: a.steer,
+        used: a.used(),
+        tag: a.tag.clone(),
+        at: a.at,
+    }
+}
+
+fn to_u32(t: LlamaToken) -> u32 {
+    t.0 as u32
+}
+
+/// Save the conversation in the cache and those set aside to disk, the most
+/// recent first, as many as the store has room for; those on disk already
+/// stay where they are.
+fn save_kept(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32, text: bool) -> Result<String> {
+    let t0 = Instant::now();
+    let Kept { keep, store, .. } = k;
+    let Some(st) = store.as_mut() else { return Ok("no store".into()) };
+    let mut items = Vec::new();
+    if text && !keep.gone && cached.len() >= kvkeep::LOSE_MIN {
+        items.push(live_item(dec, keep, cached, steer));
+    }
+    let mut asides: Vec<_> = keep.asides().iter().collect();
+    asides.sort_by_key(|a| std::cmp::Reverse(a.used()));
+    items.extend(asides.into_iter().map(aside_item));
+    let r = st.save(items, to_u32).context("saving the kept conversations")?;
+    Ok(format!(
+        "saved {} conversation(s), {} already on disk, {} left out ({} MiB, {} ms)",
+        r.written,
+        r.kept,
+        r.left_out,
+        r.bytes >> 20,
+        t0.elapsed().as_millis()
+    ))
 }
 
 // ---- conversations set aside, points to go back to (see kvkeep) ----
@@ -1716,6 +1939,11 @@ struct Kept {
     /// The model's state cannot be cut back to an earlier position — a hybrid
     /// or recurrent model — so points are taken for it.
     stuck: bool,
+    /// Where a conversation goes when memory has no room for it, and what is
+    /// kept goes before the engine does. None: nothing on disk.
+    store: Option<kvkeep::Store>,
+    /// What the cache takes per token it holds (`warm_up`).
+    bpt: usize,
 }
 
 /// Points this far apart in a long read, as llama-server's checkpoint step.
@@ -1752,6 +1980,10 @@ const FREE_RESERVE: usize = 4 << 30;
 /// conversations (320 MB for 10 000 tokens on Qwen4 35B-A3B, 500 MB for
 /// 12 600 on a 4B one), not a dense 32B model's 2.6 GB for 10 000.
 fn aside_budget(held: usize) -> usize {
+    // CHATY_KEEP_MEM=0: nothing in memory, all on disk (to test that path).
+    if std::env::var("CHATY_KEEP_MEM").as_deref() == Ok("0") {
+        return 0;
+    }
     (held + free_bytes().saturating_sub(FREE_RESERVE) / 2).min(kvkeep::ASIDE_CAP)
 }
 
@@ -1811,23 +2043,9 @@ fn resume_len(model: &LlamaModel, held: &[LlamaToken], prompt: &[LlamaToken], n_
     (m, None)
 }
 
-/// A state copied out of the caches: the model's, and with an MTP head at
-/// work, the head's — its draft cache follows the model's position for
-/// position, and taken up without it the head would guess from another
-/// conversation. A point has only the model's recurrent part: the head's cache
-/// is attention alone, cut back with the model's.
-struct Saved {
-    model: kvkeep::Pages,
-    head: Option<kvkeep::Pages>,
-}
+use kvkeep::{Part, Saved};
 
-impl kvkeep::StateBytes for Saved {
-    fn byte_len(&self) -> usize {
-        self.model.byte_len() + self.head.as_ref().map_or(0, kvkeep::StateBytes::byte_len)
-    }
-}
-
-fn copy_ctx(ctx: &LlamaContext, flags: LlamaStateSeqFlags) -> Result<kvkeep::Pages> {
+fn copy_ctx(ctx: &LlamaContext, flags: LlamaStateSeqFlags) -> Result<Part> {
     let size = ctx.state_seq_get_size_ext(0, flags);
     let mut pages = kvkeep::Pages::new(size).with_context(|| format!("no memory for a {} MiB state", size >> 20))?;
     // SAFETY: `pages` holds the `size` bytes llama.cpp just said the state takes.
@@ -1835,13 +2053,15 @@ fn copy_ctx(ctx: &LlamaContext, flags: LlamaStateSeqFlags) -> Result<kvkeep::Pag
     if n != size {
         bail!("state copy wrote {n} bytes of {size}");
     }
-    Ok(pages)
+    Ok(Part::Mem(pages))
 }
 
-fn put_ctx(ctx: &mut LlamaContext, pages: &kvkeep::Pages, flags: LlamaStateSeqFlags) -> Result<()> {
-    // SAFETY: the bytes are a state llama.cpp wrote for this context, never
-    // anything else; its reader checks their shape.
-    if unsafe { ctx.state_seq_set_data_ext(pages.as_slice(), 0, flags) } {
+fn put_ctx(ctx: &mut LlamaContext, part: &Part, flags: LlamaStateSeqFlags) -> Result<()> {
+    let bytes = part.open().context("the state saved on disk")?;
+    // SAFETY: the bytes are a state llama.cpp wrote for this context — those
+    // read back from disk checked against their checksum — and its reader
+    // checks their shape.
+    if unsafe { ctx.state_seq_set_data_ext(bytes.as_slice(), 0, flags) } {
         Ok(())
     } else {
         bail!("state did not fit the cache")
@@ -1880,17 +2100,48 @@ fn put_state(dec: &mut Decoder, saved: &Saved, flags: LlamaStateSeqFlags) -> Res
     }
 }
 
-/// Copy the conversation in the cache aside. Its points go with it; the cache
-/// keeps those up to `keep_upto`. What it may take is worked out before the
-/// copy is made — after, the copy itself would count as memory in use.
+/// Set the conversation in the cache aside, its points with it; the cache
+/// keeps those up to `keep_upto`. In memory where there is room for a copy —
+/// worked out before it is made, as after the copy itself would count as
+/// memory in use — and otherwise on disk, written straight out of the cache:
+/// a Mac whose automatic context fills its memory has a gigabyte or so to
+/// spare, and a dense model's conversation takes more than that.
 fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32, keep_upto: usize) {
+    if k.keep.gone {
+        return; // its conversation was deleted
+    }
     let t0 = Instant::now();
     let log = std::env::var("CHATY_DUMP_REUSE").as_deref() == Ok("1");
     let size = state_size(dec);
     let free = free_bytes();
     let budget = aside_budget(k.keep.aside_bytes());
-    if size + kvkeep::points_bytes(&k.keep.points) > budget {
-        k.keep.drop_points_after(keep_upto);
+    let entry = size + kvkeep::points_bytes(&k.keep.points);
+    if entry <= budget {
+        // Room made by moving those set aside longest ago to disk, not by
+        // letting them go.
+        while k.keep.aside_bytes() + entry > budget && spill_oldest(k, log) {}
+        match copy_state(dec, LlamaStateSeqFlags::empty()) {
+            Ok(state) => {
+                let kept = k.keep.set_aside(cached.to_vec(), state, steer, keep_upto, budget);
+                if log {
+                    eprintln!(
+                        "llama-keep: set aside {} tokens ({} MiB, {} ms; free {} MiB, budget {} MiB){}",
+                        cached.len(),
+                        size >> 20,
+                        t0.elapsed().as_millis(),
+                        free >> 20,
+                        budget >> 20,
+                        if kept { "" } else { " — no room, dropped" }
+                    );
+                }
+            }
+            Err(e) => eprintln!("llama-keep: could not copy the cache ({e})"),
+        }
+        return;
+    }
+    let Kept { keep, store, .. } = k;
+    let Some(st) = store.as_mut() else {
+        keep.drop_points_after(keep_upto);
         if log {
             eprintln!(
                 "llama-keep: {} tokens not set aside ({} MiB; free {} MiB, budget {} MiB)",
@@ -1901,24 +2152,68 @@ fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32,
             );
         }
         return;
-    }
-    match copy_state(dec, LlamaStateSeqFlags::empty()) {
-        Ok(state) => {
-            let kept = k.keep.set_aside(cached.to_vec(), state, steer, keep_upto, budget);
+    };
+    let item = live_item(dec, keep, cached, steer);
+    let wanted = item.size();
+    match st.write(item, to_u32) {
+        Ok((state, points)) => {
+            keep.set_aside_on_disk(cached.to_vec(), state, points, steer, keep_upto);
+            fit_disk(keep, st, 0);
             if log {
                 eprintln!(
-                    "llama-keep: set aside {} tokens ({} MiB, {} ms; free {} MiB, budget {} MiB){}",
+                    "llama-keep: set aside {} tokens on disk ({} MiB, {} ms; free {} MiB, budget {} MiB)",
                     cached.len(),
-                    size >> 20,
+                    wanted >> 20,
                     t0.elapsed().as_millis(),
                     free >> 20,
-                    budget >> 20,
-                    if kept { "" } else { " — no room, dropped" }
+                    budget >> 20
                 );
             }
         }
-        Err(e) => eprintln!("llama-keep: could not copy the cache ({e})"),
+        Err(e) => {
+            keep.drop_points_after(keep_upto);
+            eprintln!("llama-keep: could not write the conversation to disk ({e})");
+        }
     }
+}
+
+/// What is set aside on disk, with `more` to come, fits the room the store
+/// has for this model: the oldest goes until it does.
+fn fit_disk(keep: &mut kvkeep::Keep<LlamaToken, Saved>, st: &kvkeep::Store, more: u64) {
+    let room = st.room(keep.aside_disk_bytes() as u64 + more);
+    while keep.aside_disk_bytes() as u64 + more > room && keep.drop_oldest_on_disk() {}
+}
+
+/// Memory is short: the conversation set aside in memory longest ago goes to
+/// disk, or with no store, goes. False if none was in memory.
+fn spill_oldest(k: &mut Kept, log: bool) -> bool {
+    let Kept { keep, store, .. } = k;
+    let mut wrote = 0u64;
+    let spilled = keep.spill_oldest(|a| {
+        let st = store.as_mut()?;
+        let item = aside_item(a);
+        wrote = item.size();
+        match st.write(item, to_u32) {
+            Ok(on_disk) => Some(on_disk),
+            Err(e) => {
+                eprintln!("llama-keep: could not write a conversation to disk ({e})");
+                None
+            }
+        }
+    });
+    if spilled {
+        if let Some(st) = store.as_ref() {
+            fit_disk(keep, st, 0);
+        }
+        if log {
+            if wrote > 0 {
+                eprintln!("llama-keep: memory short, moved a conversation to disk ({} MiB)", wrote >> 20);
+            } else {
+                eprintln!("llama-keep: memory short, dropped a conversation set aside");
+            }
+        }
+    }
+    spilled
 }
 
 /// Before the cache is cut back to `prefix` for this prompt: take up a
@@ -1942,12 +2237,11 @@ fn keep_before_cut(
     let n_prompt = tokens.len();
     let stuck = k.stuck;
     // Short of memory, what was set aside longest ago goes first.
-    while !k.keep.is_empty_aside() && free_bytes() < FREE_RESERVE {
-        k.keep.drop_oldest();
-        if log {
-            eprintln!("llama-keep: memory short, dropped a conversation set aside");
-        }
-    }
+    // Short of memory, what was set aside longest ago goes to disk first —
+    // reckoning with what this prompt will add to the cache: its pages are
+    // the cache's already, but only take memory as tokens are written to them.
+    let growth = n_prompt.saturating_sub(prefix) * k.bpt;
+    while free_bytes() < FREE_RESERVE + growth && spill_oldest(k, log) {}
     // How far the cache goes for this prompt — on a stuck model, only back to a point.
     let live = if prefix < cached.len() && stuck {
         kvkeep::point_at(&k.keep.points, prefix).map_or(0, |p| p.n)
@@ -1972,6 +2266,7 @@ fn keep_before_cut(
     }
     if let Some(i) = found {
         let a = k.keep.take_aside(i);
+        let from = if matches!(a.state.model, Part::Disk(_)) { " from disk" } else { "" };
         let t0 = Instant::now();
         dec.clear_kv_cache();
         cached.clear();
@@ -1992,7 +2287,7 @@ fn keep_before_cut(
         k.keep.points = a.points;
         prefix = m.min(tokens.len() - 1);
         if log {
-            eprintln!("llama-keep: took up {} tokens set aside, resuming at {prefix} ({} ms)", cached.len(), t0.elapsed().as_millis());
+            eprintln!("llama-keep: took up {} tokens set aside{from}, resuming at {prefix} ({} ms)", cached.len(), t0.elapsed().as_millis());
         }
     }
     // A stuck state cannot be cut back; go back to a point and cut the
@@ -2475,6 +2770,12 @@ fn run_turn(
             if prefix < cached.len() || !k.keep.is_empty_aside() {
                 prefix = keep_before_cut(model, dec, k, cached, &mut tokens, prefix, *steer, n_ctx, dump_reuse);
                 n_prompt = tokens.len();
+            }
+            // Whose the cache is now: this turn's, if it says; one that does
+            // not, going on from it, leaves it as it was.
+            if req.params.keep_tag.is_some() || prefix == 0 {
+                k.keep.tag.clone_from(&req.params.keep_tag);
+                k.keep.gone = false;
             }
         }
 
@@ -9706,7 +10007,7 @@ mod keep_e2e {
         let nt = crate::gpu::cpu_worker_threads() as i32;
         let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(n_ctx)).with_n_threads(nt).with_n_threads_batch(nt);
         let mut dec = Decoder::Plain(model.new_context(backend, params).expect("ctx"));
-        let mut kept = Kept { keep: kvkeep::Keep::default(), stuck: model.is_hybrid() || model.is_recurrent() };
+        let mut kept = Kept { keep: kvkeep::Keep::default(), stuck: model.is_hybrid() || model.is_recurrent(), store: None, bpt: 0 };
         let mut cached = Vec::new();
         let cancel = AtomicBool::new(false);
         let mut turn = |messages: &[ChatMessage]| -> (String, GenStats) {
@@ -9762,7 +10063,7 @@ mod point_stop_tests {
     use super::*;
 
     fn at(n: usize) -> kvkeep::Point<Saved> {
-        kvkeep::Point { n, state: std::rc::Rc::new(Saved { model: kvkeep::Pages::new(0).unwrap(), head: None }) }
+        kvkeep::Point { n, state: std::rc::Rc::new(Saved { model: Part::Mem(kvkeep::Pages::new(0).unwrap()), head: None }) }
     }
 
     #[test]

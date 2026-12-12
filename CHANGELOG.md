@@ -45,17 +45,25 @@
 
 ### Back where you were
 
-- **Going back to a conversation goes on from where it was.** The engine
-  held one conversation in memory: open another, come back, and the first
-  was read again from its start before a word of the reply — 22 seconds on
-  Qwen4 35B-A3B for a chat that opens on a 10,000-token document, two and a
-  half minutes on QwQ 32B, 17 seconds on Inkling 2 Mini (MLX) for one of
-  3,600. A conversation you leave now stays in memory as it was, as much as
-  memory spares, and coming back to it starts at once, speculative decoding
-  on or off: 0.2 seconds on Qwen4, under two on Inkling. A dense model's
-  takes more — 2.6 GB for 10,000 tokens on QwQ 32B — and is kept only where
-  that much is free. When memory runs short, the one left longest ago goes
-  first.
+- **Going back to a conversation goes on from where it was — after another
+  model, a reload or a restart too.** The engine held one conversation in
+  memory: open another, come back, and the first was read again from its
+  start before a word of the reply — 22 seconds on Qwen4 35B-A3B for a chat
+  that opens on a 10,000-token document, two and a half minutes on QwQ 32B,
+  17 seconds on Inkling 2 Mini (MLX) for one of 3,600 — and whatever
+  unloaded the model, another model, a setting that reloads it or quitting,
+  lost all of it. A conversation you leave, in chat or in Code, is now kept
+  as it was: in memory as much as memory spares, on disk past that, and on
+  disk when the model goes. Coming back to it starts at once, speculative
+  decoding on or off: 0.2 seconds on Qwen4, under two on Inkling; back on
+  Qwen4 from another model, 0.4 seconds, and on Inkling 2 seconds instead of
+  19. When memory runs short, what was left longest ago goes to disk; the
+  disk holds at most 20 GB of it, never more than half the free space, and
+  the model used longest ago goes first. Deleting a conversation or a Code
+  session deletes what is kept of it, in memory and on disk.
+- **The model menu says where a conversation's cache is.** Open it on a
+  conversation or a Code session, and a model that still holds its cache
+  says *cached*: switch to it, and it goes on without being read again.
 - **Regenerating an answer or editing a question reads only that turn
   again.** On models that read in a way that can't be wound back — Qwen3.5,
   3.6, 3.8 and 4, Inkling 2 — either one read the whole conversation again.
@@ -122,6 +130,13 @@
   does, in Settings, follows the app's language — the Chinese app showed
   six in English, the English app one in Chinese — and a description its
   row cuts short shows whole on hover.
+- **Titles that are titles.** With thinking off, Inkling 2 works a short
+  answer out in one block of text and gives it in the next; a new
+  conversation's title, a web search's query and a long conversation's
+  summary took the first, so a chat about the Silk Road was named "用户要求
+  用不超过12个汉字的简短短语概括这条消息". They take the answer now, in chat
+  and in Code; and a Code session's summary no longer keeps the model's
+  own markup.
 - **New conversations suggest something new.** Four ideas are drawn from
   twenty-six, each of a different kind — explain, write, code, plan, think,
   learn — drawn again for each new conversation, with **Other ideas** for

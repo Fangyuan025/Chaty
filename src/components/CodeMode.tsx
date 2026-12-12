@@ -80,6 +80,7 @@ import {
   type ModelInfo,
   generate,
   exportTextFile,
+  setCodeSessionInView,
 } from "../lib/ipc";
 import { buildCodeTrace } from "../lib/codeTrace";
 import {
@@ -1128,6 +1129,8 @@ export function CodeMode({
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
   const [sid, setSid] = useState<string>(() => uid());
+  // The model menu says which model still holds this session's cache.
+  useEffect(() => setCodeSessionInView(sid), [sid]);
   /** The session on screen, for callbacks that outlive a render: a run's
    *  numbers belong to the session it started in, not whichever is open. */
   const sidRef = useRef(sid);
