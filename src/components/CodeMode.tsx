@@ -1819,6 +1819,7 @@ export function CodeMode({
     if (!autoTitle || !model) return;
     try {
       let acc = "";
+      let cut = false;
       await generate(
         {
           messages: [
@@ -1844,9 +1845,12 @@ export function CodeMode({
         },
         (ev) => {
           if (ev.type === "token") acc += ev.text;
+          if (ev.type === "done") cut = ev.stats.stopReason === "length";
         },
       );
-      const title = cleanTitle(acc);
+      // Cut off at the token limit, the title was never given (see App's
+      // makeTitle).
+      const title = cut ? "" : cleanTitle(acc);
       // The session may have been deleted while the title generated —
       // saving then would resurrect it. Switched away from, it is saved from
       // its turn's own record.

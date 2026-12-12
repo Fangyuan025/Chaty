@@ -2071,6 +2071,7 @@ export default function App() {
     if (!settings.autoTitle) return;
     try {
       let acc = "";
+      let cut = false;
       await generate(
         {
           messages: [
@@ -2090,9 +2091,14 @@ export default function App() {
         },
         (ev) => {
           if (ev.type === "token") acc += ev.text;
+          if (ev.type === "done") cut = ev.stats.stopReason === "length";
         },
       );
-      const title = cleanTitle(acc);
+      // A title is a few words: one cut off at the token limit was never
+      // given — the model was still working it out (Inkling 2, thinking off,
+      // counted characters in its text until the limit) — and the
+      // conversation keeps the title its first message gave it.
+      const title = cut ? "" : cleanTitle(acc);
       if (title) {
         await renameConversation(convId, title);
         await refreshConversations();
@@ -2337,6 +2343,7 @@ export default function App() {
         .map((m) => `${m.role === "user" ? "用户" : "助手"}: ${stripThink(m.content).slice(0, 240)}`)
         .join("\n");
       let acc = "";
+      let cut = false;
       await generate(
         {
           messages: [
@@ -2356,9 +2363,11 @@ export default function App() {
         },
         (ev) => {
           if (ev.type === "token") acc += ev.text;
+          if (ev.type === "done") cut = ev.stats.stopReason === "length";
         },
       );
-      return cleanQuery(acc) || latest;
+      // As a title: a query cut off at the token limit was never given.
+      return (cut ? "" : cleanQuery(acc)) || latest;
     } catch {
       return latest;
     }
