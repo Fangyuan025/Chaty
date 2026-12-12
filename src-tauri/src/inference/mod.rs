@@ -1042,6 +1042,11 @@ pub trait InferenceBackend: Send + Sync {
     /// These conversations and Code sessions were deleted: what the engine
     /// keeps of them, in memory and on disk, goes. Does not wait.
     fn forget_kept(&self, _tags: &[String]) {}
+    /// Settings → Model → Cache: what is kept goes to disk from now on
+    /// (`on`), in this model's folder emptied first, or stays in memory; what
+    /// the engine has on disk goes either way, its folder with it. Does not
+    /// wait.
+    fn set_keep_disk(&self, _on: bool) {}
     /// Short identifier for telemetry / UI ("mock", "llama.cpp", …).
     fn name(&self) -> &str;
 

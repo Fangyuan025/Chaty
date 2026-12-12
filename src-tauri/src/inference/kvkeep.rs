@@ -633,6 +633,33 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
         }
         went
     }
+
+    /// What is kept no longer goes to disk, or starts over there: a
+    /// conversation set aside on disk goes, its files with it, and a point of
+    /// the cache's that is on disk. How many conversations went.
+    pub fn drop_disk(&mut self) -> usize
+    where
+        S: StateBytes,
+    {
+        let on_disk = |state: &S, points: &[Point<S>]| state.disk_len() > 0 || points.iter().any(|p| p.state.disk_len() > 0);
+        let before = self.aside.len();
+        self.aside.retain(|a| {
+            let goes = on_disk(&a.state, &a.points);
+            if goes {
+                a.state.release();
+                a.points.iter().for_each(|p| p.state.release());
+            }
+            !goes
+        });
+        self.points.retain(|p| {
+            let goes = p.state.disk_len() > 0;
+            if goes {
+                p.state.release();
+            }
+            !goes
+        });
+        before - self.aside.len()
+    }
 }
 
 // ---- on disk -----------------------------------------------------------
@@ -650,13 +677,62 @@ const FORMAT: u32 = 2;
 /// The folder the store is in: the app's cache folder, given to the engine
 /// with each load. None: nothing is kept past the engine, nor on disk.
 static STORE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Settings → Model → Cache: what is kept goes to disk (the default) or
+/// stays in memory, gone with the model.
+static DISK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub fn set_store_dir(dir: Option<PathBuf>) {
     *STORE_DIR.lock().unwrap() = dir;
 }
 
+/// Where what is kept goes on disk; `None` while it is kept in memory only.
 pub fn store_dir() -> Option<PathBuf> {
+    disk_on().then(store_root).flatten()
+}
+
+/// The store's folder, whether or not anything goes there now.
+pub fn store_root() -> Option<PathBuf> {
     STORE_DIR.lock().unwrap().clone()
+}
+
+pub fn set_disk_on(on: bool) {
+    DISK_ON.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn disk_on() -> bool {
+    DISK_ON.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// What every model's folder in `root` takes, in bytes.
+/// Its conversations only: a folder whose manifest lists none takes nothing.
+pub fn usage(root: &Path) -> u64 {
+    let held = |dir: PathBuf| -> u64 {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name() != MANIFEST)
+            .filter_map(|e| e.metadata().ok())
+            .map(|m| m.len())
+            .sum()
+    };
+    std::fs::read_dir(root).into_iter().flatten().flatten().map(|d| held(d.path())).sum()
+}
+
+/// Every model's folder in `root` deleted but `except`, the loaded model's,
+/// which its engine deletes itself, in turn with what it writes there.
+pub fn clear_except(root: &Path, except: Option<&Path>) {
+    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let dir = d.path();
+        if except.is_some_and(|x| x.file_name() == dir.file_name()) {
+            continue;
+        }
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        } else {
+            let _ = std::fs::remove_file(&dir);
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -1564,6 +1640,54 @@ mod tests {
         for d in &dirs[..2] {
             assert_eq!(std::fs::read_dir(d).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "kv")).count(), 1);
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Settings → Cache off, or cleared: what is set aside on disk goes, its
+    /// files with it, what is set aside in memory stays; every model's
+    /// folder goes but the loaded one's, which its engine deletes itself.
+    #[test]
+    fn off_disk_what_is_there_goes() {
+        let root = tmp("diskoff");
+        let tokens: Vec<u32> = (0..300).collect();
+        let x = mem(&pattern(60_000, 6));
+        let item = |tag: &str| Item {
+            tokens: &tokens,
+            model: Src::Part(&x),
+            head: None,
+            points: vec![],
+            steer: 0.0,
+            used: 1,
+            tag: Some(tag.into()),
+            at: 0,
+        };
+        let mut a = Store::new(root.clone(), "A".into(), "llama", "llama:1".into(), "A".into());
+        a.save(vec![item("x")], |t| t).unwrap();
+        let mut b = Store::new(root.clone(), "B".into(), "llama", "llama:1".into(), "B".into());
+        b.save(vec![item("y")], |t| t).unwrap();
+        assert!(usage(&root) >= 120_000);
+        let only_manifests = tmp("diskoff-manifests");
+        Store::new(only_manifests.clone(), "C".into(), "llama", "llama:1".into(), "C".into()).save(vec![], |t: u32| t).unwrap();
+        assert!(std::fs::read_dir(&only_manifests).unwrap().count() > 0);
+        assert_eq!(usage(&only_manifests), 0);
+        let _ = std::fs::remove_dir_all(&only_manifests);
+
+        let mut keep: Keep<u32, Saved> = Keep::default();
+        for e in a.restore(|t: u32| t) {
+            keep.restore(e.tokens, e.state, e.points, e.steer, e.used, e.tag, e.at);
+        }
+        let in_memory = Saved { model: mem(&pattern(1_000, 7)), head: None };
+        assert!(keep.set_aside((0..280).rev().collect(), in_memory, 0.0, 0, usize::MAX));
+        assert_eq!(keep.asides().len(), 2);
+        assert_eq!(keep.drop_disk(), 1);
+        assert_eq!(keep.asides().len(), 1);
+        assert_eq!(keep.asides()[0].state.disk_len(), 0);
+
+        clear_except(&root, Some(a.dir()));
+        let left: Vec<PathBuf> = std::fs::read_dir(&root).unwrap().flatten().map(|d| d.path()).collect();
+        assert_eq!(left, [a.dir().to_path_buf()]);
+        clear_except(&root, None);
+        assert_eq!(usage(&root), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 

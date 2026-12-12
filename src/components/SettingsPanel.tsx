@@ -30,6 +30,10 @@ import {
   openVoiceModelsDir,
   synthesize,
   type UpdateInfo,
+  keepDiskGet,
+  keepDiskSet,
+  keepDiskClear,
+  type KeepDiskState,
 } from "../lib/ipc";
 import { open as openDialog } from "../lib/dialog";
 import { decodeAudio, playAudio, primeAudioPlayback } from "../lib/audio";
@@ -859,6 +863,20 @@ export function SettingsPanel({
     if (open && (cat === "model" || cat === "imageModel" || cat === "musicModel")) refreshModelsRoot();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, cat]);
+
+  // ---- What is kept of conversations on disk (Model → Cache) ----
+  const [keepDisk, setKeepDisk] = useState<KeepDiskState | null>(null);
+  const refreshKeepDisk = () => void keepDiskGet().then(setKeepDisk).catch(() => {});
+  useEffect(() => {
+    if (open && cat === "model") refreshKeepDisk();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, cat]);
+  /** After a change: the loaded model's engine empties its own folder once
+   *  what it is doing is done, so the size is read again a moment later. */
+  const keepDiskChanged = () => {
+    refreshKeepDisk();
+    setTimeout(refreshKeepDisk, 800);
+  };
 
   // The studio's "more settings" link opens straight onto its category; and a
   // model switch that takes a category away lands back on General.
@@ -1727,6 +1745,28 @@ export function SettingsPanel({
                   {reloading ? "…" : reloadHeld ? t("busyReload") : t("reloadApply")}
                 </button>
               )}
+              <div className="settings-section">{t("secCache")}</div>
+              <SetRow label={t("keepDisk")} hint={t("keepDiskHint")}>
+                <Switch
+                  on={keepDisk?.on ?? true}
+                  disabled={!keepDisk}
+                  onToggle={() => {
+                    const on = !(keepDisk?.on ?? true);
+                    setKeepDisk((k) => (k ? { ...k, on } : k));
+                    void keepDiskSet(on).then(keepDiskChanged).catch(console.error);
+                  }}
+                />
+              </SetRow>
+              <SetRow label={t("keepDiskSize")} hint={keepDisk && keepDisk.bytes > 0 ? fmtBytes(keepDisk.bytes) : t("keepDiskEmpty")}>
+                <button
+                  type="button"
+                  className="data-btn"
+                  disabled={!keepDisk || keepDisk.bytes <= 0}
+                  onClick={() => void keepDiskClear().then(keepDiskChanged).catch(console.error)}
+                >
+                  {t("keepDiskClear")}
+                </button>
+              </SetRow>
               <div className="settings-section">{t("secLibrary")}</div>
               {modelLibraryRows}
             </>

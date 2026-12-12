@@ -339,6 +339,32 @@ pub struct MlxEngine {
     jobs: Sender<Job>,
     child: Arc<Mutex<Option<Child>>>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
+    /// This model's folder in the store, as the sidecar is told it.
+    keep: Option<KeepSpec>,
+}
+
+/// What names a model's folder in the store of what is kept (kvkeep.rs).
+struct KeepSpec {
+    root: std::path::PathBuf,
+    key: String,
+    engine: String,
+    model: String,
+}
+
+impl KeepSpec {
+    fn store(&self) -> super::kvkeep::Store {
+        super::kvkeep::Store::new(self.root.clone(), self.key.clone(), "mlx", self.engine.clone(), self.model.clone())
+    }
+
+    /// The sidecar's `keepDir`… fields: the folder, and the room it has.
+    fn fields(&self, cmd: &mut serde_json::Value) {
+        let st = self.store();
+        cmd["keepDir"] = json!(st.dir());
+        cmd["keepKey"] = json!(self.key);
+        cmd["keepEngine"] = json!(self.engine);
+        cmd["keepModel"] = json!(self.model);
+        cmd["keepRoom"] = json!(st.room(0));
+    }
 }
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -455,19 +481,16 @@ impl MlxEngine {
         // has there: the sidecar reads back what its last load saved, and
         // writes there what memory has no room for (kvkeep.rs, KeepStore.swift).
         let mut load = json!({ "cmd": "load", "path": dir, "nCtx": n_ctx, "ctxKnown": n_ctx_known, "speculative": speculative });
-        let mut keep_dir = None;
-        if let Some(root) = super::kvkeep::store_dir() {
-            let key = format!("mlx|{dir}|{}|mtp={speculative}", super::kvkeep::dir_stamp(&dir_path));
-            let engine = super::kvkeep::engine_id("mlx", sidecar);
-            let st = super::kvkeep::Store::new(root, key.clone(), "mlx", engine.clone(), dir.to_string());
-            let room = st.room(0);
-            load["keepDir"] = json!(st.dir());
-            keep_dir = Some(st.dir().to_string_lossy().into_owned());
-            load["keepKey"] = json!(key);
-            load["keepEngine"] = json!(engine);
-            load["keepModel"] = json!(dir);
-            load["keepRoom"] = json!(room);
+        let keep = super::kvkeep::store_root().map(|root| KeepSpec {
+            root,
+            key: format!("mlx|{dir}|{}|mtp={speculative}", super::kvkeep::dir_stamp(&dir_path)),
+            engine: super::kvkeep::engine_id("mlx", sidecar),
+            model: dir.to_string(),
+        });
+        if let Some(k) = keep.as_ref().filter(|_| super::kvkeep::disk_on()) {
+            k.fields(&mut load);
         }
+        let keep_dir = keep.as_ref().map(|k| k.store().dir().to_string_lossy().into_owned());
         writeln!(stdin_pipe, "{load}")?;
         stdin_pipe.flush()?;
 
@@ -603,7 +626,7 @@ impl MlxEngine {
             );
             std::thread::spawn(move || actor(jobs_rx, line_rx, stdin, vision_cap));
         }
-        Ok((Self { jobs: jobs_tx, child, stdin }, info))
+        Ok((Self { jobs: jobs_tx, child, stdin, keep }, info))
     }
 
     /// Ask the sidecar to save what it keeps and go, and wait for it to — a
@@ -706,6 +729,15 @@ impl InferenceBackend for MlxEngine {
 
     fn forget_kept(&self, tags: &[String]) {
         let _ = send_cmd(&self.stdin, &json!({ "cmd": "forget", "tags": tags }));
+    }
+
+    fn set_keep_disk(&self, on: bool) {
+        // Without the folder's fields the sidecar keeps nothing on disk.
+        let mut cmd = json!({ "cmd": "keepDisk" });
+        if let Some(k) = self.keep.as_ref().filter(|_| on) {
+            k.fields(&mut cmd);
+        }
+        let _ = send_cmd(&self.stdin, &cmd);
     }
 
     async fn generate(

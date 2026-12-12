@@ -1803,6 +1803,27 @@ export async function keptCaches(): Promise<KeptCache[]> {
   return await invoke<KeptCache[]>("kept_caches");
 }
 
+/** Settings → Model → Cache: whether what is kept of conversations and Code
+ *  sessions goes to disk, and the bytes it takes there. */
+export interface KeepDiskState {
+  on: boolean;
+  bytes: number;
+}
+
+export async function keepDiskGet(): Promise<KeepDiskState> {
+  return await invoke<KeepDiskState>("keep_disk_get");
+}
+
+/** Off, what is on disk goes. */
+export async function keepDiskSet(on: boolean): Promise<void> {
+  await invoke("keep_disk_set", { on });
+}
+
+/** What is on disk goes; what the loaded model holds in memory stays. */
+export async function keepDiskClear(): Promise<void> {
+  await invoke("keep_disk_clear");
+}
+
 /** The Code session in view, for the model menu (CodeMode sets it). */
 let codeSessionInView = "";
 export function setCodeSessionInView(sid: string) {

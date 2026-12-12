@@ -84,6 +84,8 @@ pub async fn load_model(
         )
     })?;
     crate::inference::LOAD_CANCELLED.store(false, Ordering::SeqCst);
+    // Whether what is kept goes to disk, as the engine is told it at load.
+    let disk_at_load = crate::inference::kvkeep::disk_on();
     // Stored paths from before the folder-layout migration point at
     // `models/Foo.gguf`; the file now lives at `models/Foo/Foo.gguf`. Follow
     // it transparently — the returned ModelInfo carries the new path, which
@@ -393,6 +395,11 @@ pub async fn load_model(
             info.size_mb = Some(mb);
         }
     }
+    // Switched in Settings while the model loaded: the engine goes as the
+    // switch is now.
+    if crate::inference::kvkeep::disk_on() != disk_at_load {
+        backend.set_keep_disk(crate::inference::kvkeep::disk_on());
+    }
     *state.engine.write().await = Some(backend);
     *state.model.write().await = Some(info.clone());
     state.went_on.lock().unwrap().clear();
@@ -476,6 +483,76 @@ async fn drop_other_models_caches(state: &AppState, request: &GenRequest) {
             eprintln!("keep: {went} kept by another model for this conversation gone");
         }
     });
+}
+
+/// Settings → Model → Cache: whether what is kept of conversations and Code
+/// sessions goes to disk, and what it takes there.
+#[derive(Serialize)]
+pub struct KeepDiskState {
+    on: bool,
+    bytes: u64,
+}
+
+fn keep_disk_file() -> PathBuf {
+    crate::errlog::chaty_data_dir().join("keep-disk")
+}
+
+/// At launch, before a model loads: the switch as it was last set (on, if it
+/// never was).
+pub fn load_keep_disk() {
+    let off = std::fs::read_to_string(keep_disk_file()).is_ok_and(|s| s.trim() == "0");
+    crate::inference::kvkeep::set_disk_on(!off);
+}
+
+#[tauri::command]
+pub async fn keep_disk_get() -> KeepDiskState {
+    let on = crate::inference::kvkeep::disk_on();
+    let bytes = match crate::inference::kvkeep::store_root() {
+        Some(root) => tokio::task::spawn_blocking(move || crate::inference::kvkeep::usage(&root)).await.unwrap_or(0),
+        None => 0,
+    };
+    KeepDiskState { on, bytes }
+}
+
+/// Keep on disk or not. Off, what is there goes: the loaded engine stops
+/// writing there and deletes its own folder, the app every other model's.
+#[tauri::command]
+pub async fn keep_disk_set(state: State<'_, AppState>, on: bool) -> Result<(), String> {
+    crate::inference::kvkeep::set_disk_on(on);
+    let file = keep_disk_file();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&file, if on { "1" } else { "0" }).map_err(|e| e.to_string())?;
+    if let Some(e) = state.backend().await {
+        e.set_keep_disk(on);
+    }
+    if !on {
+        clear_kept_on_disk(&state).await;
+    }
+    Ok(())
+}
+
+/// What is kept on disk goes, every model's; what the loaded model holds in
+/// memory stays, and goes to disk again when it unloads.
+#[tauri::command]
+pub async fn keep_disk_clear(state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(e) = state.backend().await {
+        e.set_keep_disk(crate::inference::kvkeep::disk_on());
+    }
+    clear_kept_on_disk(&state).await;
+    Ok(())
+}
+
+/// Every model's folder but the loaded one's, which its engine deletes in
+/// turn with what it writes there (`set_keep_disk`).
+async fn clear_kept_on_disk(state: &AppState) {
+    let Some(root) = crate::inference::kvkeep::store_root() else { return };
+    let own = match state.backend().await {
+        Some(_) => state.model.read().await.as_ref().and_then(|m| m.keep_dir.clone()).map(PathBuf::from),
+        None => None,
+    };
+    let _ = tokio::task::spawn_blocking(move || crate::inference::kvkeep::clear_except(&root, own.as_deref())).await;
 }
 
 /// Conversations or Code sessions were deleted: what the loaded engine keeps

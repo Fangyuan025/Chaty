@@ -139,6 +139,18 @@ async fn dispatch(cmd: &str, args: Value, id: u64) {
             }
             Ok(json!(null))
         }
+        // As Settings → Model → Cache: whether the loaded engine keeps on
+        // disk; off, what it has there goes.
+        "keep_disk" => match b_arg(&args, "on") {
+            Some(on) => {
+                chaty_lib::inference::kvkeep::set_disk_on(on);
+                if let Some(e) = engine_slot().lock().unwrap().clone() {
+                    e.set_keep_disk(on);
+                }
+                Ok(json!(null))
+            }
+            None => Err("missing arg: on".into()),
+        },
         "generate" => {
             let engine = engine_slot().lock().unwrap().clone();
             let Some(engine) = engine else {

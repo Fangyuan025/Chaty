@@ -671,6 +671,9 @@ enum Job {
     Save { done: std::sync::mpsc::Sender<Result<String>> },
     /// Conversations and Code sessions deleted: what is kept of them goes.
     Forget { tags: Vec<String> },
+    /// What is kept no longer goes to disk (`None`), or starts over there:
+    /// what is on disk goes, the folder with it.
+    KeepDisk { store: Option<kvkeep::Store> },
 }
 
 /// In-process sink that concatenates streamed token text (the non-IPC analogue
@@ -694,6 +697,10 @@ pub struct LlamaEngine {
     /// `None` after `unload()` — the worker is gone and generation must fail.
     tx: Mutex<Option<Sender<Job>>>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The model's path, and whether the MTP head's cache is kept with its
+    /// own: what its folder in the store is (`store_key`).
+    path: String,
+    mtp: bool,
 }
 
 impl LlamaEngine {
@@ -1173,7 +1180,7 @@ impl LlamaEngine {
         let info = ModelInfo {
             name,
             path: path.to_string(),
-            keep_dir: kvkeep::store_dir().map(|root| kvkeep::folder(&root, &store_key(path, mtp)).to_string_lossy().into_owned()),
+            keep_dir: kvkeep::store_root().map(|root| kvkeep::folder(&root, &store_key(path, mtp)).to_string_lossy().into_owned()),
             backend: "llama.cpp".to_string(),
             loaded: true,
             arch: (!arch.is_empty()).then(|| arch.clone()),
@@ -1225,6 +1232,8 @@ impl LlamaEngine {
             Self {
                 tx: Mutex::new(Some(tx)),
                 worker: Mutex::new(Some(handle)),
+                path: path.to_string(),
+                mtp,
             },
             info,
         ))
@@ -1323,6 +1332,10 @@ impl InferenceBackend for LlamaEngine {
     fn forget_kept(&self, tags: &[String]) {
         self.forget(tags.to_vec());
     }
+
+    fn set_keep_disk(&self, on: bool) {
+        self.keep_disk(on);
+    }
 }
 
 impl LlamaEngine {
@@ -1339,6 +1352,19 @@ impl LlamaEngine {
     pub fn forget(&self, tags: Vec<String>) {
         if let Some(tx) = self.tx.lock().unwrap().clone() {
             let _ = tx.send(Job::Forget { tags });
+        }
+    }
+
+    /// What is kept goes to disk from now on (`on`), in a folder emptied
+    /// first, or stays in memory; what is on disk goes either way. Once the
+    /// job in hand is done.
+    pub fn keep_disk(&self, on: bool) {
+        let store = on
+            .then(kvkeep::store_root)
+            .flatten()
+            .map(|root| kvkeep::Store::new(root, store_key(&self.path, self.mtp), "llama", engine_id(), self.path.clone()));
+        if let Some(tx) = self.tx.lock().unwrap().clone() {
+            let _ = tx.send(Job::KeepDisk { store });
         }
     }
 
@@ -1775,6 +1801,21 @@ fn worker(
                     if went > 0 {
                         eprintln!("llama-keep: {went} kept for a deleted conversation gone");
                     }
+                }
+            }
+            Job::KeepDisk { store } => {
+                if let Some(k) = kept.as_mut() {
+                    let went = k.keep.drop_disk();
+                    // This model's folder, as it was and as it is to be: the
+                    // two are one unless the store was off.
+                    for dir in k.store.take().iter().chain(store.iter()).map(|s| s.dir().to_path_buf()) {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    eprintln!(
+                        "llama-keep: {} on disk, {went} conversation(s) on disk gone",
+                        if store.is_some() { "kept" } else { "not kept" }
+                    );
+                    k.store = store;
                 }
             }
         }

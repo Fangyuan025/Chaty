@@ -4090,7 +4090,7 @@ html[data-motion="reduce"] .sw.quick {
   cursor: pointer;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
-.data-btn:hover {
+.data-btn:hover:not(:disabled) {
   background: var(--surface-2);
 }
 .data-btn.danger {
@@ -9988,13 +9988,14 @@ html[data-motion="reduce"] .prefill-label {
 }
 .confirm-cancel:hover,
 .cm-deny:hover,
-.data-btn:hover,
+.data-btn:hover:not(:disabled),
 .settings-reset:hover,
 .settings-reload:hover:not(:disabled),
 .preset-add button:hover:not(:disabled) {
   background: var(--surface-2);
   border-color: var(--border-strong);
 }
+.data-btn:disabled,
 .preset-add button:disabled,
 .settings-reload:disabled {
   opacity: 0.45;

@@ -2108,6 +2108,20 @@ final class Engine: @unchecked Sendable {
         return went
     }
 
+    /// Settings → Model → Cache: what is kept goes to `next`'s folder from
+    /// now on, emptied first, or (nil) stays in memory; what is on disk goes
+    /// either way — the conversations set aside there, and the folder. How
+    /// many conversations went.
+    func setKeepDisk(_ next: KeepStore?) -> Int {
+        let before = asides.count
+        asides.removeAll { $0.disk != nil }
+        for dir in [store?.dir, next?.dir].compactMap({ $0 }) {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        store = next
+        return before - asides.count
+    }
+
     func saveKept() -> String {
         guard let store else { return "no store" }
         let t0 = Date()
@@ -4439,6 +4453,22 @@ struct ChatyMLX {
                     await generation?.value  // one at a time
                     generation = Task {
                         await engine.generate(messages: messages, params: params)
+                    }
+                case "keepDisk":
+                    // After what is generating: the folder goes in turn with
+                    // what is written to it. Without its fields, nothing is
+                    // kept on disk.
+                    let dir = cmd.keepDir, key = cmd.keepKey, id = cmd.keepEngine
+                    let model = cmd.keepModel ?? "", room = cmd.keepRoom ?? 0
+                    let before = generation
+                    generation = Task {
+                        await before?.value
+                        var next: KeepStore?
+                        if let dir, let key, let id, ProcessInfo.processInfo.environment["CHATY_KEEP"] != "0" {
+                            next = KeepStore(dir: URL(fileURLWithPath: dir), key: key, engine: id, model: model, room: room)
+                        }
+                        let went = engine.setKeepDisk(next)
+                        log("keep: \(next == nil ? "not kept" : "kept") on disk, \(went) conversation(s) on disk gone")
                     }
                 case "forget":
                     // After what is generating, before what comes next.

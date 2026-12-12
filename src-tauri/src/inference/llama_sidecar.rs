@@ -9,7 +9,7 @@
 //! The protocol is JSON lines, one object each way per line. Commands carry
 //! the UI language (`lang`), so what the engine says follows it.
 //!
-//!   → {"cmd":"load","path","gpuLayers","nCtx","nCtxKnown"?,"speculative","keepDir"?}
+//!   → {"cmd":"load","path","gpuLayers","nCtx","nCtxKnown"?,"speculative","keepDir"?,"keepOn"?}
 //!       ← {"event":"progress","frac"}…  {"event":"loaded","info":ModelInfo} | {"event":"error","message","unknownArch"?}
 //!   → {"cmd":"generate","id","req":GenRequest}   ← {"event":"ev","id","data":StreamEvent}… {"event":"end","id","error"?}
 //!   → {"cmd":"collect","id","req":GenRequest}    ← {"event":"end","id","text"|"error"}
@@ -17,6 +17,7 @@
 //!   → {"cmd":"embed_load","path"}                ← {"event":"embed_ready"} | {"event":"error","message"}
 //!   → {"cmd":"embed","id","texts"}               ← {"event":"embedded","id","vectors":[base64 f32 LE]} | {"event":"end","id","error"}
 //!   → {"cmd":"forget","tags"}                    (what is kept of these conversations goes)
+//!   → {"cmd":"keepDisk","on"}                    (what is kept goes to disk, or not; what is there goes)
 //!   → {"cmd":"quit","save"?}                     (save: what is kept goes to keepDir first)
 //!
 //! It starts with {"event":"ready","protocol":PROTOCOL}. A closed stdin ends it.
@@ -317,7 +318,7 @@ impl LlamaSidecar {
         let (proc, control) = Proc::spawn(exe)?;
         proc.send(json!({
             "cmd": "load", "path": path, "gpuLayers": gpu_pref, "nCtx": n_ctx_pref, "nCtxKnown": n_ctx_known,
-            "speculative": speculative, "keepDir": super::kvkeep::store_dir(),
+            "speculative": speculative, "keepDir": super::kvkeep::store_root(), "keepOn": super::kvkeep::disk_on(),
         }))?;
         let deadline = Instant::now() + LOAD_TIMEOUT;
         loop {
@@ -417,6 +418,10 @@ impl InferenceBackend for LlamaSidecar {
 
     fn forget_kept(&self, tags: &[String]) {
         let _ = self.proc.send(json!({ "cmd": "forget", "tags": tags }));
+    }
+
+    fn set_keep_disk(&self, on: bool) {
+        let _ = self.proc.send(json!({ "cmd": "keepDisk", "on": on }));
     }
 
     async fn generate(&self, req: GenRequest, sink: Channel<StreamEvent>, cancel: Arc<AtomicBool>) -> Result<()> {
@@ -590,6 +595,7 @@ pub fn serve() -> ! {
                     let n_ctx_known = cmd["nCtxKnown"].as_u64().map(|n| n as u32);
                     let speculative = cmd["speculative"].as_bool().unwrap_or(false);
                     super::kvkeep::set_store_dir(cmd["keepDir"].as_str().filter(|d| !d.is_empty()).map(PathBuf::from));
+                    super::kvkeep::set_disk_on(cmd["keepOn"].as_bool().unwrap_or(true));
                     let last = Mutex::new(-1.0f32);
                     let tick = out.clone();
                     let progress = Arc::new(move |f: f32| {
@@ -688,6 +694,13 @@ pub fn serve() -> ! {
                 let tags: Vec<String> = serde_json::from_value(cmd["tags"].clone()).unwrap_or_default();
                 if let Some(e) = engine.lock().unwrap().clone() {
                     e.forget(tags);
+                }
+            }
+            "keepDisk" => {
+                let on = cmd["on"].as_bool().unwrap_or(true);
+                super::kvkeep::set_disk_on(on);
+                if let Some(e) = engine.lock().unwrap().clone() {
+                    e.keep_disk(on);
                 }
             }
             "quit" => {

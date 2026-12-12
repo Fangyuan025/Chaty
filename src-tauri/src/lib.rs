@@ -443,6 +443,7 @@ pub fn run() {
             if let Ok(cache) = app.path().app_cache_dir() {
                 inference::kvkeep::set_store_dir(Some(cache.join("kv")));
             }
+            commands::load_keep_disk();
 
             // ---- conversation database ----
             let dir = app.path().app_data_dir()?;
@@ -610,6 +611,9 @@ pub fn run() {
             errlog::open_error_log,
             commands::eject_model,
             commands::kept_caches,
+            commands::keep_disk_get,
+            commands::keep_disk_set,
+            commands::keep_disk_clear,
             commands::cancel_load,
             commands::get_model,
             commands::debug_autorun,
