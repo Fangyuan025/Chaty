@@ -898,7 +898,9 @@ fn free_disk(path: &Path) -> u64 {
     }
     #[cfg(not(unix))]
     {
-        let at = std::fs::canonicalize(at).unwrap_or_else(|_| at.to_path_buf());
+        // Not canonicalize: on Windows it gives \\?\C:\…, which no disk's
+        // C:\ starts, and nothing would ever be saved.
+        let at = std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf());
         let disks = sysinfo::Disks::new_with_refreshed_list();
         disks
             .iter()
@@ -1693,6 +1695,11 @@ mod tests {
 
     /// Room for one model's conversations is made by deleting the folders of
     /// the models used longest ago, and those another build saved.
+    #[test]
+    fn the_disk_a_folder_is_on_has_room() {
+        assert!(free_disk(&tmp("free")) > 0);
+    }
+
     #[test]
     fn room_is_made_from_the_models_used_longest_ago() {
         let root = tmp("room");
