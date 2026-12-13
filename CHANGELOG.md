@@ -19,7 +19,11 @@
   19. When memory runs short, what was left longest ago goes to disk; the
   disk holds at most 20 GB of it, never more than half the free space, and
   the model used longest ago goes first. Deleting a conversation or a Code
-  session deletes what is kept of it, in memory and on disk.
+  session deletes what is kept of it, in memory and on disk. A conversation
+  with a picture in it — attached to a message, or a screenshot a Code session
+  took of its page — is kept as one without: on Qwen4, back to one from
+  another conversation in 0.3 seconds instead of 4, and after the model was
+  ejected and loaded again in 2.6 instead of 6.
 - **The model menu says where a conversation's cache is.** A conversation
   keeps the cache of the model it was last run on: going on with another
   model deletes what the others kept of it. Open the menu on a conversation

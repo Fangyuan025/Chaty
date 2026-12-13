@@ -25,6 +25,12 @@
 //! model reads back the tokens of each, its state only when a prompt goes on
 //! from it.
 //!
+//! A conversation with a picture in it — one attached to a message, a Code
+//! session's screenshot — is held by the cache as the prompt it read, not as
+//! tokens: a picture is its embeddings, which no token id spells. It is kept
+//! the same way, set aside and saved with that prompt (`Media`), and taken up
+//! by a prompt that goes on from it, text and pictures alike.
+//!
 //! This is the bookkeeping, the same whatever a state is; `llama.rs` takes the
 //! states and puts them back.
 
@@ -375,10 +381,63 @@ impl<S> Clone for Point<S> {
     }
 }
 
+/// What the cache holds of a conversation with pictures in it: the llama.cpp
+/// engine reads one through the vision helper, which takes the prompt as text
+/// with a marker where each picture goes, so what it holds is told by that
+/// text and the pictures, not by tokens. A prompt that goes on from it —
+/// starts with its text, its pictures first among its own — reads only what
+/// follows. A conversation that goes on with no picture yet is held as tokens.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Media {
+    /// The prompt it read, a marker where each picture went.
+    pub prompt: String,
+    /// The pictures in it, in order: who each is (the file and when it was
+    /// last written), not where it is.
+    pub image_keys: Vec<String>,
+    /// Positions held after it.
+    pub n_past: i32,
+    /// Cells held beyond its positions: what the pictures in it take over the
+    /// positions they advance. A model with M-RoPE (Qwen-VL, Qwen3.5) moves a
+    /// picture's position by max(columns, rows) of its grid, but stores every
+    /// one of its tokens — a 55×35 screenshot is 55 positions and 1925 cells.
+    /// The window is cells: counting positions said a conversation carrying a
+    /// few screenshots had room to spare while its cache was full, the decode
+    /// found no slot ("Eval failed with code: 1"), and with the screenshot
+    /// still in the history every turn after it failed the same way.
+    pub extra_cells: i32,
+    /// The prompt without its generation tail (the assistant's header and a
+    /// thinking prefill): a place the next turn's prompt goes on from even
+    /// where the tail it renders differs (Qwen3.5+'s `<think>` prefill). Empty
+    /// where that place could not be seen.
+    pub body: String,
+    /// Positions held at the end of `body`.
+    pub n_past_body: i32,
+    /// Whether `prompt` and `n_past` take in the reply generated after it.
+    /// Then a prompt that goes on from them adds to the cache and cuts nothing
+    /// — the only way a model whose state cannot be cut back takes one up.
+    pub complete: bool,
+}
+
+impl Media {
+    /// What it takes of the window.
+    pub fn cells(&self) -> usize {
+        (self.n_past + self.extra_cells).max(0) as usize
+    }
+
+    /// Whether `self` goes on from `older`: its text, then more; its pictures,
+    /// then more.
+    pub fn goes_on_from(&self, older: &Media) -> bool {
+        self.prompt.starts_with(older.prompt.as_str()) && self.image_keys.starts_with(&older.image_keys)
+    }
+}
+
 /// A conversation set aside: the tokens its state holds, the state, and its
 /// points.
 pub struct Aside<T, S> {
     pub tokens: Vec<T>,
+    /// For a conversation with pictures in it, what the state holds instead of
+    /// `tokens` (empty then); it has no points.
+    pub media: Option<Media>,
     pub state: S,
     pub points: Vec<Point<S>>,
     /// The effort steering it was read at (`steer_alpha`): another alpha reads
@@ -407,6 +466,24 @@ impl<T, S: StateBytes> Aside<T, S> {
     /// When it was last set aside, against the others.
     pub fn used(&self) -> u64 {
         self.used
+    }
+
+    /// What it holds of the window: its tokens, or its cells.
+    pub fn held(&self) -> usize {
+        self.media.as_ref().map_or(self.tokens.len(), Media::cells)
+    }
+}
+
+impl<T: PartialEq, S> Aside<T, S> {
+    /// A copy of a conversation this one goes on from: stale once this is set
+    /// aside. A conversation with pictures and one without never are.
+    fn stale_beside(&self, tokens: &[T], media: Option<&Media>, steer: f32) -> bool {
+        self.steer == steer
+            && match (media, &self.media) {
+                (None, None) => tokens.starts_with(&self.tokens),
+                (Some(new), Some(old)) => new.goes_on_from(old),
+                _ => false,
+            }
     }
 }
 
@@ -501,18 +578,19 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
 
     /// A conversation read back from disk, set aside when it was saved.
     #[allow(clippy::too_many_arguments)]
-    pub fn restore(&mut self, tokens: Vec<T>, state: S, points: Vec<Point<S>>, steer: f32, used: u64, tag: Option<String>, at: u64) {
+    pub fn restore(&mut self, tokens: Vec<T>, media: Option<Media>, state: S, points: Vec<Point<S>>, steer: f32, used: u64, tag: Option<String>, at: u64) {
         self.clock = self.clock.max(used);
-        self.aside.push(Aside { tokens, state, points, steer, used, tag, at });
+        self.aside.push(Aside { tokens, media, state, points, steer, used, tag, at });
     }
 
     /// Set the live conversation aside as written to disk, with the points
     /// written with it; the live cache keeps its own up to `keep_upto`.
-    pub fn set_aside_on_disk(&mut self, tokens: Vec<T>, state: S, points: Vec<Point<S>>, steer: f32, keep_upto: usize) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_aside_on_disk(&mut self, tokens: Vec<T>, media: Option<Media>, state: S, points: Vec<Point<S>>, steer: f32, keep_upto: usize) {
         self.drop_points_after(keep_upto);
         self.clock += 1;
-        self.aside.retain(|a| !(a.steer == steer && tokens.starts_with(&a.tokens)));
-        self.aside.push(Aside { tokens, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms() });
+        self.aside.retain(|a| !a.stale_beside(&tokens, media.as_ref(), steer));
+        self.aside.push(Aside { tokens, media, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms() });
     }
 
     /// The conversation in memory set aside longest ago goes to disk —
@@ -557,7 +635,7 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
                 continue;
             }
             let r = reach(a);
-            if r >= live + GAIN_MIN && r * 4 >= a.tokens.len() && best.is_none_or(|(_, b)| r > b) {
+            if r >= live + GAIN_MIN && r * 4 >= a.held() && best.is_none_or(|(_, b)| r > b) {
                 best = Some((i, r));
             }
         }
@@ -575,16 +653,16 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
     /// the points it can still use, those up to `keep_upto`. Copies this one
     /// goes on from are dropped as stale; then the least recently used go
     /// until it fits in `budget`. False if it does not fit at all.
-    pub fn set_aside(&mut self, tokens: Vec<T>, state: S, steer: f32, keep_upto: usize, budget: usize) -> bool {
+    pub fn set_aside(&mut self, tokens: Vec<T>, media: Option<Media>, state: S, steer: f32, keep_upto: usize, budget: usize) -> bool {
         let points = self.points.clone();
         self.drop_points_after(keep_upto);
         self.clock += 1;
-        let entry = Aside { tokens, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms() };
+        let entry = Aside { tokens, media, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms() };
         let size = entry.bytes();
         if size > budget {
             return false;
         }
-        self.aside.retain(|a| !(a.steer == entry.steer && entry.tokens.starts_with(&a.tokens)));
+        self.aside.retain(|a| !a.stale_beside(&entry.tokens, entry.media.as_ref(), entry.steer));
         while self.aside_bytes() + size > budget && self.drop_oldest() {}
         self.aside.push(entry);
         true
@@ -762,6 +840,10 @@ struct EntryMeta {
     tag: Option<String>,
     #[serde(default)]
     at: u64,
+    /// A conversation with pictures: what its state holds (`Media`); its
+    /// tokens are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media: Option<Media>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -781,6 +863,7 @@ struct Manifest {
 /// A conversation read back: its tokens, its state and points on disk.
 pub struct Entry<T> {
     pub tokens: Vec<T>,
+    pub media: Option<Media>,
     pub state: Saved,
     pub points: Vec<Point<Saved>>,
     pub steer: f32,
@@ -811,6 +894,7 @@ impl Src<'_> {
 /// A conversation to write.
 pub struct Item<'a, T> {
     pub tokens: &'a [T],
+    pub media: Option<Media>,
     pub model: Src<'a>,
     pub head: Option<Src<'a>>,
     pub points: Vec<(usize, Src<'a>)>,
@@ -966,7 +1050,7 @@ impl Store {
                 .map(|p| Point { n: p.n, state: Rc::new(Saved { model: Part::Disk(region(&file, &p.model)), head: None }) })
                 .collect();
             self.entries.insert(e.file.clone(), e.clone());
-            out.push(Entry { tokens, state, points, steer: e.steer, used: e.used, tag: e.tag.clone(), at: e.at });
+            out.push(Entry { tokens, media: e.media.clone(), state, points, steer: e.steer, used: e.used, tag: e.tag.clone(), at: e.at });
         }
         out
     }
@@ -1268,7 +1352,19 @@ fn write_item<T: Copy>(path: &Path, item: Item<'_, T>, to_u32: &impl Fn(T) -> u3
         points.push(PointMeta { n, model: put(&mut f, src)? });
     }
     f.set_len(at)?;
-    Ok(EntryMeta { file: String::new(), n_tokens, tokens, steer: item.steer, used: item.used, model, head, points, tag: item.tag, at: item.at })
+    Ok(EntryMeta {
+        file: String::new(),
+        n_tokens,
+        tokens,
+        steer: item.steer,
+        used: item.used,
+        model,
+        head,
+        points,
+        tag: item.tag,
+        at: item.at,
+        media: item.media,
+    })
 }
 
 trait SeekTo {
@@ -1349,8 +1445,8 @@ mod tests {
         let mut k = keep();
         let a: Vec<u32> = (0..2000).collect();
         let b: Vec<u32> = (0..1000).chain(5000..6000).collect();
-        assert!(k.set_aside(a.clone(), Fake(10), 0.0, 0, usize::MAX));
-        assert!(k.set_aside(b.clone(), Fake(10), 0.0, 0, usize::MAX));
+        assert!(k.set_aside(a.clone(), None, Fake(10), 0.0, 0, usize::MAX));
+        assert!(k.set_aside(b.clone(), None, Fake(10), 0.0, 0, usize::MAX));
         // A prompt that goes on from `a`.
         let p: Vec<u32> = (0..2100).collect();
         let reach = |x: &Aside<u32, Fake>| x.tokens.iter().zip(&p).take_while(|(a, b)| a == b).count();
@@ -1358,43 +1454,43 @@ mod tests {
         assert_eq!(k.take_aside(i).tokens.len(), 2000);
         // Not when the cache already gives nearly as much…
         let mut k = keep();
-        k.set_aside(a.clone(), Fake(10), 0.0, 0, usize::MAX);
+        k.set_aside(a.clone(), None, Fake(10), 0.0, 0, usize::MAX);
         assert!(k.best_aside(0.0, 1900, reach).is_none());
         // …nor at another effort's steering, nor for a quarter of a long one.
         assert!(k.best_aside(0.5, 0, reach).is_none());
         let short: Vec<u32> = (0..400).collect();
         let reach_short = |x: &Aside<u32, Fake>| x.tokens.iter().zip(&short).take_while(|(a, b)| a == b).count();
         let mut k = keep();
-        k.set_aside((0..4000).collect(), Fake(10), 0.0, 0, usize::MAX);
+        k.set_aside((0..4000).collect(), None, Fake(10), 0.0, 0, usize::MAX);
         assert!(k.best_aside(0.0, 0, reach_short).is_none());
     }
 
     #[test]
     fn what_is_set_aside_fits_its_budget() {
         let mut k = keep();
-        assert!(k.set_aside(vec![1, 2, 3], Fake(40), 0.0, 0, 100));
-        assert!(k.set_aside(vec![9, 9, 9], Fake(40), 0.0, 0, 100));
+        assert!(k.set_aside(vec![1, 2, 3], None, Fake(40), 0.0, 0, 100));
+        assert!(k.set_aside(vec![9, 9, 9], None, Fake(40), 0.0, 0, 100));
         // A third pushes out the least recently used.
-        assert!(k.set_aside(vec![7, 7, 7], Fake(40), 0.0, 0, 100));
+        assert!(k.set_aside(vec![7, 7, 7], None, Fake(40), 0.0, 0, 100));
         assert_eq!(k.aside_len(), 2);
         assert!(k.aside.iter().all(|a| a.tokens != vec![1, 2, 3]));
         // One bigger than the budget is not kept, and drops nothing.
-        assert!(!k.set_aside(vec![5], Fake(500), 0.0, 0, 100));
+        assert!(!k.set_aside(vec![5], None, Fake(500), 0.0, 0, 100));
         assert_eq!(k.aside_len(), 2);
         // A copy this one goes on from is stale.
-        assert!(k.set_aside(vec![7, 7, 7, 8], Fake(10), 0.0, 0, 100));
+        assert!(k.set_aside(vec![7, 7, 7, 8], None, Fake(10), 0.0, 0, 100));
         assert!(k.aside.iter().all(|a| a.tokens != vec![7, 7, 7]));
     }
 
     #[test]
     fn the_longest_unused_goes_first() {
         let mut k = keep();
-        k.set_aside(vec![1; 300], Fake(10), 0.0, 0, 100);
-        k.set_aside(vec![2; 300], Fake(10), 0.0, 0, 100);
-        k.set_aside(vec![3; 300], Fake(10), 0.0, 0, 100);
+        k.set_aside(vec![1; 300], None, Fake(10), 0.0, 0, 100);
+        k.set_aside(vec![2; 300], None, Fake(10), 0.0, 0, 100);
+        k.set_aside(vec![3; 300], None, Fake(10), 0.0, 0, 100);
         // Taking one up and setting it aside again makes it the newest.
         let a = k.take_aside(0);
-        k.set_aside(a.tokens, a.state, 0.0, 0, 100);
+        k.set_aside(a.tokens, None, a.state, 0.0, 0, 100);
         assert!(k.drop_oldest());
         let left: Vec<u32> = k.aside.iter().map(|a| a.tokens[0]).collect();
         assert_eq!(left, vec![3, 1]);
@@ -1408,12 +1504,55 @@ mod tests {
         for n in [300, 600, 900] {
             k.add_point(n, Fake(5), usize::MAX);
         }
-        assert!(k.set_aside((0..1000).collect(), Fake(50), 0.0, 600, usize::MAX));
+        assert!(k.set_aside((0..1000).collect(), None, Fake(50), 0.0, 600, usize::MAX));
         // The cache keeps what it can still go back to; the copy has all three.
         assert_eq!(k.points.iter().map(|p| p.n).collect::<Vec<_>>(), vec![300, 600]);
         let a = k.take_aside(0);
         assert_eq!(a.points.iter().map(|p| p.n).collect::<Vec<_>>(), vec![300, 600, 900]);
         assert_eq!(a.bytes(), 50 + 15);
+    }
+
+    fn media(prompt: &str, keys: &[&str], n_past: i32) -> Media {
+        Media {
+            prompt: prompt.into(),
+            image_keys: keys.iter().map(|k| k.to_string()).collect(),
+            n_past,
+            extra_cells: 100,
+            body: String::new(),
+            n_past_body: 0,
+            complete: true,
+        }
+    }
+
+    /// A conversation with pictures set aside makes stale only the copy of
+    /// itself it goes on from — not the conversations without pictures (whose
+    /// tokens, none here, every token list starts with), nor another one's.
+    #[test]
+    fn a_conversation_with_pictures_is_set_aside_beside_the_others() {
+        let mut k = keep();
+        assert!(k.set_aside((0..500).collect(), None, Fake(10), 0.0, 0, usize::MAX));
+        assert!(k.set_aside(vec![], Some(media("a<img>what is it", &["a.png"], 400)), Fake(10), 0.0, 0, usize::MAX));
+        assert!(k.set_aside(vec![], Some(media("b<img>and this", &["b.png"], 400)), Fake(10), 0.0, 0, usize::MAX));
+        assert_eq!(k.aside_len(), 3);
+        // `a`, a turn on: its older copy goes, the rest stay.
+        assert!(k.set_aside(vec![], Some(media("a<img>what is it. red.<img>and now", &["a.png", "c.png"], 900)), Fake(10), 0.0, 0, usize::MAX));
+        assert_eq!(k.aside_len(), 3);
+        let prompts: Vec<_> = k.aside.iter().filter_map(|a| a.media.as_ref().map(|m| m.prompt.as_str())).collect();
+        assert_eq!(prompts, vec!["b<img>and this", "a<img>what is it. red.<img>and now"]);
+        // Its other pictures are another conversation's, however its text goes.
+        assert!(k.set_aside(vec![], Some(media("b<img>and this, more", &["z.png"], 500)), Fake(10), 0.0, 0, usize::MAX));
+        assert_eq!(k.aside_len(), 4);
+        // And a conversation without pictures leaves those with them be.
+        assert!(k.set_aside((0..600).collect(), None, Fake(10), 0.0, 0, usize::MAX));
+        assert_eq!(k.aside_len(), 4);
+        assert_eq!(k.aside.iter().filter(|a| a.media.is_some()).count(), 3);
+        // What one holds is its cells, of which a prompt must take a quarter.
+        let m = k.aside.iter().find(|a| a.media.is_some()).unwrap();
+        assert_eq!((m.held(), m.tokens.len()), (500, 0));
+        assert!(k.set_aside(vec![], Some(media("d<img>long", &["d.png"], 1900)), Fake(10), 0.0, 0, usize::MAX));
+        let to = |held: usize| move |a: &Aside<u32, Fake>| if a.held() == held { 300 } else { 0 };
+        assert!(k.best_aside(0.0, 0, to(500)).is_some());
+        assert!(k.best_aside(0.0, 0, to(2000)).is_none());
     }
 
     // ---- on disk ----
@@ -1449,6 +1588,7 @@ mod tests {
             let m = model.clone();
             let item = Item {
                 tokens: &tokens,
+                media: None,
                 model: Src::Fill(m.len(), Box::new(move |buf: &mut [u8]| {
                     buf.copy_from_slice(&m);
                     Ok(())
@@ -1491,6 +1631,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A conversation with pictures saved reads back with what its state holds,
+    /// and no tokens.
+    #[test]
+    fn a_conversation_with_pictures_reads_back_as_it_was() {
+        let root = tmp("media");
+        let state = mem(&pattern(100_000, 4));
+        let m = Media { body: "a<img>what".into(), n_past_body: 300, complete: false, ..media("a<img>what is it", &["a.png|1|t"], 400) };
+        {
+            let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+            let item = Item {
+                tokens: &[] as &[u32],
+                media: Some(m.clone()),
+                model: Src::Part(&state),
+                head: None,
+                points: vec![],
+                steer: 0.0,
+                used: 1,
+                tag: Some("s".into()),
+                at: 5,
+            };
+            assert_eq!(st.save(vec![item], |t| t).unwrap().written, 1);
+        }
+        let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        let back = st.restore(|t: u32| t);
+        assert_eq!(back.len(), 1);
+        assert!(back[0].tokens.is_empty());
+        assert_eq!(back[0].media.as_ref(), Some(&m));
+        assert_eq!(bytes(&back[0].state.model), bytes(&state));
+        // Saved again as it is, it keeps what it holds.
+        let e = &back[0];
+        let item = Item { tokens: &e.tokens, media: e.media.clone(), model: Src::Part(&e.state.model), head: None, points: vec![], steer: 0.0, used: 2, tag: None, at: 0 };
+        assert_eq!(st.save(vec![item], |t| t).unwrap().kept, 1);
+        drop(back);
+        let mut again = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        assert_eq!(again.restore(|t: u32| t)[0].media.as_ref(), Some(&m));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A state changed on disk since it was written is an error, not a cache.
     #[test]
     fn a_state_changed_on_disk_is_refused() {
@@ -1499,7 +1677,7 @@ mod tests {
         let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
         let state = mem(&pattern(200_000, 9));
         let (saved, _) = st
-            .write(Item { tokens: &tokens, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }, |t| t)
+            .write(Item { tokens: &tokens, media: None, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }, |t| t)
             .unwrap();
         let Part::Disk(r) = &saved.model else { panic!("not on disk") };
         let mut f = std::fs::OpenOptions::new().write(true).open(&r.file.path).unwrap();
@@ -1518,11 +1696,11 @@ mod tests {
         let tokens: Vec<u32> = (0..300).collect();
         let state = mem(&pattern(100_000, 4));
         let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
-        st.save(vec![Item { tokens: &tokens, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }], |t| t).unwrap();
+        st.save(vec![Item { tokens: &tokens, media: None, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }], |t| t).unwrap();
         let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
         let back = st.restore(|t: u32| t);
         let e = &back[0];
-        let item = Item { tokens: &e.tokens, model: Src::Part(&e.state.model), head: None, points: vec![], steer: e.steer, used: 2, tag: None, at: 0 };
+        let item = Item { tokens: &e.tokens, media: None, model: Src::Part(&e.state.model), head: None, points: vec![], steer: e.steer, used: 2, tag: None, at: 0 };
         let r = st.save(vec![item], |t| t).unwrap();
         assert_eq!((r.written, r.kept), (0, 1));
         let dir = st.dir.clone();
@@ -1533,7 +1711,7 @@ mod tests {
         assert_eq!(files(), 1);
         // Written for a conversation set aside this session, never named.
         let (written, _) =
-            st.write(Item { tokens: &tokens, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 3, tag: None, at: 0 }, |t| t).unwrap();
+            st.write(Item { tokens: &tokens, media: None, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 3, tag: None, at: 0 }, |t| t).unwrap();
         assert_eq!(files(), 2);
         drop(written);
         assert_eq!(files(), 1);
@@ -1551,6 +1729,7 @@ mod tests {
         let (a, b) = (mem(&pattern(60_000, 1)), mem(&pattern(60_000, 2)));
         let item = |state, tag: &str| Item {
             tokens: &tokens,
+            media: None,
             model: Src::Part(state),
             head: None,
             points: vec![],
@@ -1575,7 +1754,7 @@ mod tests {
         let mut st = Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
         let mut keep: Keep<u32, Saved> = Keep::default();
         for e in st.restore(|t: u32| t) {
-            keep.restore(e.tokens, e.state, e.points, e.steer, e.used, e.tag, e.at);
+            keep.restore(e.tokens, e.media, e.state, e.points, e.steer, e.used, e.tag, e.at);
         }
         keep.tag = Some("c".into());
         assert_eq!(keep.forget(&["x".to_string()]), 0);
@@ -1610,6 +1789,7 @@ mod tests {
         let (x, y) = (mem(&pattern(60_000, 3)), mem(&pattern(60_000, 4)));
         let item = |state, tag: &str| Item {
             tokens: &tokens,
+            media: None,
             model: Src::Part(state),
             head: None,
             points: vec![],
@@ -1655,6 +1835,7 @@ mod tests {
         let x = mem(&pattern(60_000, 6));
         let item = |tag: &str| Item {
             tokens: &tokens,
+            media: None,
             model: Src::Part(&x),
             head: None,
             points: vec![],
@@ -1676,10 +1857,10 @@ mod tests {
 
         let mut keep: Keep<u32, Saved> = Keep::default();
         for e in a.restore(|t: u32| t) {
-            keep.restore(e.tokens, e.state, e.points, e.steer, e.used, e.tag, e.at);
+            keep.restore(e.tokens, e.media, e.state, e.points, e.steer, e.used, e.tag, e.at);
         }
         let in_memory = Saved { model: mem(&pattern(1_000, 7)), head: None };
-        assert!(keep.set_aside((0..280).rev().collect(), in_memory, 0.0, 0, usize::MAX));
+        assert!(keep.set_aside((0..280).rev().collect(), None, in_memory, 0.0, 0, usize::MAX));
         assert_eq!(keep.asides().len(), 2);
         assert_eq!(keep.drop_disk(), 1);
         assert_eq!(keep.asides().len(), 1);
@@ -1707,7 +1888,7 @@ mod tests {
         let state = mem(&pattern(50_000, 5));
         let save = |key: &str, engine: &str| {
             let mut st = Store::new(root.clone(), key.into(), "llama", engine.into(), "m".into());
-            st.save(vec![Item { tokens: &tokens, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }], |t| t).unwrap();
+            st.save(vec![Item { tokens: &tokens, media: None, model: Src::Part(&state), head: None, points: vec![], steer: 0.0, used: 1, tag: None, at: 0 }], |t| t).unwrap();
             st.dir.clone()
         };
         let old_build = save("a", "llama:0");

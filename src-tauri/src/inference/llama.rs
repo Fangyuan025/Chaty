@@ -391,37 +391,9 @@ pub fn find_mmproj(model_path: &str) -> Option<std::path::PathBuf> {
 /// analogue of the token-prefix cache. Stores the rendered prompt string and
 /// image identities as of the last prefill, so the next turn of the same
 /// conversation only evaluates the appended tail (old images are NOT
-/// re-encoded).
-struct MediaCache {
-    /// Rendered prompt (with media markers) that is resident in the KV.
-    prompt: String,
-    /// Identity keys of the images already encoded into the KV, in order.
-    image_keys: Vec<String>,
-    /// Number of positions resident right after that prefill.
-    n_past: i32,
-    /// KV cells resident beyond `n_past`: what the images in it take over the
-    /// positions they advance. A model with M-RoPE (Qwen-VL, Qwen3.5) moves a
-    /// picture's position by max(columns, rows) of its grid, but stores every
-    /// one of its tokens — a 55×35 screenshot is 55 positions and 1925 cells.
-    /// The window is cells: counting positions said a conversation carrying a
-    /// few screenshots had room to spare while its KV was full, the decode
-    /// found no slot ("Eval failed with code: 1"), and with the screenshot
-    /// still in the history every turn after it failed the same way.
-    extra_cells: i32,
-    /// The prompt WITHOUT the generation tail (assistant header + thinking
-    /// prefill) — the stable anchor the next turn's render string-extends
-    /// even when the tail diverges (Qwen3.5+ `<think>` prefill). Empty when
-    /// the anchor position couldn't be observed (disables anchor reuse).
-    body: String,
-    /// Positions resident at the end of `body`.
-    n_past_body: i32,
-    /// Whether `prompt`/`n_past` describe the KV *including* the reply this
-    /// turn generated. When they do, a prompt that string-extends them is a
-    /// pure append with nothing to truncate — which is the only way a
-    /// hybrid/recurrent model can reuse a media prefill at all, since its
-    /// state cannot be rewound to drop a generation tail.
-    complete: bool,
-}
+/// re-encoded). Kept with the conversation when it is set aside or saved
+/// (see `kvkeep::Media`).
+type MediaCache = kvkeep::Media;
 
 /// Total images pushed through the vision encoder (observability: the media
 /// cache exists so old images are NOT re-encoded — tests assert on this).
@@ -1692,13 +1664,13 @@ fn worker(
             eprintln!(
                 "llama-keep: {} conversation(s) read back from disk ({} tokens, {} MiB, {} ms)",
                 entries.len(),
-                entries.iter().map(|e| e.tokens.len()).sum::<usize>(),
+                entries.iter().map(|e| e.media.as_ref().map_or(e.tokens.len(), MediaCache::cells)).sum::<usize>(),
                 entries.iter().map(|e| e.state.len() + e.points.iter().map(|p| p.state.len()).sum::<usize>()).sum::<usize>() >> 20,
                 t0.elapsed().as_millis()
             );
         }
         for e in entries {
-            keep.restore(e.tokens, e.state, e.points, e.steer, e.used, e.tag, e.at);
+            keep.restore(e.tokens, e.media, e.state, e.points, e.steer, e.used, e.tag, e.at);
         }
     }
 
@@ -1790,7 +1762,7 @@ fn worker(
             }
             Job::Save { done } => {
                 let result = match kept.as_mut() {
-                    Some(k) if k.store.is_some() => save_kept(&mut dec, k, &cached, steer, media_cache.is_none()),
+                    Some(k) if k.store.is_some() => save_kept(&mut dec, k, &cached, media_cache.as_ref(), steer),
                     _ => Ok("nothing kept".to_string()),
                 };
                 let _ = done.send(result);
@@ -1916,11 +1888,19 @@ fn fill_from<'a>(ctx: &'a LlamaContext<'_>) -> kvkeep::Src<'a> {
 }
 
 /// The conversation in the cache, to write: its state straight out of the
-/// caches, its points as they are kept.
-fn live_item<'a>(dec: &'a mut Decoder, keep: &'a kvkeep::Keep<LlamaToken, Saved>, tokens: &'a [LlamaToken], steer: f32) -> kvkeep::Item<'a, LlamaToken> {
+/// caches, its points as they are kept — and with pictures in it, `media`, what
+/// the cache holds of it instead of `tokens`.
+fn live_item<'a>(
+    dec: &'a mut Decoder,
+    keep: &'a kvkeep::Keep<LlamaToken, Saved>,
+    tokens: &'a [LlamaToken],
+    media: Option<&MediaCache>,
+    steer: f32,
+) -> kvkeep::Item<'a, LlamaToken> {
     let (model, head) = contexts(dec);
     kvkeep::Item {
         tokens,
+        media: media.cloned(),
         model: fill_from(model),
         head: head.map(fill_from),
         points: keep.points.iter().map(|p| (p.n, kvkeep::Src::Part(&p.state.model))).collect(),
@@ -1934,6 +1914,7 @@ fn live_item<'a>(dec: &'a mut Decoder, keep: &'a kvkeep::Keep<LlamaToken, Saved>
 fn aside_item(a: &kvkeep::Aside<LlamaToken, Saved>) -> kvkeep::Item<'_, LlamaToken> {
     kvkeep::Item {
         tokens: &a.tokens,
+        media: a.media.clone(),
         model: kvkeep::Src::Part(&a.state.model),
         head: a.state.head.as_ref().map(kvkeep::Src::Part),
         points: a.points.iter().map(|p| (p.n, kvkeep::Src::Part(&p.state.model))).collect(),
@@ -1950,14 +1931,15 @@ fn to_u32(t: LlamaToken) -> u32 {
 
 /// Save the conversation in the cache and those set aside to disk, the most
 /// recent first, as many as the store has room for; those on disk already
-/// stay where they are.
-fn save_kept(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32, text: bool) -> Result<String> {
+/// stay where they are. `media`: the cache holds a conversation with pictures
+/// (`cached` is empty then).
+fn save_kept(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], media: Option<&MediaCache>, steer: f32) -> Result<String> {
     let t0 = Instant::now();
     let Kept { keep, store, .. } = k;
     let Some(st) = store.as_mut() else { return Ok("no store".into()) };
     let mut items = Vec::new();
-    if text && !keep.gone && cached.len() >= kvkeep::LOSE_MIN {
-        items.push(live_item(dec, keep, cached, steer));
+    if !keep.gone && media.map_or(cached.len(), MediaCache::cells) >= kvkeep::LOSE_MIN {
+        items.push(live_item(dec, keep, cached, media, steer));
     }
     let mut asides: Vec<_> = keep.asides().iter().collect();
     asides.sort_by_key(|a| std::cmp::Reverse(a.used()));
@@ -2148,12 +2130,19 @@ fn put_state(dec: &mut Decoder, saved: &Saved, flags: LlamaStateSeqFlags) -> Res
 /// memory in use — and otherwise on disk, written straight out of the cache:
 /// a Mac whose automatic context fills its memory has a gigabyte or so to
 /// spare, and a dense model's conversation takes more than that.
-fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32, keep_upto: usize) {
+///
+/// `media`: the cache holds a conversation with pictures, which it holds as
+/// that and not as `cached` (empty then).
+fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], media: Option<&MediaCache>, steer: f32, keep_upto: usize) {
     if k.keep.gone {
         return; // its conversation was deleted
     }
     let t0 = Instant::now();
     let log = std::env::var("CHATY_DUMP_REUSE").as_deref() == Ok("1");
+    let what = match media {
+        Some(m) => format!("{} cells with {} picture(s)", m.cells(), m.image_keys.len()),
+        None => format!("{} tokens", cached.len()),
+    };
     let size = state_size(dec);
     let free = free_bytes();
     let budget = aside_budget(k.keep.aside_bytes());
@@ -2164,11 +2153,10 @@ fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32,
         while k.keep.aside_bytes() + entry > budget && spill_oldest(k, log) {}
         match copy_state(dec, LlamaStateSeqFlags::empty()) {
             Ok(state) => {
-                let kept = k.keep.set_aside(cached.to_vec(), state, steer, keep_upto, budget);
+                let kept = k.keep.set_aside(cached.to_vec(), media.cloned(), state, steer, keep_upto, budget);
                 if log {
                     eprintln!(
-                        "llama-keep: set aside {} tokens ({} MiB, {} ms; free {} MiB, budget {} MiB){}",
-                        cached.len(),
+                        "llama-keep: set aside {what} ({} MiB, {} ms; free {} MiB, budget {} MiB){}",
                         size >> 20,
                         t0.elapsed().as_millis(),
                         free >> 20,
@@ -2186,8 +2174,7 @@ fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32,
         keep.drop_points_after(keep_upto);
         if log {
             eprintln!(
-                "llama-keep: {} tokens not set aside ({} MiB; free {} MiB, budget {} MiB)",
-                cached.len(),
+                "llama-keep: {what} not set aside ({} MiB; free {} MiB, budget {} MiB)",
                 size >> 20,
                 free >> 20,
                 budget >> 20
@@ -2195,16 +2182,15 @@ fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], steer: f32,
         }
         return;
     };
-    let item = live_item(dec, keep, cached, steer);
+    let item = live_item(dec, keep, cached, media, steer);
     let wanted = item.size();
     match st.write(item, to_u32) {
         Ok((state, points)) => {
-            keep.set_aside_on_disk(cached.to_vec(), state, points, steer, keep_upto);
+            keep.set_aside_on_disk(cached.to_vec(), media.cloned(), state, points, steer, keep_upto);
             fit_disk(keep, st, 0);
             if log {
                 eprintln!(
-                    "llama-keep: set aside {} tokens on disk ({} MiB, {} ms; free {} MiB, budget {} MiB)",
-                    cached.len(),
+                    "llama-keep: set aside {what} on disk ({} MiB, {} ms; free {} MiB, budget {} MiB)",
                     wanted >> 20,
                     t0.elapsed().as_millis(),
                     free >> 20,
@@ -2291,6 +2277,10 @@ fn keep_before_cut(
         prefix
     };
     let reach = |a: &kvkeep::Aside<LlamaToken, Saved>| {
+        // One with pictures is taken up by a prompt with them (`keep_before_media`).
+        if a.media.is_some() {
+            return 0;
+        }
         let (m, _) = resume_len(model, &a.tokens, tokens, n_ctx);
         let m = m.min(n_prompt.saturating_sub(1));
         if m < a.tokens.len() && stuck {
@@ -2304,7 +2294,7 @@ fn keep_before_cut(
     // Leaving the conversation (keeping under three quarters of it), or going
     // to another one: set it aside.
     if lost >= kvkeep::LOSE_MIN && (found.is_some() || live * 4 < cached.len() * 3) {
-        set_aside(dec, k, cached, steer, live);
+        set_aside(dec, k, cached, None, steer, live);
     }
     if let Some(i) = found {
         let a = k.keep.take_aside(i);
@@ -2354,6 +2344,107 @@ fn keep_before_cut(
     }
     k.keep.drop_points_after(prefix);
     prefix
+}
+
+/// How far a media ledger goes into a prompt with pictures, in cells, as
+/// `prefill_media` will take it: all of it where the prompt goes on from it —
+/// on a model whose state cannot be cut back, only from one that takes in its
+/// reply (`complete`) — or, on one that can, back to its body.
+fn media_reach(c: &MediaCache, prompt: &str, keys: &[String], stuck: bool) -> usize {
+    if !keys.starts_with(&c.image_keys) {
+        return 0;
+    }
+    if prompt.len() > c.prompt.len() && prompt.starts_with(c.prompt.as_str()) && (c.complete || !stuck) {
+        return c.cells();
+    }
+    if !stuck && !c.body.is_empty() && prompt.len() > c.body.len() && prompt.starts_with(c.body.as_str()) {
+        return (c.n_past_body + c.extra_cells).max(0) as usize;
+    }
+    0
+}
+
+/// How far a cache of tokens goes into a prompt with pictures: all of it, where
+/// the prompt begins with the text it spells (the first picture arriving in a
+/// conversation that talked first), else nothing. Its BOS is a position, not
+/// text.
+fn text_reach(model: &LlamaModel, held: &[LlamaToken], prompt: &str) -> usize {
+    let skip = usize::from(held.first() == Some(&model.vocab().bos()));
+    let text: Vec<u8> = held[skip..].iter().flat_map(|&t| piece_bytes(model, t)).collect();
+    match String::from_utf8(text) {
+        Ok(t) if !t.is_empty() && prompt.len() > t.len() && prompt.starts_with(t.as_str()) => held.len(),
+        _ => 0,
+    }
+}
+
+/// `keep_before_cut` for a prompt with pictures in it, before the media
+/// prefill: take up a conversation set aside that it goes on from further than
+/// the cache — one with pictures, or one that talked first — and set the one in
+/// the cache aside when it is not gone on from. Returns how far the cache goes
+/// for the prompt then: 0, it is read from its start.
+#[allow(clippy::too_many_arguments)]
+fn keep_before_media(
+    model: &LlamaModel,
+    dec: &mut Decoder,
+    k: &mut Kept,
+    cached: &mut Vec<LlamaToken>,
+    media_cache: &mut Option<MediaCache>,
+    prompt: &str,
+    keys: &[String],
+    steer: f32,
+    log: bool,
+) -> usize {
+    let stuck = k.stuck;
+    while free_bytes() < FREE_RESERVE && spill_oldest(k, log) {}
+    let live = match media_cache.as_ref() {
+        Some(c) => media_reach(c, prompt, keys, stuck),
+        None => text_reach(model, cached, prompt),
+    };
+    let held = media_cache.as_ref().map_or(cached.len(), MediaCache::cells);
+    let reach = |a: &kvkeep::Aside<LlamaToken, Saved>| match &a.media {
+        Some(m) => media_reach(m, prompt, keys, stuck),
+        None => text_reach(model, &a.tokens, prompt),
+    };
+    let found = k.keep.best_aside(steer, live, reach);
+    if held >= kvkeep::LOSE_MIN && (found.is_some() || live == 0) {
+        set_aside(dec, k, cached, media_cache.as_ref(), steer, 0);
+    }
+    let Some(i) = found else { return live };
+    let a = k.keep.take_aside(i);
+    let from = if matches!(a.state.model, Part::Disk(_)) { " from disk" } else { "" };
+    let t0 = Instant::now();
+    dec.clear_kv_cache();
+    cached.clear();
+    *media_cache = None;
+    k.keep.points.clear();
+    let put = put_state(dec, &a.state, LlamaStateSeqFlags::empty());
+    drop(a.state);
+    if let Err(e) = put {
+        eprintln!("llama-keep: could not put a conversation back ({e}); reading it again");
+        dec.clear_kv_cache();
+        return 0;
+    }
+    match a.media {
+        Some(m) => {
+            let r = media_reach(&m, prompt, keys, stuck);
+            if log {
+                eprintln!(
+                    "llama-keep: took up {} cells with {} picture(s) set aside{from}, resuming at {r} ({} ms)",
+                    m.cells(),
+                    m.image_keys.len(),
+                    t0.elapsed().as_millis()
+                );
+            }
+            *media_cache = Some(m);
+            r
+        }
+        None => {
+            *cached = a.tokens;
+            if log {
+                eprintln!("llama-keep: took up {} tokens set aside{from} for a prompt with pictures ({} ms)", cached.len(), t0.elapsed().as_millis());
+            }
+            cached.len()
+        }
+    }
 }
 
 /// Decode `tokens[from..]` into the context in `n_batch`-sized chunks, setting
@@ -2653,6 +2744,19 @@ fn run_turn(
 
     if media_turn {
         let mtmd = mtmd.expect("media_turn implies mtmd");
+        // A conversation set aside that this prompt goes on from, the one in
+        // the cache set aside when it is not; and whose the cache is now: this
+        // turn's, if it says, and one read from its start is no one's else.
+        if let Some(k) = kept.as_deref_mut() {
+            let keys: Vec<String> = req.messages.iter().flat_map(|m| m.images.iter()).map(|p| image_cache_key(p)).collect();
+            let log = std::env::var("CHATY_DUMP_REUSE").as_deref() == Ok("1");
+            let went = keep_before_media(model, dec, k, cached, media_cache, &prompt, &keys, *steer, log);
+            if req.params.keep_tag.is_some() || went == 0 {
+                k.keep.tag.clone_from(&req.params.keep_tag);
+                k.keep.gone = false;
+            }
+            k.keep.points.clear();
+        }
         // Entering the media regime with the token cache warm. The first
         // picture in a conversation — a chat that talked first, a code turn's
         // first screenshot — used to throw the whole KV away, and a hybrid
@@ -2678,14 +2782,6 @@ fn run_turn(
                     });
                 }
             }
-        }
-        // A text conversation this prompt does not go on from is dropped by
-        // the media prefill: set it aside first.
-        if let Some(k) = kept.as_deref_mut() {
-            if media_cache.is_none() && cached.len() >= kvkeep::LOSE_MIN {
-                set_aside(dec, k, cached, *steer, 0);
-            }
-            k.keep.points.clear();
         }
         // The token-prefix cache can't describe media chunks; it is empty
         // while a conversation is in the media regime (and vice versa).
@@ -2718,8 +2814,14 @@ fn run_turn(
         idx = -1;
     } else {
         // Leaving the media regime: the KV holds media embeddings the token
-        // cache can't account for — start clean.
-        if media_cache.take().is_some() {
+        // cache can't account for — start clean, the conversation with
+        // pictures set aside first, to be taken up when it goes on.
+        if let Some(c) = media_cache.take() {
+            if let Some(k) = kept.as_deref_mut() {
+                if c.cells() >= kvkeep::LOSE_MIN {
+                    set_aside(dec, k, &[], Some(&c), *steer, 0);
+                }
+            }
             dec.clear_kv_cache();
             cached.clear();
         }
