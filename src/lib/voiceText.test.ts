@@ -4,7 +4,7 @@
 // routinely sail past their turn end and re-open the channel, and streaming
 // buffers end mid-marker. Each case is a leak we shipped at least once.
 import { describe, expect, it } from "vitest";
-import { answerOnly, cleanTitle, cutOffReply, lastTextBlock, normalizeChannels, stripThink } from "./voiceText";
+import { answerOnly, cleanTitle, cutOffReply, lastTextBlock, normalizeChannels, stripThink, titleRequest } from "./voiceText";
 
 describe("normalizeChannels", () => {
   it("leaves marker-free text untouched", () => {
@@ -175,6 +175,23 @@ describe("side answers in blocks", () => {
     expect(cleanTitle(one)).toBe("请假邮件撰写请求");
     expect(lastTextBlock("<think>x</think>Git 分支合并")).toBe("<think>x</think>Git 分支合并");
     expect(cleanTitle("<think>x</think>Git 分支合并")).toBe("Git 分支合并");
+  });
+
+  it("ends a long title at a whole word", () => {
+    // Qwen4 35B-A3B's title for "What does this chart show?".
+    expect(cleanTitle("Chart explanation request")).toBe("Chart explanation");
+    expect(cleanTitle("Supercalifragilisticexpialidocious")).toBe("Supercalifragilisticexpi");
+    expect(cleanTitle("黄山三日游攻略与住宿交通餐饮门票全指南及注意事项汇总说明")).toBe("黄山三日游攻略与住宿交通餐饮门票全指南及注意事项");
+  });
+});
+
+describe("titleRequest", () => {
+  it("gives the message as a quote to name and says its pictures", () => {
+    expect(titleRequest("这张图里有哪几种颜色？", 1, "zh")).toBe(
+      "这是一段对话的第一条消息（消息附有一张图片，这里没有给出）。用它说的事起标题，不要回答它。\n「这张图里有哪几种颜色？」",
+    );
+    expect(titleRequest("hi", 0, "en")).toBe('The first message of a chat. Title it by what it is about; do not answer it.\n"hi"');
+    expect(titleRequest("compare", 2, "en")).toContain("(it came with 2 pictures, not shown here)");
   });
 });
 

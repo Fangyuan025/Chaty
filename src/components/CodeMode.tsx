@@ -31,7 +31,7 @@ import { keptRestore, toTurnChange, type TurnChange } from "../lib/turnChanges";
 import { TurnChangesCard } from "./TurnChangesCard";
 import { BUILTIN_SKILLS } from "../lib/skills";
 import { copyToClipboard } from "../lib/clipboard";
-import { cleanTitle } from "../lib/voiceText";
+import { cleanTitle, titleRequest } from "../lib/voiceText";
 import { notePreview } from "../lib/notifyText";
 import { DiffView } from "./DiffView";
 import { Icon } from "./Icon";
@@ -1821,7 +1821,7 @@ export function CodeMode({
 
   /** Ask the model for a concise session title after the first turn —
    *  mirrors the chat side's makeTitle (no-think, low temperature). */
-  async function makeSessionTitle(id: string, firstMsg: string) {
+  async function makeSessionTitle(id: string, firstMsg: string, pictures = 0) {
     if (!autoTitle || !model) return;
     try {
       let acc = "";
@@ -1837,7 +1837,10 @@ export function CodeMode({
                   : "Summarize the topic of the following message as a short chat title (max ~5 words). Output only the title — no quotes, punctuation, explanation, or reasoning.",
             },
             // Enough to name the topic, within the title's small context.
-            { role: "user", content: `${firstMsg.slice(0, 1200)}${model.thinkSwitch ? "\n/no_think" : ""}` },
+            {
+              role: "user",
+              content: `${titleRequest(firstMsg.slice(0, 1200), pictures, lang)}${model.thinkSwitch ? "\n/no_think" : ""}`,
+            },
           ],
           params: {
             temperature: 0.2,
@@ -2660,7 +2663,7 @@ export function CodeMode({
     // used to be, it replaced everything the first turn had built, and the
     // second turn re-read the whole of it — the one turn boundary in a session
     // that never resumed. Before the first turn there is nothing yet to lose.
-    if (isFirstTurn) await makeSessionTitle(turnSid, text);
+    if (isFirstTurn) await makeSessionTitle(turnSid, text, visionImgs.length);
     await runAgentTurn(modelInput, history, workspace, agentLang(lang), {
       thinkMode: runThink,
       // Consumed once: this turn resumes the escape, the one after it starts clean.

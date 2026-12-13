@@ -63,7 +63,12 @@
   用不超过12个汉字的简短短语概括这条消息". They take the answer now, in chat
   and in Code; one it was still working out when it reached its length is
   not taken at all, and the conversation keeps its first words as its title.
-  A Code session's summary no longer keeps the model's own markup.
+  A Code session's summary no longer keeps the model's own markup. A first
+  message is named, not answered: asked what colours a picture has, Qwen4
+  titled the chat "请提供您想要我分析的图片", MiniCPM5 one asking for an
+  autumn poem with the poem's first line, and "hi" got "Hello! How can I
+  help"; a title says the message's pictures were there, and one too long
+  ends at a whole word.
 - **A reply's actions are icons.** Copy, regenerate, branch and read aloud
   under a reply were words; they are icons drawn as a question's copy and
   edit are, and the copy turns to a tick once it is copied.

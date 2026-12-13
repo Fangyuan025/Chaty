@@ -81,7 +81,7 @@ import { MusicSidebar } from "./components/MusicSidebar";
 import { MusicComponentsModal } from "./components/MusicComponentsModal";
 import { useMusicStudio } from "./lib/useMusicStudio";
 import { musicLoadOptions } from "./lib/musicGen";
-import { answerOnly, cleanTitle, cutSentences, forSpeech, lastTextBlock, stripThink } from "./lib/voiceText";
+import { answerOnly, cleanTitle, cutSentences, forSpeech, lastTextBlock, stripThink, titleRequest } from "./lib/voiceText";
 import { notePreview } from "./lib/notifyText";
 // The reasoning/answer split the agent loop uses. Its stripThink leaves source
 // markers alone, which matters here: the content has to rejoin with the
@@ -2067,7 +2067,7 @@ export default function App() {
     model?.supportsThinking && !model.thinkSwitch ? false : undefined;
 
   /** Ask the model for a concise title for a freshly created conversation. */
-  async function makeTitle(convId: string, firstMsg: string) {
+  async function makeTitle(convId: string, firstMsg: string, pictures = 0) {
     if (!settings.autoTitle) return;
     try {
       let acc = "";
@@ -2082,7 +2082,10 @@ export default function App() {
                   ? "请用一个不超过12个汉字的简短短语，概括下面这条消息的主题，作为对话标题。只输出标题本身，不要引号、标点、解释或思考过程。"
                   : "Summarize the topic of the following message as a short chat title (max ~5 words). Output only the title — no quotes, punctuation, explanation, or reasoning.",
             },
-            { role: "user", content: `${firstMsg.slice(0, SIDE_INPUT_CHARS)}${model?.thinkSwitch ? "\n/no_think" : ""}` },
+            {
+              role: "user",
+              content: `${titleRequest(firstMsg.slice(0, SIDE_INPUT_CHARS), pictures, lang)}${model?.thinkSwitch ? "\n/no_think" : ""}`,
+            },
           ],
           // Generous budget: thinking-specialised models (Qwen3.6) reason even
           // with an empty <think/> pre-fill — give them room to finish and
@@ -3272,7 +3275,8 @@ ${pdf ? ready : ""}
     convId: string,
     opts: { freshConv: boolean },
   ) {
-    const text = [...history].reverse().find((m) => m.role === "user")?.content ?? "";
+    const question = [...history].reverse().find((m) => m.role === "user");
+    const text = question?.content ?? "";
     const prior = history.slice(0, -1);
     // Who writes it, kept with it: a conversation can pass through several
     // models, and which said what is shown under each reply (issue #25).
@@ -3773,7 +3777,7 @@ ${pdf ? ready : ""}
       if (chatRunRef.current === run) chatRunRef.current = null;
       setChatRun((r) => (r?.asstId === asstId ? null : r));
       // Let the model name a fresh conversation from its first question.
-      if (opts.freshConv && acc.text.trim() && !gone) void makeTitle(convId, text);
+      if (opts.freshConv && acc.text.trim() && !gone) void makeTitle(convId, text, question?.images?.length ?? 0);
       // Flush the trailing sentence and clear the speaking state once audio ends.
       if (useTTS && speech) {
         pumpSpeech(true);

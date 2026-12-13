@@ -324,10 +324,25 @@ export function cleanTitle(raw: string): string {
   // in which case callers keep their default title rather than show thought text.
   const t = answerOnly(lastTextBlock(raw));
   const firstLine = t.split("\n").map((s) => s.trim()).find(Boolean) ?? "";
-  return firstLine
-    .replace(/^["'「『《<[(]+|["'」』》>\])。.!！?？:：]+$/g, "")
-    .trim()
-    .slice(0, 24);
+  const title = firstLine.replace(/^["'「『《<[(]+|["'」』》>\])。.!！?？:：]+$/g, "").trim();
+  const cut = title.slice(0, 24);
+  // A word cut in half ("Chart explanation reques") reads as a typo: end at
+  // the last whole one.
+  const halfWord = /\w$/.test(cut) && /^\w/.test(title.slice(24));
+  return halfWord && cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")).trim() : cut;
+}
+
+/** The user turn of a title call: the first message as a quote to name, not
+ *  a question to answer, and the pictures it came with said — given bare, a
+ *  model answers it ("这张图里有哪几种颜色?" was titled "请提供您想要我分析的
+ *  图片…", the title call having no picture). */
+export function titleRequest(msg: string, pictures: number, lang: string): string {
+  if (lang === "zh") {
+    const pics = pictures ? `（消息附有${pictures > 1 ? ` ${pictures} 张` : "一张"}图片，这里没有给出）` : "";
+    return `这是一段对话的第一条消息${pics}。用它说的事起标题，不要回答它。\n「${msg}」`;
+  }
+  const pics = pictures ? ` (it came with ${pictures > 1 ? `${pictures} pictures` : "a picture"}, not shown here)` : "";
+  return `The first message of a chat${pics}. Title it by what it is about; do not answer it.\n"${msg}"`;
 }
 
 /** What Live mode records a reply as when the user cut it off: the words
