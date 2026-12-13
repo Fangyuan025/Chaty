@@ -386,16 +386,17 @@ jobs:
             Going back to a conversation, in chat or in Code, goes on from where it was instead of
             reading it all again — after switching to another model and back, a setting that
             reloads the model, or quitting Chaty. On Qwen4 35B-A3B, 22 seconds before the first word
-            became a fraction of one. Regenerating an answer, editing a question or rewinding a Code
-            session reads only that turn again, on Qwen3.5–4 and Inkling 2 too. The model menu marks
-            the model that holds a conversation's cache, and Settings → Model → Cache shows what it
-            takes on disk, clears it, or keeps it in memory only.
+            became a fraction of one. A conversation with a picture in it, or a Code session that took
+            a screenshot of its page, is kept the same way. Regenerating an answer, editing a question
+            or rewinding a Code session reads only that turn again, on Qwen3.5–4 and Inkling 2 too.
+            The model menu marks the model that holds a conversation's cache, and Settings → Model →
+            Cache shows what it takes on disk, clears it, or keeps it in memory only.
 
             ## Smaller things
 
-            Code mode, the slash commands and the MCP store in Portuguese; Inkling 2's chat titles
-            are titles again; a reply's copy, regenerate, branch and read-aloud are icons, copy
-            turning to a tick.
+            Code mode, the slash commands and the MCP store in Portuguese; chat titles are titles
+            again, naming a first message rather than answering it; a reply's copy, regenerate,
+            branch and read-aloud are icons, copy turning to a tick.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a
