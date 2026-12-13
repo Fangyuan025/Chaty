@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 (globalThis as Record<string, unknown>).window = globalThis;
 const { mockIPC } = await import("@tauri-apps/api/mocks");
 mockIPC(() => Promise.resolve(null));
-const { replayableTail, storeAssistantTurn } = await import("./agentLoop");
+const { replayableTail, storeAssistantTurn, markOf, rewound } = await import("./agentLoop");
 
 type Tail = NonNullable<Parameters<typeof replayableTail>[0][number]["prompt"]>;
 type Msg = { role: string; prompt?: Tail };
@@ -73,5 +73,58 @@ describe("a stored turn reproduces what the model generated", () => {
     const msgs: { role: string; content: string }[] = [];
     storeAssistantTurn(msgs as never, "all done", false);
     expect(msgs[0].content).toBe("all done");
+  });
+});
+
+describe("a rewind goes on from the turn before, as an edited question does", () => {
+  type M = { id: string; role: string; prompt?: Tail; mark?: ReturnType<typeof markOf> };
+  const msg = (role: string, content: string) => ({ role: role as "user", content });
+  // Three turns, each extending the last; only the newest keeps its tail.
+  const t1 = [msg("user", "q1"), msg("assistant", "call"), msg("user", "result"), msg("assistant", "a1")];
+  const t2 = [...t1, msg("user", "q2"), msg("assistant", "a2")];
+  const t3 = [...t2, msg("user", "q3"), msg("assistant", "a3")];
+  const session = (newest: Tail = t3): M[] => [
+    { id: "u1", role: "user" },
+    { id: "a1", role: "assistant", mark: markOf(t1) },
+    { id: "u2", role: "user" },
+    { id: "a2", role: "assistant", mark: markOf(t2) },
+    { id: "u3", role: "user" },
+    { id: "a3", role: "assistant", mark: markOf(t3), prompt: newest },
+  ];
+
+  test("rewinding the last question gives the turn before its tail back", () => {
+    const next = rewound(session(), 4);
+    expect(next.map((m) => m.id)).toEqual(["u1", "a1", "u2", "a2"]);
+    expect(replayableTail(next)).toEqual(t2);
+  });
+
+  test("rewinding further back finds that turn's tail too", () => {
+    expect(replayableTail(rewound(session(), 2))).toEqual(t1);
+  });
+
+  test("rewinding to the first question leaves nothing to replay", () => {
+    expect(rewound(session(), 0)).toEqual([]);
+  });
+
+  test("a newest tail that no longer begins with it is not cut from", () => {
+    // Compaction rewrote an earlier result: what the turn before sent is gone.
+    const compacted = [msg("user", "q1"), msg("assistant", "call"), msg("user", "(elided)"), ...t3.slice(3)];
+    const next = rewound(session(compacted), 4);
+    expect(next.map((m) => m.id)).toEqual(["u1", "a1", "u2", "a2"]);
+    expect(replayableTail(next)).toBeNull();
+  });
+
+  test("a session saved before turns were marked rewinds as it did", () => {
+    const old = session().map(({ mark: _m, ...m }) => m);
+    expect(replayableTail(rewound(old, 4))).toBeNull();
+  });
+
+  test("the mark tells apart what the role, the reasoning or an image changes", () => {
+    const base = markOf([msg("user", "x")]);
+    expect(markOf([msg("assistant", "x")]).sig).not.toBe(base.sig);
+    expect(markOf([{ ...msg("user", "x"), reasoning_content: "r" }]).sig).not.toBe(base.sig);
+    expect(markOf([{ ...msg("user", "x"), images: ["/a.png"] }]).sig).not.toBe(base.sig);
+    expect(markOf([msg("user", "ab"), msg("user", "c")]).sig).not.toBe(markOf([msg("user", "a"), msg("user", "bc")]).sig);
+    expect(markOf([msg("user", "x")])).toEqual(base);
   });
 });

@@ -31,7 +31,12 @@
   The engine now marks places in a conversation as it reads it and goes
   back to the last one before the change: on Qwen4 35B-A3B 22 seconds
   became 0.15, and on Qwen3.8 27B (MLX) a regenerated first answer about a
-  document came in 7 seconds instead of 39.
+  document came in 7 seconds instead of 39. Rewinding a Code session to a
+  question and asking something else did worse: the turns before reached the
+  model as a summary, without the files it had read, so the session was read
+  again from its start and the files with it — 19.5 seconds on Qwen4 where
+  1.2 do now — or, on Inkling 2 Mini, an answer was made up without them. It
+  goes on from exactly what those turns sent, as an edited question does.
 - **Keeping it on disk is a switch.** **Settings → Model → Cache** shows
   how much the caches take on disk, with **Clear** to delete them; turn
   **Keep caches on disk** off and they stay in memory only, gone when the

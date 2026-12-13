@@ -1089,6 +1089,63 @@ export function replayableTail<T extends { role: string; prompt?: ChatMessage[] 
   return msgs[holder].prompt ?? null;
 }
 
+/** Where a turn's transcript ended: how many messages, and a hash of them.
+ *  Only the newest turn keeps its transcript, but each one it extended starts
+ *  it — so a turn's own is found again at the head of the newest, and this
+ *  is what says it is still there unchanged. */
+export type TailMark = { n: number; sig: string };
+
+export function markOf(tail: ChatMessage[]): TailMark {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  const mix = (c: number) => {
+    h1 = Math.imul(h1 ^ c, 2654435761);
+    h2 = Math.imul(h2 ^ c, 1597334677);
+  };
+  const eat = (s: string | undefined) => {
+    // The length first, so where one field ends is part of the hash.
+    mix(0x10000 + (s?.length ?? 0x1ffff));
+    if (s) for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i));
+  };
+  for (const m of tail) {
+    eat(m.role);
+    eat(m.content);
+    eat(m.reasoning_content);
+    eat(m.images?.join("\n"));
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return { n: tail.length, sig: (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36) };
+}
+
+/** The conversation rewound to before message `at`: what is kept, with the
+ *  newest kept turn given back its transcript — cut from the head of the
+ *  newest one's, when that still begins with it — so the next turn goes on
+ *  from exactly what was sent then, as an edited question in a chat does,
+ *  and only the new turn is read. A transcript that no longer begins with
+ *  it (compacted since) leaves the text record to stand in, as before. */
+export function rewound<T extends { role: string; prompt?: ChatMessage[]; mark?: TailMark }>(
+  msgs: T[],
+  at: number,
+): T[] {
+  const kept = msgs.slice(0, at);
+  let newest: ChatMessage[] | undefined;
+  for (let k = msgs.length - 1; k >= 0 && !newest; k--) if (msgs[k].prompt?.length) newest = msgs[k].prompt;
+  let holder = -1;
+  for (let k = kept.length - 1; k >= 0; k--) {
+    if (kept[k].role === "assistant" && kept[k].mark) {
+      holder = k;
+      break;
+    }
+  }
+  if (!newest || holder === -1 || kept[holder].prompt?.length) return kept;
+  const { n, sig } = kept[holder].mark as TailMark;
+  if (n === 0 || newest.length < n) return kept;
+  const tail = newest.slice(0, n);
+  if (markOf(tail).sig !== sig) return kept;
+  return kept.map((m, k) => (k === holder ? { ...m, prompt: tail } : m));
+}
+
 /** How much of a tool result a step card retains. The card renders 6000
  *  characters; the rest is weight the renderer carries for the whole session
  *  and writes to disk on every save. */

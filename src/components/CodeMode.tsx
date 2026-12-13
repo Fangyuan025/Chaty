@@ -97,7 +97,10 @@ import {
   type ThinkMode,
   type ToolCall,
   type ToolStep,
+  type TailMark,
+  markOf,
   replayableTail,
+  rewound,
 } from "../lib/agentLoop";
 import { PERM_MODES, isFileEdit, isPermMode, permVerdict, type PermMode } from "../lib/permMode";
 import { syncMcpServers } from "../lib/mcp";
@@ -130,6 +133,9 @@ interface CodeMsg {
    *  the NEXT turn continues from it verbatim. Only the newest assistant turn
    *  holds one; older turns drop it, since only the tail is ever replayed. */
   prompt?: ChatMessage[];
+  /** Where that tail ended, kept by every assistant turn: a rewind finds the
+   *  turn's tail again at the head of the newest one by it. */
+  mark?: TailMark;
   /** Reasoning shown before the final answer (collapsible). */
   thinking?: string;
   /** Live reasoning streaming for the in-flight step. */
@@ -2201,7 +2207,9 @@ export function CodeMode({
     }
     setMsgs((cur) => {
       const i = cur.findIndex((x) => x.id === m.id);
-      const next = i === -1 ? cur : cur.slice(0, i);
+      // The turn before goes on from what it sent, as an edited question in
+      // a chat does — only the new turn is read again.
+      const next = i === -1 ? cur : rewound(cur, i);
       persist(next, bodyRef.current.workspace, bodyRef.current.sid);
       return next;
     });
@@ -2568,8 +2576,9 @@ export function CodeMode({
     // tool results gone and only "(tools run: read_file, bash)" in their place,
     // so the model re-read files it had just read, and the prompt could not
     // extend the previous one either. The tail is only the truth while it is
-    // still the end of the conversation: anything edited or deleted after it
-    // falls back to the text record.
+    // still the end of the conversation: a rewind gives the turn before its
+    // own back (rewound), and anything else that changed falls back to the
+    // text record.
     // The newest turn that recorded a tail. Locally-injected assistant text
     // (/help) can sit after it without invalidating anything; a USER message
     // after it cannot, because a turn that answered one would have recorded a
@@ -2866,7 +2875,7 @@ export function CodeMode({
             ? cur
             : cur.map((m) =>
                 m.id === asst.id
-                  ? { ...m, prompt: tail }
+                  ? { ...m, prompt: tail, mark: markOf(tail) }
                   : m.prompt
                     ? { ...m, prompt: undefined }
                     : m,
