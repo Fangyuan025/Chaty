@@ -1,0 +1,21 @@
+diff --git a/src/models/ace_step/planner.cpp b/src/models/ace_step/planner.cpp
+index 1e1c9755..9b17d597 100644
+--- a/src/models/ace_step/planner.cpp
++++ b/src/models/ace_step/planner.cpp
+@@ -1,5 +1,6 @@
+ #include "engine/models/ace_step/planner.h"
+ #include "engine/framework/io/text.h"
++#include "engine/framework/debug/chaty_progress.h"
+ 
+ #include "engine/framework/assets/tensor_source.h"
+ #include "engine/framework/core/backend.h"
+@@ -3283,6 +3284,9 @@ AceStepPlan AceStepQwen3PlannerRuntime::generate(const AceStepRequest & request,
+             }
+         }
+         for (int64_t step = 0; step < max_new_tokens; ++step) {
++            if (step % 10 == 0) {
++                CHATY_PROGRESS("tokens", step, max_new_tokens);
++            }
+             const auto sampling_start = Clock::now();
+             if (use_cfg) {
+                 phase2_sampler.write_cfg_logits(
