@@ -396,7 +396,9 @@ jobs:
 
             Code mode, the slash commands and the MCP store in Portuguese; chat titles are titles
             again, naming a first message rather than answering it; a reply's copy, regenerate,
-            branch and read-aloud are icons, copy turning to a tick.
+            branch and read-aloud are icons, copy turning to a tick; llama.cpp and music engine
+            updates build again, the bundled llama.cpp on upstream b13304 with every architecture
+            Chaty carries.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

@@ -102,6 +102,23 @@ pub fn unknown_architecture(said: &[String]) -> Option<String> {
     })
 }
 
+/// The number of a tensor type this llama.cpp does not have, when that is why
+/// it refused the model. Past the last type it says the number is invalid; a
+/// number in the gap below one numbered far on (PTQ1_0 is 143, the types before
+/// it end at 43) has no name and no block size, and it says the row is not a
+/// multiple of a block size of 0.
+fn unsupported_type(line: &str) -> Option<String> {
+    let digits = |s: &str| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>();
+    if let Some(rest) = line.split("has invalid ggml type ").nth(1) {
+        return Some(digits(rest)).filter(|n| !n.is_empty());
+    }
+    if line.contains("not a multiple of block size (0)") {
+        let rest = line.split("' of type ").nth(1)?;
+        return Some(digits(rest)).filter(|n| !n.is_empty());
+    }
+    None
+}
+
 /// Turn what llama.cpp said while refusing a model into something a person can
 /// act on. The two refusals that have a clear remedy are named; anything else
 /// is passed on in llama.cpp's own words rather than guessed at.
@@ -113,17 +130,10 @@ pub fn explain_refusal(said: &[String]) -> Option<String> {
                 "this llama.cpp build does not know the model architecture \"{arch}\" yet. Once llama.cpp supports it, Chaty's engine updates bring that in (Settings → Runtimes); on a Mac, an MLX build of the same model may work in the meantime."
             ));
         }
-        if let Some(rest) = line.split("has invalid ggml type ").nth(1) {
-            let n: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            let bound: String = rest
-                .split("should be in [0, ")
-                .nth(1)
-                .map(|b| b.chars().take_while(|c| c.is_ascii_digit()).collect())
-                .unwrap_or_default();
-            let known = if bound.is_empty() { String::new() } else { format!(" (0–{})", bound.parse::<u32>().map(|b| b.saturating_sub(1)).unwrap_or(0)) };
+        if let Some(n) = unsupported_type(line) {
             return Some(trf!(
-                "模型的权重用了这个 llama.cpp 不支持的量化类型(编号 {n},本版本支持{known})。这通常是某个 llama.cpp 分支专用的格式——比如一些三值/1-bit 量化的定制版本——只能用那个分支运行。换一个标准量化(如 Q4_K_M、Q8_0)的 GGUF 就可以。",
-                "the model's weights use a quantization type this llama.cpp does not support (type {n}; this build supports{known}). That is usually a format specific to one llama.cpp fork — some ternary or 1-bit builds are — and only that fork can run it. A GGUF in a standard quantization (Q4_K_M, Q8_0, …) will load."
+                "模型的权重用了这个 llama.cpp 不支持的量化类型(编号 {n})。这通常是某个 llama.cpp 分支专用的格式——比如一些三值/1-bit 量化的定制版本——只能用那个分支运行。换一个标准量化(如 Q4_K_M、Q8_0)的 GGUF 就可以。",
+                "the model's weights use a quantization type this llama.cpp does not support (type {n}). That is usually a format specific to one llama.cpp fork — some ternary or 1-bit builds are — and only that fork can run it. A GGUF in a standard quantization (Q4_K_M, Q8_0, …) will load."
             ));
         }
     }
@@ -152,8 +162,13 @@ mod tests {
         // Issue #20: an unsupported quant type, NOT an unknown architecture.
         let quant = explain_refusal(&["gguf_init_from_file_impl: tensor 'blk.0.attn_q.weight' has invalid ggml type 57. should be in [0, 43)".into()]).unwrap();
         assert!(quant.contains("57"), "{quant}");
-        assert!(quant.contains("42"), "names the range this build has: {quant}");
         assert!(!quant.contains("架构") && !quant.contains("architecture"), "{quant}");
+        // A number in the gap below PTQ1_0 (143): no name, block size 0.
+        let gap = explain_refusal(&["gguf_init_from_reader: tensor 'blk.0.attn_q.weight' of type 57 ((null)) has 32 elements per row, not a multiple of block size (0)".into()]).unwrap();
+        assert!(gap.contains("57") && !gap.contains("llama.cpp 报告") && !gap.contains("llama.cpp says"), "{gap}");
+        // A type it has, in a row that does not divide: not called unsupported.
+        let odd = explain_refusal(&["gguf_init_from_reader: tensor 'x' of type 12 (q4_K) has 100 elements per row, not a multiple of block size (256)".into()]).unwrap();
+        assert!(odd.contains("block size (256)"), "{odd}");
 
         // Anything else is passed on as said, not guessed at.
         let other = explain_refusal(&["llama_model_load: error: something new went wrong".into()]).unwrap();

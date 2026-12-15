@@ -3549,7 +3549,7 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 [[package]]
 name = "llama-cpp-2"
 version = "0.1.161"
-source = "git+https://github.com/Fangyuan025/llama-cpp-rs?rev=07b340658767b97904dcf307076562995671f730#07b340658767b97904dcf307076562995671f730"
+source = "git+https://github.com/Fangyuan025/llama-cpp-rs?rev=d0a86027609ad784d2be6b504246bb64065ef4b9#d0a86027609ad784d2be6b504246bb64065ef4b9"
 dependencies = [
  "enumflags2",
  "llama-cpp-sys-2",
@@ -3561,7 +3561,7 @@ dependencies = [
 [[package]]
 name = "llama-cpp-sys-2"
 version = "0.1.161"
-source = "git+https://github.com/Fangyuan025/llama-cpp-rs?rev=07b340658767b97904dcf307076562995671f730#07b340658767b97904dcf307076562995671f730"
+source = "git+https://github.com/Fangyuan025/llama-cpp-rs?rev=d0a86027609ad784d2be6b504246bb64065ef4b9#d0a86027609ad784d2be6b504246bb64065ef4b9"
 dependencies = [
  "bindgen 0.72.1",
  "cc",

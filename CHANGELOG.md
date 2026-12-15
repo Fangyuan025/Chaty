@@ -72,6 +72,16 @@
 - **A reply's actions are icons.** Copy, regenerate, branch and read aloud
   under a reply were words; they are icons drawn as a question's copy and
   edit are, and the copy turns to a tick once it is copied.
+- **Engine updates build again.** Upstream llama.cpp now decodes pictures
+  with a library of its own, which the engine did not link, and had moved
+  past code seven of the architectures Chaty carries touch; audio.cpp put a
+  line of its own where the music engine reports its progress. No llama.cpp
+  or music update built after December 13. The bundled llama.cpp moves to
+  upstream b13304 with every architecture carried, and both build again.
+  Carrying Olala over turned up a fault in it: on the CPU, a few wide rows
+  gathered by more threads than rows could leave the last rows unwritten
+  (four threads, three rows), which upstream's own test of a replayed
+  convolution state caught; every row gets its threads now.
 
 ## v2.4.6 — Second thoughts (2026-12-07)
 

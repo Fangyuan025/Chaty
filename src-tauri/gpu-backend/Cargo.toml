@@ -23,8 +23,8 @@ path = "src/lib.rs"
 
 # Windows / Linux: cross-vendor Vulkan backend (needs the Vulkan SDK to build).
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-llama-cpp-2 = { git = "https://github.com/Fangyuan025/llama-cpp-rs", rev = "07b340658767b97904dcf307076562995671f730", features = ["vulkan"] }
+llama-cpp-2 = { git = "https://github.com/Fangyuan025/llama-cpp-rs", rev = "d0a86027609ad784d2be6b504246bb64065ef4b9", features = ["vulkan"] }
 
 # macOS: Metal backend (self-contained — no SDK; embeds default.metallib).
 [target.'cfg(target_os = "macos")'.dependencies]
-llama-cpp-2 = { git = "https://github.com/Fangyuan025/llama-cpp-rs", rev = "07b340658767b97904dcf307076562995671f730", features = ["metal"] }
+llama-cpp-2 = { git = "https://github.com/Fangyuan025/llama-cpp-rs", rev = "d0a86027609ad784d2be6b504246bb64065ef4b9", features = ["metal"] }
