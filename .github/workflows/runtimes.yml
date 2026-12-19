@@ -128,9 +128,16 @@ jobs:
           choco install ninja -y
       - if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
-      - name: Metal toolchain (MLX, on macOS 26 as the release builds it)
+      # The newest Xcode on the image (scripts/runtimes-plan.py: mlx-swift-lm's
+      # main needs it), with its Metal toolchain.
+      - name: Newest Xcode and its Metal toolchain (MLX)
         if: matrix.engine == 'mlx'
-        run: xcodebuild -downloadComponent MetalToolchain
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$XC/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
 
       # ---- the engine ----
       - name: Build (macOS)

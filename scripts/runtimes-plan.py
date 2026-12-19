@@ -39,8 +39,12 @@ PLATFORMS = {
     "llama": DESKTOP,
     "sd": DESKTOP,
     "audio": DESKTOP,
-    # mlx-swift needs Swift tools 6.3: Xcode 26.4+, on macOS 26 (release.yml).
-    "mlx": [("macos-arm64", "macos-26")],
+    # mlx-swift-lm's main follows the newest Swift, as its own CI does
+    # (Xcode-latest): Xcode 26.6, macOS 26's newest, crashes in the
+    # region-based isolation checker on code 27 compiles (ChatSession.swift,
+    # December 18). The Xcode 27 image's newest Xcode builds it; the pack
+    # still runs on macOS 14, its deployment target.
+    "mlx": [("macos-arm64", "xcode-27")],
 }
 
 
