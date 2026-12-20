@@ -154,7 +154,9 @@ struct State {
     /// engine id → the pack version in use (absent: the bundled engine).
     #[serde(default)]
     active: BTreeMap<String, String>,
-    /// `engine:version` of packs that failed to start, never offered again.
+    /// Packs that failed to start, never offered again: `engine:version@source`
+    /// (see `broken_key`), or `engine:version` as kept before a pack's source
+    /// was part of it.
     #[serde(default)]
     broken: BTreeSet<String>,
     /// `engine:version` of packs the user went back from: offered by hand
@@ -167,6 +169,27 @@ struct State {
 
 fn root() -> PathBuf {
     crate::errlog::chaty_data_dir().join("runtimes")
+}
+
+/// How a pack that failed is remembered: its engine, its version and the build
+/// of Chaty it was made from. The version names the engine's upstream only, so
+/// a release re-cut whose fix is in Chaty's own code builds a pack of the same
+/// name — a different program, perhaps without the fault the first one had
+/// (2.4.7's llama.cpp pack aborted on letting go of an MTP head, and so did the
+/// bundled engine the app went back to; the re-cut's pack has the fix and the
+/// same name). Remembered by name alone, it would never be offered.
+fn broken_key(e: Engine, version: &str, source: &str) -> String {
+    if source.is_empty() {
+        format!("{}:{version}", e.id())
+    } else {
+        format!("{}:{version}@{source}", e.id())
+    }
+}
+
+/// Was this pack set aside? A name kept without a source matches only a pack
+/// without one: a pack from another build was not the one that failed.
+fn is_broken(broken: &BTreeSet<String>, e: Engine, version: &str, source: &str) -> bool {
+    broken.contains(&broken_key(e, version, source))
 }
 
 fn pack_dir(e: Engine, version: &str) -> PathBuf {
@@ -246,11 +269,11 @@ fn active_pack(e: Engine) -> Option<(PathBuf, Pack)> {
     }
     let state = load_state();
     let version = state.active.get(e.id())?;
-    if state.broken.contains(&format!("{}:{version}", e.id())) {
-        return None;
-    }
     let dir = pack_dir(e, version);
     let manifest: Pack = serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).ok()?).ok()?;
+    if is_broken(&state.broken, e, version, &manifest.source) {
+        return None;
+    }
     if manifest.protocol != e.protocol() || manifest.date.as_str() <= e.bundled().date || !built_for_this_app(&manifest) {
         return None;
     }
@@ -270,7 +293,12 @@ pub fn set_aside(e: Engine, why: &str) {
                 e.id()
             ),
         );
-        state.broken.insert(format!("{}:{version}", e.id()));
+        let source = std::fs::read_to_string(pack_dir(e, &version).join("manifest.json"))
+            .ok()
+            .and_then(|j| serde_json::from_str::<Pack>(&j).ok())
+            .map(|m| m.source)
+            .unwrap_or_default();
+        state.broken.insert(broken_key(e, &version, &source));
         save_state(&state);
     }
 }
@@ -361,7 +389,7 @@ fn best_pack<'a>(index: &'a Index, e: Engine, broken: &BTreeSet<String>) -> Opti
         .filter(|p| p.engine == e && p.platform == platform() && p.protocol == e.protocol())
         .filter(|p| built_for_this_app(p))
         .filter(|p| p.date.as_str() > e.bundled().date)
-        .filter(|p| !broken.contains(&format!("{}:{}", e.id(), p.version)))
+        .filter(|p| !is_broken(broken, e, &p.version, &p.source))
         .max_by(|a, b| (a.date.as_str(), a.version.as_str()).cmp(&(b.date.as_str(), b.version.as_str())))
 }
 
@@ -624,7 +652,7 @@ async fn install(e: Engine, progress: impl Fn(InstallProgress) + Send + Sync + '
     if let Err(err) = probed {
         let _ = std::fs::remove_dir_all(&staged);
         let mut state = load_state();
-        state.broken.insert(format!("{}:{}", e.id(), pack.version));
+        state.broken.insert(broken_key(e, &pack.version, &pack.source));
         save_state(&state);
         return Err(err);
     }
@@ -827,7 +855,7 @@ mod tests {
         };
         let none = BTreeSet::new();
         assert_eq!(best_pack(&index, Engine::Sd, &none).unwrap().version, "2099.10.20");
-        let broken: BTreeSet<String> = ["sd:2099.10.20".to_string()].into();
+        let broken: BTreeSet<String> = [broken_key(Engine::Sd, "2099.10.20", APP_BUILD.unwrap_or(""))].into();
         assert_eq!(best_pack(&index, Engine::Sd, &broken).unwrap().version, "2099.10.01");
         assert_eq!(newer_needs_app(&index, Engine::Sd, "2099-10-20T00:00:00Z").as_deref(), Some(APP_VERSION));
         assert!(best_pack(&index, Engine::Mlx, &none).is_none());
@@ -861,6 +889,24 @@ mod tests {
         assert!(best_pack(&index, Engine::Llama, &BTreeSet::new()).is_none());
         assert_eq!(newer_needs_app(&index, Engine::Llama, "2026-01-01T00:00:00Z").as_deref(), Some("9.9.9"));
         assert!(version_newer("2.4.10", "2.4.9") && !version_newer("2.4.0", "2.4.0") && !version_newer("2.3.9", "2.4.0"));
+    }
+
+    /// A pack set aside stays aside, and a pack of the same name built from
+    /// another build of Chaty — a re-cut with a fix in Chaty's own code, the
+    /// upstream unchanged — is a different program and is offered. A name kept
+    /// before sources were part of it still sets aside a pack without one.
+    #[test]
+    fn a_broken_pack_rebuilt_from_another_build_is_offered() {
+        let mut failed = pack(Engine::Llama, "2099.12.19-d2413ce", "1", "2099-12-19T00:00:00Z");
+        failed.source = "d802387".into();
+        let broken: BTreeSet<String> = [broken_key(Engine::Llama, &failed.version, &failed.source)].into();
+        let mut rebuilt = failed.clone();
+        rebuilt.source = "e1f2a3b".into();
+        assert!(is_broken(&broken, Engine::Llama, &failed.version, &failed.source));
+        assert!(!is_broken(&broken, Engine::Llama, &rebuilt.version, &rebuilt.source));
+        let legacy: BTreeSet<String> = ["llama:2099.12.19-d2413ce".to_string()].into();
+        assert!(is_broken(&legacy, Engine::Llama, &failed.version, ""));
+        assert!(!is_broken(&legacy, Engine::Llama, &rebuilt.version, &rebuilt.source));
     }
 
     /// A signature over the exact bytes, by the right key, and nothing else.

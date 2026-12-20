@@ -399,7 +399,8 @@ jobs:
             branch and read-aloud are icons, copy turning to a tick; Muse-Glimmer 1.5 on both
             engines, with its pictures, its four strengths and its tool calls in Code mode;
             llama.cpp, MLX and music engine updates build again, the bundled llama.cpp on upstream
-            b13525 with every architecture Chaty carries.
+            b13525 with every architecture Chaty carries; speculative decoding no longer stops the
+            engine when a model is let go of, and SenseNova Loop answers with it on.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

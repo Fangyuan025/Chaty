@@ -103,6 +103,17 @@
   by more threads than rows could leave the last rows unwritten (four
   threads, three rows), which upstream's own test of a replayed convolution
   state caught; every row gets its threads now.
+- **Speculative decoding keeps the engine running.** With it on, a model
+  that carries its own prediction head (Qwen3.5 and 4, SenseNova Loop)
+  stopped the llama.cpp engine whenever the engine let go of it — ejecting
+  it, loading another, or opening it again at a smaller automatic context,
+  which SenseNova Loop does on a 48 GB Mac: llama.cpp b13525 lends the head
+  the model's working memory, and the head has to go first, as it now does.
+  An engine update set aside after such a stop is offered again once rebuilt.
+  SenseNova Loop never answered with it on, either — "Decode Error -1" on the
+  first reply: llama.cpp cannot wind its recurrent layers back, so a guess
+  the model turned down stayed in its cache. A model like that now answers
+  without its head, at its usual speed.
 
 ## v2.4.6 — Second thoughts (2026-12-07)
 

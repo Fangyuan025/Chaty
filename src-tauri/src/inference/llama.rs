@@ -798,7 +798,7 @@ impl LlamaEngine {
         let has_head = probe_mtp_layers(backend, path) > 0;
         let mtp =
             has_head && speculative && std::env::var("CHATY_MTP").as_deref() != Ok("0");
-        let (model, tx, handle, mtmd_err, n_ctx, n_ctx_wanted, base) = 'load: loop {
+        let (model, tx, handle, (mtmd_err, head_on), n_ctx, n_ctx_wanted, base) = 'load: loop {
             let tick = progress.clone();
             let params = LlamaModelParams::default()
                 .with_n_gpu_layers(layers.max(0) as u32)
@@ -900,9 +900,10 @@ impl LlamaEngine {
             loop {
                 let n_ctx = fit.min(ctx_cap);
                 let (tx, rx) = std::sync::mpsc::channel::<Job>();
-                // Init result: Err = fatal context failure; Ok(Some(msg)) = context
-                // fine but the mmproj failed to load (vision off, non-fatal).
-                let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
+                // Init result: Err = fatal context failure; Ok((Some(msg), _)) =
+                // context fine but the mmproj failed to load (vision off,
+                // non-fatal); the flag is whether the MTP head is in use.
+                let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<(Option<String>, bool), String>>();
                 let worker_model = model.clone();
                 let worker_mmproj = mmproj.clone();
                 let worker_gpu = layers > 0;
@@ -932,7 +933,7 @@ impl LlamaEngine {
                     other => other,
                 };
                 match init {
-                    Ok(Ok(mtmd_err)) => break 'load (model, tx, handle, mtmd_err, n_ctx, n_ctx_wanted, base),
+                    Ok(Ok(init)) => break 'load (model, tx, handle, init, n_ctx, n_ctx_wanted, base),
                     Ok(Err(msg)) => {
                         // The worker has already given up; wait for it to let go
                         // of what it held before asking for less.
@@ -1171,7 +1172,7 @@ impl LlamaEngine {
             .map(|n_ctx| super::autoctx::CtxFit { n_ctx, ..Default::default() }),
             n_layer: Some(model.n_layer()),
             speculative: has_head,
-            speculative_on: mtp,
+            speculative_on: mtp && head_on,
             gpu_layers,
             gpu_name,
             model_name,
@@ -1520,7 +1521,7 @@ fn worker(
     mtp: bool,
     store: Option<kvkeep::Store>,
     rx: Receiver<Job>,
-    init: Sender<Result<Option<String>, String>>,
+    init: Sender<Result<(Option<String>, bool), String>>,
 ) {
     let backend = match llama_backend() {
         Ok(b) => b,
@@ -1558,7 +1559,17 @@ fn worker(
     // a lost speedup, not a lost model: fall back to plain decoding and say
     // why, rather than failing a load that would otherwise have worked.
     let mut dec = Decoder::Plain(ctx);
-    if mtp {
+    // A hybrid or recurrent model gives back the refused end of a run of
+    // guesses only through the rollback points asked for above, and llama.cpp
+    // settles those at 0 for an architecture it cannot roll back. Each round
+    // with a refused guess would then leave it in the cache, and the next
+    // decode be refused for a position the cache already holds ("Decode Error
+    // -1" on the first reply). Such a model decodes without its head.
+    let rewinds = !(model.is_hybrid() || model.is_recurrent()) || dec.ctx().n_rs_seq() > 0;
+    if mtp && !rewinds {
+        eprintln!("MTP head left off: this model's recurrent layers cannot be rolled back, so a refused guess could not be taken out of its cache");
+    }
+    if mtp && rewinds {
         // The head's own context keeps no rollback snapshots — it is the
         // model's cache that gets rewound when a run is cut short — and it has
         // to name the context it is drafting for, which is how llama.cpp finds
@@ -1619,7 +1630,8 @@ fn worker(
             }
         }
     });
-    let _ = init.send(Ok(mtmd_err));
+    let head_on = matches!(dec, Decoder::Speculative { .. });
+    let _ = init.send(Ok((mtmd_err, head_on)));
     // The first pass through each kernel builds it — Metal compiles a
     // pipeline the first time it runs, 31 of them on Qwen4 35B-A3B — and left
     // to the first reply, that reply waited for it: 1.9 s before the first
@@ -3268,7 +3280,23 @@ fn run_turn(
                 cached.extend(ids.iter().take(ids.len() - 1).copied());
                 // Drop the guesses the model disagreed with. They were decoded
                 // into the cache and describe a reply that is not being given.
-                dec.clear_kv_cache_seq(Some(0), Some(n_past as u32), None);
+                if !dec.clear_kv_cache_seq(Some(0), Some(n_past as u32), None) {
+                    // Still there, past where the ledger ends, so the next
+                    // decode would be refused for a position the cache holds.
+                    // A model that cannot roll back is loaded without its head;
+                    // this is one that should have and did not. The head goes
+                    // off for good and the caches go with the ledger, so the
+                    // next turn reads its prompt again instead of going on from
+                    // a cache that is not the conversation.
+                    dec.disable_head("refused guesses could not be taken back out of the cache");
+                    dec.clear_kv_cache();
+                    cached.clear();
+                    *media_cache = None;
+                    bail!(trf!(
+                        "投机解码没能撤回模型否决的猜测，这次回答停在了这里；已改用普通解码，重新发送即可。",
+                        "speculative decoding could not take back the guesses the model refused, so this reply stopped here; it decodes without them now — send it again."
+                    ));
+                }
                 settled.extend(ids);
             }
             None => {
@@ -3281,7 +3309,8 @@ fn run_turn(
                     dec.clear_kv_cache();
                     cached.clear();
                     *media_cache = None;
-                    return Err(e).context(trf!("解码失败", "decode failed"));
+                    // `Decoder::decode` has already said "decode failed".
+                    return Err(e);
                 }
                 if !media_turn {
                     cached.push(token);
@@ -10202,6 +10231,34 @@ mod mtp_head {
             plain.to_lowercase().contains("paris"),
             "expected 'Paris' with the head off: {plain:?}"
         );
+    }
+
+    /// A head on a hybrid model whose recurrent layers llama.cpp cannot roll
+    /// back is one the cache cannot follow: a guess the model refuses stays in
+    /// it, and the next decode is refused for a position the cache already
+    /// holds — "Decode Error -1" on the first reply, every time. Such a model
+    /// loads with the head off and says so, answers twice (the second time
+    /// going on from its cache), and lets go of its engine cleanly.
+    ///
+    ///   CHATY_TEST_MTP_STUCK=<gguf with nextn layers, of an architecture
+    ///   llama.cpp cannot roll back> \
+    ///     cargo test -p chaty --lib mtp_head -- --ignored --nocapture --test-threads=1
+    #[test]
+    #[ignore]
+    fn a_head_the_cache_cannot_take_back_stays_off() {
+        let path = std::env::var("CHATY_TEST_MTP_STUCK").expect("set CHATY_TEST_MTP_STUCK=<gguf>");
+        let backend = llama_backend().expect("backend");
+        assert!(probe_mtp_layers(backend, &path) > 0, "this model carries no nextn layers");
+        MTP_TOKENS_WON.store(0, Ordering::Relaxed);
+        let (engine, info) = LlamaEngine::load(&path, None, Some(2048), true).expect("load");
+        assert!(info.speculative, "the file's head went unseen");
+        assert!(!info.speculative_on, "the head was paired with a cache that cannot take a guess back");
+        let question = "Name the capital of France. Answer with one word only.";
+        let first = ask(&engine, question);
+        let again = stream(&engine, question);
+        engine.unload();
+        assert_eq!(MTP_TOKENS_WON.load(Ordering::Relaxed), 0, "the head ran");
+        assert!(!first.trim().is_empty() && !again.trim().is_empty(), "no answer: {first:?} / {again:?}");
     }
 }
 
