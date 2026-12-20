@@ -71,24 +71,24 @@ anyhow = "1"
 # commits for the llama.cpp versions since (a field b11960 added, the fit
 # wrapper's list of paths, the calls upstream renamed), with its llama.cpp
 # submodule at Fangyuan025/llama.cpp chaty/newarch: upstream
-# 2dbf557c41a1969a54e1118c9db61c1617ad84b1 (runtimes.rs names it) with commits
+# a902b6a890a9cbbe706046171c6a4c495ee26b84 (runtimes.rs names it) with commits
 # on top — the architectures upstream has not merged yet: SenseNova Loop
 # (#32588), Raon-1-nano (#32200), Dory (#30306), Maxwell-V1 (#32643),
 # GigaChat 4 (#32767); those only their authors' patches run: Olala
-# (OVHai-LLM/llama.cpp), Unlimited-OCR-2 (RX5950XT's patch), Aion (Xylolabs)
-# and Raon-1 mini's reasoning effort steering (krafton-ai/llama.cpp); and a
-# Metal fix upstream does not have.
+# (OVHai-LLM/llama.cpp), Unlimited-OCR-2 (RX5950XT's patch) and Raon-1 mini's
+# reasoning effort steering (krafton-ai/llama.cpp); a Metal fix upstream does
+# not have, and an include the carried model files need.
 # A runtime pack carries those commits onto upstream's newest until upstream
 # has them, and leaves out an architecture that no longer applies: it is
 # marked optional, and a model only the bundled engine runs falls back to it
 # (scripts/build-llama-sidecar.sh).
-llama-cpp-2 = { git = "https://github.com/Fangyuan025/llama-cpp-rs", rev = "d0a86027609ad784d2be6b504246bb64065ef4b9", features = ["sampler", "mtmd"] }
+llama-cpp-2 = { git = "https://github.com/Fangyuan025/llama-cpp-rs", rev = "f0cbb34f83841c302f0036c468109f6e00c06c13", features = ["sampler", "mtmd"] }
 # The same crate llama-cpp-2 is built on (same revision, so nothing extra is
 # compiled): reached directly for `llama_log_set`, so llama.cpp's own reason
 # for refusing a model can be kept instead of discarded with the rest of its
 # log, and for `REASONING_EFFORT`: whether this llama.cpp has Raon-1 mini's
 # steering, which a runtime pack on a newer upstream can leave out.
-llama-cpp-sys-2 = { git = "https://github.com/Fangyuan025/llama-cpp-rs", rev = "d0a86027609ad784d2be6b504246bb64065ef4b9" }
+llama-cpp-sys-2 = { git = "https://github.com/Fangyuan025/llama-cpp-rs", rev = "f0cbb34f83841c302f0036c468109f6e00c06c13" }
 # A real Jinja engine for GGUF chat templates. llama.cpp's own
 # `llama_chat_apply_template` does not run Jinja: it recognises a template by
 # substrings and prints its built-in version of that family, so anything the

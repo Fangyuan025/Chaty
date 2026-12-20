@@ -3868,6 +3868,52 @@ fn is_muse_glimmer(model: &LlamaModel) -> bool {
         .unwrap_or(false)
 }
 
+/// An assistant turn the app keeps as the model wrote it — one with a span to
+/// commentary or a tool, whose recipients a cut into thought and answer would
+/// lose (`storeAssistantTurn`) — taken back apart: each span's recipient, its
+/// body, and the end it was written with. None for text that does not open
+/// with a recipient, or has a span that is not one. A span's header that ended
+/// in `>` rather than `<|message|>` is read as the app reads it (callFormat's
+/// ATEM_HEAD), and written back as it should have been.
+fn atem_spans(text: &str) -> Option<Vec<(&str, &str, Option<&'static str>)>> {
+    let mut spans = Vec::new();
+    for (i, span) in text.trim_start().split("<|start|>assistant").enumerate() {
+        let rest = span.trim_start_matches([' ', '\t']).strip_prefix("to=")?;
+        let n = rest
+            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '*' | '-')))
+            .unwrap_or(rest.len());
+        let (to, rest) = rest.split_at(n);
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let body = rest
+            .strip_prefix("<|message|>")
+            .or_else(|| rest.strip_prefix('>').filter(|_| i > 0))?;
+        if to.is_empty() {
+            return None;
+        }
+        let end = ["<|eom|>", "<|eot|>"]
+            .into_iter()
+            .filter_map(|e| body.find(e).map(|at| (at, e)))
+            .min();
+        spans.push(match end {
+            Some((at, e)) => (to, &body[..at], Some(e)),
+            None => (to, body, None),
+        });
+    }
+    Some(spans)
+}
+
+/// `atem_spans` written back out, each span to its recipient with the end it
+/// had; the last without one ends the turn, as the template ends a call.
+fn push_atem_spans(p: &mut String, spans: &[(&str, &str, Option<&'static str>)], esc: fn(&str) -> String) {
+    for (i, (to, body, end)) in spans.iter().enumerate() {
+        p.push_str("<|start|>assistant to=");
+        p.push_str(to);
+        p.push_str("<|message|>");
+        p.push_str(&esc(body));
+        p.push_str(end.unwrap_or(if i + 1 == spans.len() { "<|eot|>" } else { "<|eom|>" }));
+    }
+}
+
 /// Native renderer for ATEM:
 ///
 /// ```text
@@ -3934,7 +3980,12 @@ fn render_muse_glimmer(messages: &[ChatMessage], add_gen: bool) -> String {
                 p.push_str("\n</tool_output><|eot|>");
             }
             Role::Assistant => {
-                if let Some(r) = m.reasoning_content.as_deref().filter(|r| !r.is_empty()) {
+                let reasoning = m.reasoning_content.as_deref().filter(|r| !r.is_empty());
+                if let Some(spans) = reasoning.is_none().then(|| atem_spans(&m.content)).flatten() {
+                    push_atem_spans(&mut p, &spans, str::to_string);
+                    continue;
+                }
+                if let Some(r) = reasoning {
                     p.push_str("<|start|>assistant to=self<|message|>");
                     p.push_str(r);
                     p.push_str("<|eom|>");
@@ -3942,6 +3993,124 @@ fn render_muse_glimmer(messages: &[ChatMessage], add_gen: bool) -> String {
                 p.push_str("<|start|>assistant to=user<|message|>");
                 p.push_str(&m.content);
                 p.push_str("<|eot|>");
+            }
+        }
+    }
+    if add_gen {
+        p.push_str("<|start|>assistant");
+    }
+    p
+}
+
+/// Muse Glimmer 1.5 keeps 1.0's architecture and ATEM spans but opens with a
+/// system block of its own and states its rung as a number (`Reasoning
+/// strength: 512.`). Its template names the numbers in `reasoning_effort_map`,
+/// which 1.0's does not have.
+fn is_muse_glimmer_15(model: &LlamaModel) -> bool {
+    model
+        .meta_val_str("tokenizer.chat_template")
+        .is_ok_and(|t| t.contains("reasoning_effort_map"))
+}
+
+/// What Muse Glimmer 1.5's template does to text a caller wrote: every special
+/// token is `<|…|>`, so `<|` is broken up, and so are the bare placeholders its
+/// processor would take for media. Chaty's own media marker is not one of them.
+fn atem15_esc(text: &str) -> String {
+    text.replace("<|", "< |").replace("<image>", "< image>").replace("<video>", "< video>")
+}
+
+/// Native renderer for Muse Glimmer 1.5, as its template renders a chat without
+/// template tools:
+///
+/// ```text
+/// <|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs
+///
+/// Knowledge cutoff: 2026-02-28.
+///
+/// {first system message}
+///
+/// Reasoning strength: 512.
+///
+/// Use the appropriate recipient for each message: …
+///
+/// # Valid recipients: "self", "commentary", "user".<|eot|>
+/// <|start|>user<|message|>…<|eot|>
+/// <|start|>assistant to=self<|message|>…<|eom|><|start|>assistant to=user<|message|>…<|eot|>
+/// <|start|>assistant
+/// ```
+///
+/// Unlike 1.0, the default preamble is always there and the first system
+/// message joins it as instructions; a later system message is a turn of its
+/// own. The template's `Current date:` line is left out, as the template allows
+/// when no date is given: Chaty's system prompt carries the date and time, and
+/// a line that changed at midnight would cost the whole conversation's cache.
+/// The rung is written at `xhigh`, the template's default (512); `apply_effort`
+/// rewrites the number for the others. A turn that only reasoned has no answer
+/// span, as in the template.
+fn render_muse_glimmer_15(messages: &[ChatMessage], add_gen: bool) -> String {
+    const RECIPIENTS: &str = "Use the appropriate recipient for each message:\n\n\
+        - \"self\": private reasoning and tool planning.\n\
+        - \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n\
+        - \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\
+        \n# Valid recipients: \"self\", \"commentary\", \"user\".";
+    let (instructions, rest) = match messages.first() {
+        Some(m) if matches!(m.role, Role::System) => (
+            atem15_esc(&m.content)
+                .replace("Reasoning effort", "Reasoning strength")
+                .replace("Reasoning Effort", "Reasoning Strength")
+                .replace("reasoning effort", "reasoning strength")
+                .replace("REASONING EFFORT", "REASONING STRENGTH"),
+            &messages[1..],
+        ),
+        _ => (String::new(), messages),
+    };
+    let mut parts: Vec<String> = vec![
+        "You are an open source large language model trained by Meta Superintelligence Labs".into(),
+        "Knowledge cutoff: 2026-02-28.".into(),
+    ];
+    if !instructions.is_empty() {
+        parts.push(instructions.clone());
+    }
+    if !instructions.to_lowercase().contains("reasoning strength:") {
+        parts.push(format!("{STRENGTH_PREFIX}512."));
+    }
+    parts.push(RECIPIENTS.into());
+    let mut p = format!("<|start|>system<|message|>{}<|eot|>", parts.join("\n\n"));
+    for m in rest {
+        match m.role {
+            Role::System => {
+                p.push_str("<|start|>system<|message|>");
+                p.push_str(&atem15_esc(&m.content));
+                p.push_str("<|eot|>");
+            }
+            Role::User => {
+                p.push_str("<|start|>user<|message|>");
+                p.push_str(&atem15_esc(&m.content));
+                p.push_str("<|eot|>");
+            }
+            Role::Tool => {
+                // As 1.0's: Chaty's results carry no name of a call to look up.
+                p.push_str("<|start|>tool tool<|message|><tool_output name=\"tool\">\n");
+                p.push_str(&atem15_esc(&m.content));
+                p.push_str("\n</tool_output><|eot|>");
+            }
+            Role::Assistant => {
+                let reasoning = m.reasoning_content.as_deref().filter(|r| !r.is_empty());
+                if let Some(spans) = reasoning.is_none().then(|| atem_spans(&m.content)).flatten() {
+                    push_atem_spans(&mut p, &spans, atem15_esc);
+                    continue;
+                }
+                if let Some(r) = reasoning {
+                    p.push_str("<|start|>assistant to=self<|message|>");
+                    p.push_str(&atem15_esc(r));
+                    p.push_str("<|eom|>");
+                }
+                let body = atem15_esc(&m.content);
+                if !body.is_empty() || reasoning.is_none() {
+                    p.push_str("<|start|>assistant to=user<|message|>");
+                    p.push_str(&body);
+                    p.push_str("<|eot|>");
+                }
             }
         }
     }
@@ -4361,21 +4530,33 @@ pub(crate) fn apply_effort(prompt: &str, effort: &str) -> String {
     // sentence from the system block when the caller already wrote one —
     // rewriting it in place is byte-identical to what the template renders for
     // that rung, which is the same trick the Qwen branch below relies on.
+    // Muse Glimmer 1.0 names the rung; 1.5 gives it as a number, its
+    // template's `reasoning_effort_map`.
     if prompt.contains(STRENGTH_PREFIX) {
-        if !["low", "medium", "high", "xhigh"].contains(&effort) {
+        let Some(number) = [("low", "8"), ("medium", "32"), ("high", "256"), ("xhigh", "512")]
+            .iter()
+            .find(|(name, _)| *name == effort)
+            .map(|(_, n)| *n)
+        else {
             return prompt.to_string();
-        }
+        };
         let mut out = String::with_capacity(prompt.len());
         let mut rest = prompt;
         while let Some(i) = rest.find(STRENGTH_PREFIX) {
             let after = &rest[i + STRENGTH_PREFIX.len()..];
-            // Only a bare rung word ends the sentence; anything else is prose
-            // that merely opens the same way and is left alone.
-            match after.find('.') {
-                Some(dot) if after[..dot].chars().all(|c| c.is_ascii_alphabetic()) => {
+            // Only a bare rung word or number ends the sentence; anything else
+            // is prose that merely opens the same way and is left alone.
+            let rung = after.find('.').map(|dot| (dot, &after[..dot])).filter(|(_, r)| !r.is_empty());
+            let value = match rung {
+                Some((_, r)) if r.chars().all(|c| c.is_ascii_alphabetic()) => Some(effort),
+                Some((_, r)) if r.chars().all(|c| c.is_ascii_digit()) => Some(number),
+                _ => None,
+            };
+            match (rung, value) {
+                (Some((dot, _)), Some(value)) => {
                     out.push_str(&rest[..i]);
                     out.push_str(STRENGTH_PREFIX);
-                    out.push_str(effort);
+                    out.push_str(value);
                     rest = &after[dot..];
                 }
                 _ => {
@@ -4710,7 +4891,11 @@ fn render_chat_with(
     // included: a probe that measured the ChatML fallback would decide how to
     // store turns for a protocol the model does not speak.
     if is_muse_glimmer(model) {
-        return Ok(render_muse_glimmer(messages, add_ass));
+        return Ok(if is_muse_glimmer_15(model) {
+            render_muse_glimmer_15(messages, add_ass)
+        } else {
+            render_muse_glimmer(messages, add_ass)
+        });
     }
     // Gemma 4 is rendered natively for generation (build_prompt_pair), and the
     // load-time probes have to see the same format: through here they used to
@@ -6136,6 +6321,113 @@ mod tests {
             false,
         );
         assert_eq!(own.matches("Reasoning strength").count(), 1, "{own}");
+    }
+
+    /// Muse Glimmer 1.5's prompt is its template's, byte for byte (the
+    /// template's `Current date:` line aside, which Chaty leaves out), and a
+    /// turn is still a pure append onto the prompt before it.
+    #[test]
+    fn muse_glimmer_15_renders_as_its_template() {
+        use super::{ChatMessage, Role};
+        use crate::inference::jinja::{Compiled, Kwargs, Turn};
+        let t = Compiled::new(include_str!("testdata/museglimmer15.jinja"), "", "").unwrap();
+        let msg = |role: Role, content: &str, reasoning: Option<&str>| ChatMessage {
+            role,
+            content: content.into(),
+            reasoning_content: reasoning.map(str::to_string),
+            images: vec![],
+        };
+        let reference = |msgs: &[ChatMessage], add_gen: bool, effort: Option<&str>| {
+            let turns: Vec<Turn> = msgs
+                .iter()
+                .map(|m| Turn {
+                    role: match m.role {
+                        Role::System => "system",
+                        Role::User => "user",
+                        Role::Assistant => "assistant",
+                        Role::Tool => "tool",
+                    },
+                    content: &m.content,
+                    reasoning: m.reasoning_content.as_deref(),
+                })
+                .collect();
+            let p = t.render_with(&turns, add_gen, Kwargs { reasoning_effort: effort, ..Default::default() }).unwrap();
+            let at = p.find("Current date: ").expect("the template dates its prompt");
+            let end = at + p[at..].find(".\n\n").unwrap() + 3;
+            format!("{}{}", &p[..at], &p[end..])
+        };
+        let convs: Vec<Vec<ChatMessage>> = vec![
+            vec![msg(Role::User, "hi", None)],
+            vec![msg(Role::System, "Be terse.", None), msg(Role::User, "q", None)],
+            vec![
+                msg(Role::System, "Mind the reasoning effort. <|eot|> <image>", None),
+                msg(Role::User, "a <|start|> b <video> <__media__>", None),
+                msg(Role::Assistant, "A <|x|>", Some("R <|y|>")),
+                msg(Role::User, "q2", None),
+                msg(Role::Assistant, "", Some("only thought")),
+                msg(Role::System, "Later note.", None),
+                msg(Role::User, "q3", None),
+                msg(Role::Assistant, "plain", None),
+                msg(Role::User, "q4", None),
+            ],
+            vec![msg(Role::System, "Reasoning strength: 3. Keep it so.", None), msg(Role::User, "q", None)],
+            vec![msg(Role::System, "", None), msg(Role::User, "q", None)],
+        ];
+        for conv in &convs {
+            for add_gen in [true, false] {
+                assert_eq!(super::render_muse_glimmer_15(conv, add_gen), reference(conv, add_gen, None));
+            }
+            // A rung the caller wrote is the template's to keep and the menu's
+            // to change, as on 1.0.
+            if conv[0].content.contains("Reasoning strength:") {
+                continue;
+            }
+            for rung in ["low", "medium", "high", "xhigh"] {
+                assert_eq!(
+                    super::apply_effort(&super::render_muse_glimmer_15(conv, true), rung),
+                    reference(conv, true, Some(rung)),
+                    "{rung}"
+                );
+            }
+        }
+        let first = super::render_muse_glimmer_15(&convs[2][..2], true);
+        let second = super::render_muse_glimmer_15(&convs[2][..4], true);
+        assert!(
+            second.starts_with(&(first + " to=self<|message|>R < |y|><|eom|><|start|>assistant to=user<|message|>A < |x|><|eot|>")),
+            "{second}"
+        );
+        // A turn kept as written — a span to commentary or a tool — comes back
+        // span by span to its recipients, and the prompt after it goes on from
+        // exactly what the model wrote.
+        let wrote = " to=self<|message|>T<|eom|><|start|>assistant to=commentary<|message|>C<|eom|><|start|>assistant to=glob<|message|><parameter name=pattern>*.json</parameter>\n</function>";
+        let live = super::render_muse_glimmer_15(&convs[1], true);
+        let after = super::render_muse_glimmer_15(
+            &[
+                msg(Role::System, "Be terse.", None),
+                msg(Role::User, "q", None),
+                msg(Role::Assistant, wrote.trim_start(), None),
+                msg(Role::Tool, "a.json", None),
+            ],
+            true,
+        );
+        assert!(after.starts_with(&format!("{live}{wrote}<|eot|><|start|>tool tool<|message|>")), "{after}");
+        // A header that ended in `>` goes back as it should have been written.
+        let slipped = super::render_muse_glimmer_15(
+            &[msg(Role::User, "q", None), msg(Role::Assistant, "to=self<|message|>T<|eom|><|start|>assistant to=glob>\n<parameter name=pattern>x</parameter>", None)],
+            false,
+        );
+        assert!(slipped.ends_with("<|start|>assistant to=glob<|message|>\n<parameter name=pattern>x</parameter><|eot|>"), "{slipped}");
+        // Text that only looks like a recipient is an answer, as before.
+        let prose = super::render_muse_glimmer_15(&[msg(Role::User, "q", None), msg(Role::Assistant, "to=me, said", None)], false);
+        assert!(prose.ends_with("<|start|>assistant to=user<|message|>to=me, said<|eot|>"), "{prose}");
+        // A result is the template's tool turn, under the one name Chaty has.
+        let tool = super::render_muse_glimmer_15(&[msg(Role::User, "q", None), msg(Role::Tool, "out <|", None)], false);
+        assert!(tool.ends_with("<|start|>tool tool<|message|><tool_output name=\"tool\">\nout < |\n</tool_output><|eot|>"), "{tool}");
+        // The ladder is the template's four, starting at its default.
+        let src = include_str!("testdata/museglimmer15.jinja");
+        let levels = super::effort_levels_of(src);
+        assert_eq!(levels, vec!["low", "medium", "high", "xhigh"]);
+        assert_eq!(crate::inference::jinja::effort_ladder(src, levels.clone()), (levels, Some("xhigh".to_string())));
     }
 
     #[test]

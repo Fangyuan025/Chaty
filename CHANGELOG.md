@@ -72,16 +72,37 @@
 - **A reply's actions are icons.** Copy, regenerate, branch and read aloud
   under a reply were words; they are icons drawn as a question's copy and
   edit are, and the copy turns to a tick once it is copied.
+- **Muse-Glimmer 1.5, on both engines.** Meta's own GGUF, with the vision
+  projector new to 1.5, and the MLX conversion load and read pictures. Its
+  four strengths are the effort menu's low · medium · high · xhigh — 8, 32,
+  256 and 512 in its own words — and it starts at xhigh, as its template
+  does. The date its template would write into the system prompt is left
+  out: Chaty gives the date with your newest message, and a system prompt
+  that changed at midnight would have the conversation read again from the
+  start. In Code mode it names the tool it calls as the recipient of what it
+  writes, and often leaves the name out of the call itself; such a call was
+  not read as one — asked for a new file, it wrote the file's path and text
+  and nothing ran — and runs now. On the MLX engine its template refuses a
+  tool's result without a name, so results went in as if you had written
+  them; they go in as results, named as on llama.cpp. And on MLX a
+  conversation with a picture in it read the picture and every turn again
+  on each message once it passed 2,048 tokens, the most of it the model's
+  sliding window holds: asking a second question about a wide screenshot
+  took 28 seconds, and takes 5. Muse-Glimmer 1.0 on MLX read a picture that
+  is not square with its patches transposed from the order it was trained
+  on; it reads them in that order now.
 - **Engine updates build again.** Upstream llama.cpp now decodes pictures
   with a library of its own, which the engine did not link, and had moved
   past code seven of the architectures Chaty carries touch; audio.cpp put a
-  line of its own where the music engine reports its progress. No llama.cpp
-  or music update built after December 13. The bundled llama.cpp moves to
-  upstream b13304 with every architecture carried, and both build again.
-  Carrying Olala over turned up a fault in it: on the CPU, a few wide rows
-  gathered by more threads than rows could leave the last rows unwritten
-  (four threads, three rows), which upstream's own test of a replayed
-  convolution state caught; every row gets its threads now.
+  line of its own where the music engine reports its progress; and the MLX
+  engine's library moved to a newer Swift than its updates were built
+  with. No llama.cpp or music update built after December 13, and no MLX
+  update after December 17. The bundled llama.cpp moves to upstream b13525
+  with every architecture carried, and all three build again. Carrying
+  Olala over turned up a fault in it: on the CPU, a few wide rows gathered
+  by more threads than rows could leave the last rows unwritten (four
+  threads, three rows), which upstream's own test of a replayed convolution
+  state caught; every row gets its threads now.
 
 ## v2.4.6 — Second thoughts (2026-12-07)
 

@@ -45,7 +45,7 @@ struct WireMessage: Decodable {
     /// content, so a turn stored inline reaches them as an empty thought
     /// followed by its own markup — and the prompt stops reproducing what the
     /// model generated. Sent only where the template is probed to use it.
-    let reasoningContent: String?
+    var reasoningContent: String?
     /// Image attachments as absolute file paths (VLM-loaded models only).
     let images: [String]?
 }
@@ -317,6 +317,11 @@ struct ModelMeta {
     /// Which kwarg the template reads the rung from — the name differs by
     /// protocol, and passing the wrong one is silently ignored.
     var effortKwarg = "reasoning_effort"
+    /// The template dates its system block with today unless given a date,
+    /// and leaves the line out for an empty one (Muse Glimmer 1.5's). It is
+    /// given an empty one: Chaty's date rides on the newest turn, and a line
+    /// that changed at midnight would cost the whole conversation's cache.
+    var undated = false
     var toolRole = false
     var reasoningField = false
     /// Inkling's template: a turn is blocks of thought, text and calls,
@@ -992,19 +997,36 @@ func applyTemplate(
         return try tokenizer.applyChatTemplate(
             messages: messages, tools: nil, additionalContext: extra)
     } catch {
-        var filled = false
-        let retry: [[String: any Sendable]] = messages.map { m in
-            guard (m["role"] as? String) == "assistant", m["reasoning_content"] == nil,
-                m["reasoning"] == nil
-            else { return m }
-            var c = m
-            c["reasoning_content"] = ""
-            filled = true
-            return c
-        }
-        guard filled else { throw error }
+        guard let retry = filledForTemplate(messages) else { throw error }
         return try tokenizer.applyChatTemplate(messages: retry, tools: nil, additionalContext: extra)
     }
+}
+
+/// The messages with what a strict template refuses to go without, or nil
+/// when nothing was missing: an empty `reasoning_content` on an assistant turn
+/// that has none, and a name on a tool result that has neither a name nor a
+/// call id. Muse-Glimmer 1.5's template raises on a nameless result ("tool
+/// message has no name and no matching tool_call_id"), so the probe found
+/// the tool role unusable and every result went in as the user speaking. The
+/// name is `tool`, as the llama.cpp engine writes one. Only asked after the
+/// template refused the messages as they were, so a template that renders
+/// them is given them untouched.
+func filledForTemplate(_ messages: [[String: any Sendable]]) -> [[String: any Sendable]]? {
+    var filled = false
+    let out: [[String: any Sendable]] = messages.map { m in
+        var c = m
+        switch m["role"] as? String {
+        case "assistant" where m["reasoning_content"] == nil && m["reasoning"] == nil:
+            c["reasoning_content"] = ""
+        case "tool" where m["name"] == nil && m["tool_call_id"] == nil:
+            c["name"] = "tool"
+        default:
+            return m
+        }
+        filled = true
+        return c
+    }
+    return filled ? out : nil
 }
 
 /// The reasoning tag a generation prompt ends on when its template pre-opens
@@ -1121,6 +1143,26 @@ struct LearnedLayout {
     func turnPrefix() -> String {
         guard let head = open["assistant"], genTail.hasPrefix(head) else { return "" }
         return String(genTail.dropFirst(head.count))
+    }
+
+    /// The assistant's role header alone: where a generated turn's ids
+    /// begin, in the prompt it was generated from and in a later prompt that
+    /// carries it. To the first line break — a thinking template can fold a
+    /// whole empty thought block into what it writes after `assistant\n`, and
+    /// that block is the first thing the turn's body replaces, because the
+    /// prompt the turn was generated from wrote a DIFFERENT one there (an
+    /// opened thought, not a closed empty one) — and no further than the
+    /// generation prompt goes. ATEM's header has no line break: a stored turn
+    /// opens `<|start|>assistant to=user<|message|>`, the generation prompt
+    /// stops at `<|start|>assistant`, and the model writes the recipient. Taken
+    /// whole, a Muse-Glimmer turn's record went in after a `to=user` header of
+    /// its own, and the block the prompt ended on was measured from an earlier
+    /// turn's header, with everything between.
+    func replayHeader() -> String {
+        let full = open["assistant"] ?? ""
+        let line = full.firstIndex(of: "\n").map { String(full[...$0]) } ?? full
+        let shared = String(zip(full, genTail).prefix { $0 == $1 }.map(\.0))
+        return !shared.isEmpty && shared.count < line.count ? shared : line
     }
 
     func render(_ msgs: [(role: String, content: String)]) -> String {
@@ -1397,6 +1439,49 @@ func probeHistoryShape(_ tokenizer: any MLXLMCommon.Tokenizer) -> HistoryShape {
     return HistoryShape()
 }
 
+/// An ATEM turn (Muse-Glimmer) cut as the app cuts it (`normalizeChannels`,
+/// `thinkPart`, `stripThink`): each span addressed `to=self` is thought, each
+/// trimmed and joined by a blank line, and every other span — to the user, to
+/// commentary — is answer, run together; the span ends (`<|eom|>`, `<|eot|>`)
+/// are neither. Nil for a turn that is not ATEM. The turn's record has to be
+/// found under the thought and answer the app stores it as: keyed only by the
+/// `<think>` cut, a Glimmer turn was never found, and a prompt with a picture
+/// in it — rendered by the processor, which drops the stored thought — no
+/// longer matched the cache at that turn; past the 2,048-token sliding window
+/// the cache cannot go back, and every turn read the conversation and its
+/// pictures again from the start.
+func atemSplit(_ whole: String) -> (reasoning: String, answer: String)? {
+    let header = #"^[ \t]*to=[\w.*-]+[ \t]*<\|message\|>"#
+    guard whole.range(of: header, options: .regularExpression) != nil else { return nil }
+    let ends = ["<|eom|>", "<|eot|>", "<|end|>", "<|return|>"]
+    func unmarked(_ s: Substring) -> String {
+        ends.reduce(String(s)) { $0.replacingOccurrences(of: $1, with: "") }
+    }
+    var thoughts: [String] = []
+    var answer = ""
+    for span in whole.components(separatedBy: "<|start|>assistant") {
+        guard let h = span.range(of: header, options: .regularExpression) else {
+            answer += unmarked(Substring(span))
+            continue
+        }
+        let to = span[h].trimmingCharacters(in: .whitespaces).dropFirst(3)
+            .prefix { $0 != " " && $0 != "\t" && $0 != "<" }
+        let body = span[h.upperBound...]
+        guard to == "self" else {
+            answer += unmarked(body)
+            continue
+        }
+        // A thought ends at its span's end; anything after it in the span is
+        // text, as the app reads it.
+        let close = ends.compactMap { body.range(of: $0) }.min { $0.lowerBound < $1.lowerBound }
+        thoughts.append(
+            String(close.map { body[..<$0.lowerBound] } ?? body)
+                .trimmingCharacters(in: .whitespacesAndNewlines))
+        if let close { answer += unmarked(body[close.upperBound...]) }
+    }
+    return (thoughts.filter { !$0.isEmpty }.joined(separator: "\n\n"), answer)
+}
+
 /// Cheap identity for an image file (path + size + mtime) — mirrors the GGUF
 /// engine's `image_cache_key`.
 /// First index at which `needle` occurs in `hay` at or after `from`.
@@ -1520,6 +1605,7 @@ func inspectModelDir(_ dir: URL) -> ModelMeta {
         }
         meta.effortKwarg = "reasoning_effort"
     }
+    meta.undated = template.contains("current_date | default(") && template.contains("if current_date")
     let archLower = (meta.arch ?? "").lowercased()
     // A rung ladder is itself a thinking model: ATEM reasons in a channel of
     // its own, with neither a `<think>` tag nor an `enable_thinking` switch to
@@ -2690,6 +2776,7 @@ final class Engine: @unchecked Sendable {
         }
         var extra: [String: any Sendable] = [:]
         if let effort, meta.effortLevels.contains(effort) { extra[meta.effortKwarg] = effort }
+        if meta.undated { extra["current_date"] = "" }
         let ids = try applyTemplate(tok, messages: dicts, extra: extra.isEmpty ? nil : extra)
         var text = tok.decode(tokenIds: ids, skipSpecialTokens: false)
         for (stand, raw) in spliced {
@@ -2826,6 +2913,20 @@ final class Engine: @unchecked Sendable {
         // the default in code mode. A turn that already opens with a reasoning
         // block is left alone; doubling it breaks the prefix just as badly.
         let thinking = p.think != false
+        // An ATEM turn with a span to commentary or a tool comes kept as the
+        // model wrote it, for llama.cpp to render each span back to its
+        // recipient (`storeAssistantTurn`). Here it is cut as the app cut it
+        // before: the template takes one answer a turn, and the turn's record is
+        // found under that cut (`atemSplit`).
+        let atemCut: [WireMessage] = messages.map { m in
+            guard m.role == "assistant", (m.reasoningContent ?? "").isEmpty,
+                let (reasoning, answer) = atemSplit(m.content)
+            else { return m }
+            var cut = m
+            cut.content = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            cut.reasoningContent = reasoning.isEmpty ? nil : reasoning
+            return cut
+        }
         let messages: [WireMessage] = {
             // With thinking on the block is the OPENING of a reasoning trace,
             // and a stored turn needs it just as much: the prompt it was
@@ -2836,8 +2937,8 @@ final class Engine: @unchecked Sendable {
             let prefix =
                 meta.layout(thinking: thinking).map { $0.turnPrefix() }
                 ?? (thinking ? "" : meta.turnPrefix)
-            guard !prefix.isEmpty, !meta.inkling else { return messages }
-            return messages.map { m in
+            guard !prefix.isEmpty, !meta.inkling else { return atemCut }
+            return atemCut.map { m in
                 guard m.role == "assistant",
                     !m.content.hasPrefix(prefix),
                     !m.content.trimmingCharacters(in: .whitespaces).hasPrefix("<think>"),
@@ -2884,6 +2985,7 @@ final class Engine: @unchecked Sendable {
         if let effort = p.effort, meta.effortLevels.contains(effort), p.think != false {
             extra[meta.effortKwarg] = effort
         }
+        if meta.undated { extra["current_date"] = "" }
         let userInput = UserInput(chat: chat, additionalContext: extra.isEmpty ? nil : extra)
         // The library's message generator emits role/content only, so a
         // structured `reasoning_content` never reaches the template through it.
@@ -2998,15 +3100,8 @@ final class Engine: @unchecked Sendable {
         if !turnIds.isEmpty, !meta.inkling,
             let layout = meta.layout(thinking: thinking) ?? meta.anchor(thinking: thinking)
         {
-            // The role header alone. A thinking template can fold a whole
-            // empty thought block into what it writes after `assistant\n`,
-            // and that block is not part of the header — it is the first
-            // thing the turn's body has to replace, because the prompt this
-            // turn was generated from wrote a DIFFERENT one there (an opened
-            // thought, not a closed empty one).
-            let fullOpener = layout.open["assistant"] ?? ""
-            let opener =
-                fullOpener.firstIndex(of: "\n").map { String(fullOpener[...$0]) } ?? fullOpener
+            // The role header alone (`replayHeader` says why).
+            let opener = layout.replayHeader()
             var markers: [[Int]] = []
             for c in Set(layout.close.values) {
                 let ids = context.tokenizer.encode(text: c + opener, addSpecialTokens: false)
@@ -3203,9 +3298,7 @@ final class Engine: @unchecked Sendable {
             guard
                 let layout = meta.layout(thinking: thinking) ?? meta.anchor(thinking: thinking)
             else { return [] }
-            let fullOpener = layout.open["assistant"] ?? ""
-            let opener =
-                fullOpener.firstIndex(of: "\n").map { String(fullOpener[...$0]) } ?? fullOpener
+            let opener = layout.replayHeader()
             // The LAST header in the prompt, across every marker — not the
             // first one that happens to yield something. An empty block is a
             // real answer (thinking off leaves nothing between the header and
@@ -4315,7 +4408,13 @@ final class Engine: @unchecked Sendable {
                 let norm = whole.replacingOccurrences(of: "<|channel>", with: "<think>")
                     .replacingOccurrences(of: "<channel|>", with: "</think>")
                 var reasoning = "", answer = norm
-                if let c = norm.range(of: "</think>") {
+                if let atem = atemSplit(whole) {
+                    (reasoning, answer) = atem
+                    // And as it came, for a turn the app stores whole — one
+                    // with no thought to split out.
+                    let raw = whole.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !raw.isEmpty, raw != whole { keys.append(raw) }
+                } else if let c = norm.range(of: "</think>") {
                     let o = norm.range(of: "<think>")
                     let head = (o != nil && o!.lowerBound < c.lowerBound) ? o!.upperBound : norm.startIndex
                     reasoning = String(norm[head ..< c.lowerBound])

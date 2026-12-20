@@ -187,6 +187,9 @@ export function normalizeChannels(s: string): string {
       /(?:<[|｜]start[|｜]>[ \t]*assistant)?[ \t]*to=[\w.*-]+[ \t]*<[|｜]message[|｜]>/gi,
       FINAL,
     )
+    // A span's header ended in `>` rather than `<|message|>`, which a call
+    // read from it has to leave unshown too (callFormat's ATEM_HEAD).
+    .replace(/<[|｜]start[|｜]>[ \t]*assistant[ \t]*to=[\w.*-]+[ \t]*>/gi, FINAL)
     .replace(/<[|｜](?:eom|eot)[|｜]>/gi, END)
     // Gemma 4 control tokens that should never render: <|think|>, turn markers.
     .replace(/<(?:[|｜]think[|｜]?|think[|｜])>\n?/gi, "")

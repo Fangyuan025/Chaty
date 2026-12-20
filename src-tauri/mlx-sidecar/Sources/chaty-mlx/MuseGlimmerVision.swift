@@ -33,6 +33,9 @@ public struct MuseGlimmerVisionConfiguration: Decodable, Sendable {
     var layerNormEps: Float
     var ropeTheta: Float
     var layerTypes: [String]
+    /// 1.5 and later read the position table row by row; 1.0 reads it the way
+    /// its training code did, transposed unless the grid is square.
+    var useIJPosEncoding: Bool
 
     var headDim: Int { hiddenSize / attentionHeads }
     /// Each patch carries every channel of every temporal slice.
@@ -58,6 +61,7 @@ public struct MuseGlimmerVisionConfiguration: Decodable, Sendable {
         case layerNormEps = "layer_norm_eps"
         case ropeParameters = "rope_parameters"
         case layerTypes = "layer_types"
+        case useIJPosEncoding = "use_ij_pos_encoding"
     }
 
     public init(from decoder: Swift.Decoder) throws {
@@ -72,6 +76,7 @@ public struct MuseGlimmerVisionConfiguration: Decodable, Sendable {
         posEmbHeight = try c.decodeIfPresent(Int.self, forKey: .posEmbHeight) ?? 32
         posEmbWidth = try c.decodeIfPresent(Int.self, forKey: .posEmbWidth) ?? 32
         layerNormEps = try c.decodeIfPresent(Float.self, forKey: .layerNormEps) ?? 1e-5
+        useIJPosEncoding = try c.decodeIfPresent(Bool.self, forKey: .useIJPosEncoding) ?? false
         // `rope_parameters` also carries a `rope_type` string, so it cannot be
         // read as a flat number map.
         let rope = try? c.nestedContainer(keyedBy: RopeKeys.self, forKey: .ropeParameters)
@@ -207,59 +212,70 @@ private class MuseGlimmerPatchEmbedder: Module {
     @ModuleInfo(key: "patch_embedding") var patchEmbedding: Linear
     @ModuleInfo(key: "position_embedding_table") var positionTable: Embedding
     let side: Int
+    let ij: Bool
 
     init(_ args: MuseGlimmerVisionConfiguration) {
         self.side = args.posEmbHeight
+        self.ij = args.useIJPosEncoding
         _patchEmbedding.wrappedValue = Linear(args.patchDim, args.hiddenSize, bias: false)
         _positionTable.wrappedValue = Embedding(
             embeddingCount: args.posEmbHeight * args.posEmbWidth, dimensions: args.hiddenSize)
     }
 
+    /// Where `count` evenly spaced samples fall on the table's side: the two
+    /// rows (or columns) each sits between, how far past the first, and
+    /// whether each of the two is inside the table (outside reads zero).
+    private struct Samples {
+        var lo: [Int] = [], hi: [Int] = [], frac: [Float] = []
+        var loIn: [Bool] = [], hiIn: [Bool] = []
+    }
+
+    private func samples(_ count: Int) -> Samples {
+        var s = Samples()
+        for i in 0 ..< count {
+            let sample = (Float(i) + 0.5) * (Float(side) / Float(count)) - 0.5
+            let f = Int(floor(sample))
+            s.lo.append(min(max(f, 0), side - 1))
+            s.hi.append(min(max(f + 1, 0), side - 1))
+            s.frac.append(sample - Float(f))
+            s.loIn.append(f >= 0 && f < side)
+            s.hiIn.append(f + 1 >= 0 && f + 1 < side)
+        }
+        return s
+    }
+
     /// The learned table is a fixed 32×32 grid; an image of any other shape
     /// reads it bilinearly, which is four table lookups per patch weighted by
     /// how far the sample fell between them.
+    ///
+    /// The patches come row by row. With the ij encoding (1.5), patch t sits at
+    /// row t / w of h and column t % w of w. 1.0 was trained on the transposed
+    /// reading: row t / h of w and column t % h of h, the same thing when the
+    /// grid is square (transformers' "Fix Muse Glimmer vision embedding
+    /// order", llama.cpp #32433, mlx-lm's legacy grid).
     private func positions(_ grid: [VisionGrid]) -> MLXArray {
         var idx: [[Int32]] = [[], [], [], []]
         var wts: [[Float]] = [[], [], [], []]
         let side = self.side
         for g in grid {
-            var h0s: [Int] = [], h1s: [Int] = [], dhs: [Float] = []
-            var vh0s: [Bool] = [], vh1s: [Bool] = []
-            for i in 0 ..< g.h {
-                let sample = (Float(i) + 0.5) * (Float(side) / Float(g.h)) - 0.5
-                let f = Int(floor(sample))
-                h0s.append(min(max(f, 0), side - 1))
-                h1s.append(min(max(f + 1, 0), side - 1))
-                dhs.append(sample - Float(f))
-                vh0s.append(f >= 0 && f < side)
-                vh1s.append(f + 1 >= 0 && f + 1 < side)
-            }
-            var w0s: [Int] = [], w1s: [Int] = [], dws: [Float] = []
-            var vw0s: [Bool] = [], vw1s: [Bool] = []
-            for i in 0 ..< g.w {
-                let sample = (Float(i) + 0.5) * (Float(side) / Float(g.w)) - 0.5
-                let f = Int(floor(sample))
-                w0s.append(min(max(f, 0), side - 1))
-                w1s.append(min(max(f + 1, 0), side - 1))
-                dws.append(sample - Float(f))
-                vw0s.append(f >= 0 && f < side)
-                vw1s.append(f + 1 >= 0 && f + 1 < side)
-            }
+            let rowCount = ij ? g.h : g.w
+            let colCount = ij ? g.w : g.h
+            let rows = samples(rowCount)
+            let cols = samples(colCount)
 
             var plane: [[Int32]] = [[], [], [], []]
             var planeW: [[Float]] = [[], [], [], []]
-            for i in 0 ..< g.h {
-                for j in 0 ..< g.w {
-                    let dh = dhs[i], dw = dws[j]
-                    plane[0].append(Int32(h0s[i] * side + w0s[j]))
-                    plane[1].append(Int32(h0s[i] * side + w1s[j]))
-                    plane[2].append(Int32(h1s[i] * side + w0s[j]))
-                    plane[3].append(Int32(h1s[i] * side + w1s[j]))
-                    planeW[0].append((1 - dh) * (1 - dw) * (vh0s[i] && vw0s[j] ? 1 : 0))
-                    planeW[1].append((1 - dh) * dw * (vh0s[i] && vw1s[j] ? 1 : 0))
-                    planeW[2].append(dh * (1 - dw) * (vh1s[i] && vw0s[j] ? 1 : 0))
-                    planeW[3].append(dh * dw * (vh1s[i] && vw1s[j] ? 1 : 0))
-                }
+            for t in 0 ..< g.h * g.w {
+                let i = t / colCount, j = t % colCount
+                let dh = rows.frac[i], dw = cols.frac[j]
+                plane[0].append(Int32(rows.lo[i] * side + cols.lo[j]))
+                plane[1].append(Int32(rows.lo[i] * side + cols.hi[j]))
+                plane[2].append(Int32(rows.hi[i] * side + cols.lo[j]))
+                plane[3].append(Int32(rows.hi[i] * side + cols.hi[j]))
+                planeW[0].append((1 - dh) * (1 - dw) * (rows.loIn[i] && cols.loIn[j] ? 1 : 0))
+                planeW[1].append((1 - dh) * dw * (rows.loIn[i] && cols.hiIn[j] ? 1 : 0))
+                planeW[2].append(dh * (1 - dw) * (rows.hiIn[i] && cols.loIn[j] ? 1 : 0))
+                planeW[3].append(dh * dw * (rows.hiIn[i] && cols.hiIn[j] ? 1 : 0))
             }
             for _ in 0 ..< g.t {
                 for k in 0 ..< 4 {
@@ -669,8 +685,18 @@ public struct MuseGlimmerProcessor: UserInputProcessor {
 
     public func prepare(input: UserInput) async throws -> LMInput {
         let messages = Qwen2VLMessageGenerator().generate(from: input)
-        var tokens = try tokenizer.applyChatTemplate(
-            messages: messages, tools: input.tools, additionalContext: input.additionalContext)
+        // As `applyTemplate` does: a tool result is named when the template
+        // refuses one without (1.5's), so a turn with a picture renders its
+        // results as a turn without one does.
+        var tokens: [Int]
+        do {
+            tokens = try tokenizer.applyChatTemplate(
+                messages: messages, tools: input.tools, additionalContext: input.additionalContext)
+        } catch {
+            guard let retry = filledForTemplate(messages) else { throw error }
+            tokens = try tokenizer.applyChatTemplate(
+                messages: retry, tools: input.tools, additionalContext: input.additionalContext)
+        }
 
         if input.images.isEmpty {
             return LMInput(tokens: MLXArray(tokens))

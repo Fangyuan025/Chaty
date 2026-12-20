@@ -96,7 +96,7 @@ impl Engine {
 
     pub fn bundled(self) -> Bundled {
         match self {
-            Engine::Llama => Bundled { upstream: "ggml-org/llama.cpp", rev: "2dbf557c41a1969a54e1118c9db61c1617ad84b1", date: "2026-12-14T20:58:05Z" },
+            Engine::Llama => Bundled { upstream: "ggml-org/llama.cpp", rev: "a902b6a890a9cbbe706046171c6a4c495ee26b84", date: "2026-12-19T17:11:14Z" },
             Engine::Sd => Bundled { upstream: "leejet/stable-diffusion.cpp", rev: "532d2c15c430a785a712b2d94281f04e733008a4", date: "2026-11-15T10:33:53Z" },
             Engine::Audio => Bundled { upstream: "0xShug0/audio.cpp", rev: "853657577f91bbee946dce8b5111be0ddd8cbe66", date: "2026-11-28T23:15:49Z" },
             Engine::Mlx => Bundled { upstream: "ml-explore/mlx-swift-lm", rev: "6759555f2bd8f18c242102d73d149efde9f2f2e0", date: "2026-11-20T03:26:22Z" },

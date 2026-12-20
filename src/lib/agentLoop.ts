@@ -75,6 +75,9 @@ import { dropOrphanThought, lastTextBlock, normalizeChannels, withoutToolCallSpa
 import { asksAboutThePast, jitHintFor, missingArgLadder, type HintKey } from "./jitHints";
 import {
   argsExample,
+  atemAsCall,
+  atemAside,
+  atemCall,
   callClosers,
   callExample,
   callFormat,
@@ -1036,7 +1039,15 @@ export function storeAssistantTurn(
   // Where the template reads thinking from its own field, the content must
   // hold the answer alone — leaving it inline reaches such a template as an
   // empty thought followed by this turn's markup.
-  const splitReasoning = reasoningField ? thinkPart(turn).trim() : "";
+  //
+  // Except an ATEM turn (Muse-Glimmer) with a span to commentary or a tool: cut
+  // to thought and answer, the recipients are gone, and the turn comes back as
+  // one message to the user with the call run into it. On llama.cpp, which
+  // renders history from what is stored, Muse-Glimmer 1.5 then wrote its third
+  // call that way too — to the user, the tool unnamed — and nothing ran. Kept
+  // as written, each span is rendered back to its recipient (the MLX engine
+  // takes it apart itself, as it did the stored cut).
+  const splitReasoning = reasoningField && !atemAside(turn) ? thinkPart(turn).trim() : "";
   messages.push(
     splitReasoning
       ? {
@@ -2129,6 +2140,16 @@ function tidyKeys(args: Record<string, unknown>): Record<string, unknown> {
 }
 
 function parseAnyCall(text: string): ToolCall | null {
+  // Muse-Glimmer's: a span addressed to the tool, read as the call it holds
+  // (see atemAsCall) — when it is the first call written.
+  const atem = atemCall(text);
+  if (atem && callStart(text) === atem.at) {
+    const inner = atemAsCall(text.slice(atem.at));
+    if (inner !== null && atemCall(inner)?.at !== 0) {
+      const call = parseAnyCall(inner);
+      if (call) return call;
+    }
+  }
   // GigaChat 4's: `<｜GCML｜invoke name="…">` — fullwidth bars no other
   // format writes.
   if (text.includes("<｜GCML｜invoke")) {

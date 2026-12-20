@@ -135,6 +135,71 @@ const CALL_PAIRS: [string, string][] = [
   [AION_OPEN, AION_CLOSE],
 ];
 
+/** Muse-Glimmer (ATEM) addresses each span of a turn to a recipient:
+ *  `to=self` is its thought, `to=user` and `to=commentary` are text, and any
+ *  other name is a tool — `<|start|>assistant to=write_file<|message|>` and
+ *  then the arguments, in whatever form it writes them: Chaty's XML with or
+ *  without the `<function=…>` the recipient already names, its own
+ *  `<atem:invoke>`, or JSON. Without the recipient read as the call's name,
+ *  1.5 asked for a new file wrote `<parameter name=path>…` after
+ *  `to=write_file`, nothing ran, and the turn ended as prose. The
+ *  generation prompt stops at `<|start|>assistant`, so a turn that calls a
+ *  tool straight away opens bare, at ` to=NAME<|message|>`. After a span's
+ *  `<|start|>assistant` a header that ends in `>` instead of `<|message|>` is
+ *  one too: 1.5 wrote `to=glob>` once in eight tasks, and its call was text. */
+const ATEM_HEAD = String.raw`<\|start\|>[ \t]*assistant[ \t]*to=([A-Za-z_][\w.-]*)[ \t]*(?:<\|message\|>|>)|^[ \t]*to=([A-Za-z_][\w.-]*)[ \t]*<\|message\|>`;
+const ATEM_TEXT = new Set(["self", "user", "commentary", "all"]);
+
+/** The first span of `text` addressed to a tool: where its header begins,
+ *  the tool, and where its body begins. */
+export function atemCall(text: string): { at: number; name: string; body: number } | null {
+  const re = new RegExp(ATEM_HEAD, "g");
+  for (let m: RegExpExecArray | null; (m = re.exec(text)); ) {
+    const name = m[1] ?? m[2];
+    if (!ATEM_TEXT.has(name)) return { at: m.index, name, body: m.index + m[0].length };
+  }
+  return null;
+}
+
+/** Whether `text` addresses a span to anything but the thought and the user:
+ *  to commentary, or to a tool. */
+export function atemAside(text: string): boolean {
+  const re = new RegExp(ATEM_HEAD, "g");
+  for (let m: RegExpExecArray | null; (m = re.exec(text)); ) {
+    const name = m[1] ?? m[2];
+    if (name !== "self" && name !== "user") return true;
+  }
+  return false;
+}
+
+/** The call an ATEM span holds, for a `text` that starts with one (null
+ *  otherwise): its body to the span's end, in a form the other readers know —
+ *  `<atem:invoke>` as XML, and named by the recipient where the body does not
+ *  name the tool itself. */
+export function atemAsCall(text: string): string | null {
+  const c = atemCall(text);
+  if (!c || c.at !== 0) return null;
+  let body = text.slice(c.body);
+  const end = body.search(/<\|eo[mt]\|>|<\|start\|>/);
+  if (end !== -1) body = body.slice(0, end);
+  if (/<atem:invoke\b/.test(body)) {
+    return body
+      .replace(/<\/?atem:function_calls>\n?/g, "")
+      .replace(/<atem:invoke\s+name\s*=\s*"([^"]*)"\s*>/g, "<function=$1>")
+      .replace(/<\/atem:invoke>/g, "</function>")
+      .replace(/<atem:parameter\s+name\s*=\s*"([^"]*)"\s*>/g, "<parameter=$1>")
+      .replace(/<\/atem:parameter>/g, "</parameter>");
+  }
+  const t = body.trimStart();
+  if (t.startsWith("<tool_call>") || /<function(?:\s*[=:]|\s+name\s*=)/.test(body)) return body;
+  if (t.startsWith("{")) {
+    if (/^\{\s*"name"\s*:/.test(t)) return `<tool_call>${t}</tool_call>`;
+    const closed = end !== -1 || t.trimEnd().endsWith("}");
+    return `<tool_call>{"name":${JSON.stringify(c.name)},"arguments":${t}${closed ? "}</tool_call>" : ""}`;
+  }
+  return `<function=${c.name}>\n${body.replace(/^\n/, "")}`;
+}
+
 /** Where the first tool call in a model's output begins, in any format; -1
  *  when there is none. */
 export function callStart(text: string): number {
@@ -147,6 +212,8 @@ export function callStart(text: string): number {
   if (ink !== -1 && (at === -1 || ink < at)) at = ink;
   const ol = olalaCallStart(text);
   if (ol !== -1 && (at === -1 || ol < at)) at = ol;
+  const atem = atemCall(text)?.at ?? -1;
+  if (atem !== -1 && (at === -1 || atem < at)) at = atem;
   return at;
 }
 
@@ -181,7 +248,10 @@ export function withoutCalls(text: string): string {
     if (c === -1) return out + rest;
     out += rest.slice(0, c);
     const tail = rest.slice(c);
-    const close = CALL_PAIRS.find(([o]) => tail.startsWith(o))?.[1] ?? "</function>";
+    // An ATEM call is its span, to the span's end.
+    const close = atemCall(tail)?.at === 0
+      ? (/<\|eo[mt]\|>/.exec(tail)?.[0] ?? "<|eom|>")
+      : CALL_PAIRS.find(([o]) => tail.startsWith(o))?.[1] ?? "</function>";
     const k = tail.indexOf(close);
     if (k === -1) return out;
     rest = tail.slice(k + close.length);

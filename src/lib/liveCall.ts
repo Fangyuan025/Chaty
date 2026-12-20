@@ -8,7 +8,7 @@
 // screen, and tolerant of output that ends anywhere — mid-key, mid-escape,
 // mid-marker.
 
-import { callStart, withoutCalls } from "./callFormat";
+import { atemAsCall, callStart, withoutCalls } from "./callFormat";
 import { diffLines } from "./diff";
 
 export type LiveTool = "write_file" | "edit_file" | "multi_edit";
@@ -67,7 +67,10 @@ const EDITS_KEYS = ["edits", "changes", "replacements"];
  *  text the call is writing (a file may well contain `<think>`). */
 function callText(raw: string): string | null {
   const at = callAt(raw);
-  return at === -1 ? null : raw.slice(at);
+  if (at === -1) return null;
+  // An ATEM call is read as the call its span holds (see atemAsCall).
+  const s = raw.slice(at);
+  return atemAsCall(s) ?? s;
 }
 
 /** The tool a call being written is for: null while no call has begun, ""
@@ -101,6 +104,13 @@ export function thoughtEnd(raw: string): number {
     const e = raw.indexOf("<|end_message|>", ink);
     if (e !== -1) end = Math.max(end, e + "<|end_message|>".length);
   }
+  // ATEM: a thought is the span addressed to self, closed by its span's end.
+  const self = /to=self[ \t]*<\|message\|>/g;
+  for (let m: RegExpExecArray | null; (m = self.exec(raw)); ) {
+    const from = m.index + m[0].length;
+    const e = raw.slice(from).search(/<\|eo[mt]\|>/);
+    if (e !== -1) end = Math.max(end, from + e + "<|eom|>".length);
+  }
   return end;
 }
 
@@ -118,9 +128,9 @@ export function callAt(raw: string): number {
     const c2 = callStart(raw.slice(end));
     if (c2 !== -1) return end + c2;
   }
-  const inThought = end !== -1 ? c < end : /<think>|<\|channel>|<ifm[|｜]think|<\|content_thinking\|>/.test(raw.slice(0, c));
+  const inThought = end !== -1 ? c < end : /<think>|<\|channel>|<ifm[|｜]think|<\|content_thinking\|>|to=self[ \t]*<\|message\|>/.test(raw.slice(0, c));
   if (inThought) {
-    const rest = end !== -1 ? raw.slice(c, end).replace(/(?:<\/think>|<channel\|>|<\/ifm[|｜]think\w*>|<\|end_message\|>)$/, "") : raw.slice(c);
+    const rest = end !== -1 ? raw.slice(c, end).replace(/(?:<\/think>|<channel\|>|<\/ifm[|｜]think\w*>|<\|end_message\|>|<\|eo[mt]\|>)$/, "") : raw.slice(c);
     if (withoutCalls(rest).trim()) return -1;
   }
   return c;
