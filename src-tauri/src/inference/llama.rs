@@ -10181,7 +10181,9 @@ mod mtp_head {
             "this model carries no nextn layers — nothing to draft with"
         );
 
-        let question = "Name the capital of France. Answer with one word only.";
+        // An answer of several tokens: one a model gives in a single token
+        // (some answer "Paris" so) ends before the head is asked anything.
+        let question = "Count from 1 to 12 in digits, separated by commas. Nothing else.";
 
         MTP_TOKENS_WON.store(0, Ordering::Relaxed);
         let (engine, _) = LlamaEngine::load(&path, None, Some(2048), true).expect("load with head");
@@ -10193,8 +10195,8 @@ mod mtp_head {
             "the head never won a token — it was switched off, or never asked: {with_head:?}"
         );
         assert!(
-            with_head.to_lowercase().contains("paris"),
-            "expected 'Paris' with the head on: {with_head:?}"
+            with_head.replace(' ', "").contains("1,2,3,4,5"),
+            "expected the count with the head on: {with_head:?}"
         );
 
         // Chat and code mode are the same engine and the same head. They reach

@@ -111,9 +111,11 @@
   the model's working memory, and the head has to go first, as it now does.
   An engine update set aside after such a stop is offered again once rebuilt.
   SenseNova Loop never answered with it on, either — "Decode Error -1" on the
-  first reply: llama.cpp cannot wind its recurrent layers back, so a guess
-  the model turned down stayed in its cache. A model like that now answers
-  without its head, at its usual speed.
+  first reply: llama.cpp kept no way to wind its recurrent layers back, so a
+  guess the model turned down stayed in its cache. It winds them back now as
+  it does Qwen3.5's, whose layers they are, and SenseNova Loop answers with
+  its head word for word as without it, about a third faster. A model whose
+  layers cannot be wound back loads without its head.
 
 ## v2.4.6 — Second thoughts (2026-12-07)
 

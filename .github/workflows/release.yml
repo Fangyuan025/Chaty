@@ -400,7 +400,8 @@ jobs:
             engines, with its pictures, its four strengths and its tool calls in Code mode;
             llama.cpp, MLX and music engine updates build again, the bundled llama.cpp on upstream
             b13525 with every architecture Chaty carries; speculative decoding no longer stops the
-            engine when a model is let go of, and SenseNova Loop answers with it on.
+            engine when a model is let go of, and SenseNova Loop answers with it on, about a third
+            faster.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a
