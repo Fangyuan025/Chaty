@@ -2228,8 +2228,17 @@ final class Engine: @unchecked Sendable {
         items += asides.sorted { $0.used > $1.used }
         var entries: [KeepEntryMeta] = []
         var files: [KeepFile] = []
-        var total = 0, written = 0, kept = 0, left = 0
+        var total = 0, written = 0, kept = 0, left = 0, older = 0
+        // Of a conversation, only the copy used last (as kvkeep.rs's save).
+        var seen = Set<String>()
         for a in items {
+            if let tag = a.tag {
+                if seen.contains(tag) {
+                    older += 1
+                    continue
+                }
+                seen.insert(tag)
+            }
             let estimate = a.disk?.diskBytes ?? a.bytes
             if total + estimate > store.room {
                 left += 1
@@ -2263,7 +2272,7 @@ final class Engine: @unchecked Sendable {
         } catch {
             return "save failed: \(error)"
         }
-        return "saved \(written) conversation(s), \(kept) already on disk, \(left) left out "
+        return "saved \(written) conversation(s), \(kept) already on disk, \(left) left out, \(older) older copies dropped "
             + "(\(total >> 20) MiB, \(Int(Date().timeIntervalSince(t0) * 1000)) ms)"
     }
 

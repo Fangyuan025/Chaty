@@ -952,6 +952,8 @@ pub struct SaveReport {
     pub written: usize,
     pub kept: usize,
     pub left_out: usize,
+    /// Older copies of a conversation saved as it is now.
+    pub older: usize,
     pub bytes: u64,
 }
 
@@ -1184,7 +1186,10 @@ impl Store {
     }
 
     /// Save `items`, the most recently used first, as many as `room` leaves:
-    /// one kept in a file already is named as it is, the rest written. The
+    /// one kept in a file already is named as it is, the rest written. Of a
+    /// conversation, only the copy used last: an older one — the conversation
+    /// before a question was edited or an answer regenerated, which the next
+    /// load could take up only if it went back there — is not saved. The
     /// manifest is replaced last, in one rename — a save cut short leaves the
     /// last one whole — and names every file the next load is to read.
     pub fn save<T: Copy>(&mut self, items: Vec<Item<'_, T>>, to_u32: impl Fn(T) -> u32) -> std::io::Result<SaveReport> {
@@ -1194,7 +1199,15 @@ impl Store {
         let mut report = SaveReport::default();
         let mut metas: Vec<EntryMeta> = Vec::new();
         let mut named: Vec<Arc<DiskFile>> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         for item in items {
+            if let Some(tag) = &item.tag {
+                if seen.contains(tag) {
+                    report.older += 1;
+                    continue;
+                }
+                seen.push(tag.clone());
+            }
             let size = item.size();
             if report.bytes + size > room {
                 report.left_out += 1;
@@ -1768,6 +1781,51 @@ mod tests {
         assert_eq!(files(), 2);
         drop(written);
         assert_eq!(files(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Of a conversation, the save keeps the copy used last only — the one
+    /// before an edited question goes, on disk already or not — and leaves
+    /// copies with no tag as they are.
+    #[test]
+    fn only_the_copy_of_a_conversation_used_last_is_saved() {
+        let root = tmp("older");
+        let (t_new, t_old): (Vec<u32>, Vec<u32>) = ((0..400).collect(), (1000..1300).collect());
+        let (a_new, a_old, b, u1, u2) =
+            (mem(&pattern(50_000, 1)), mem(&pattern(40_000, 2)), mem(&pattern(30_000, 3)), mem(&pattern(20_000, 4)), mem(&pattern(20_000, 5)));
+        fn item<'a>(tokens: &'a [u32], state: &'a Part, used: u64, tag: Option<&str>) -> Item<'a, u32> {
+            Item { tokens, media: None, model: Src::Part(state), head: None, points: vec![], steer: 0.0, used, tag: tag.map(str::to_string), at: 0 }
+        }
+        let key = || Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        let mut st = key();
+        // An earlier session saved the old copy of A.
+        st.save(vec![item(&t_old, &a_old, 1, Some("A"))], |t| t).unwrap();
+        let mut st = key();
+        let back = st.restore(|t: u32| t);
+        let old_on_disk = &back[0].state.model;
+        let r = st
+            .save(
+                vec![
+                    item(&t_new, &a_new, 9, Some("A")),
+                    item(&t_new, &b, 8, Some("B")),
+                    item(&t_old, old_on_disk, 1, Some("A")),
+                    item(&t_new, &u1, 7, None),
+                    item(&t_old, &u2, 6, None),
+                ],
+                |t| t,
+            )
+            .unwrap();
+        assert_eq!((r.written, r.kept, r.older), (4, 0, 1));
+        drop(back);
+        let saved = key().restore(|t: u32| t);
+        let a: Vec<_> = saved.iter().filter(|e| e.tag.as_deref() == Some("A")).collect();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].tokens, t_new);
+        assert_eq!(bytes(&a[0].state.model), pattern(50_000, 1));
+        assert_eq!(saved.iter().filter(|e| e.tag.is_none()).count(), 2);
+        // The old copy's file went with it.
+        let files = std::fs::read_dir(&st.dir).unwrap().flatten().filter(|d| d.path().extension().is_some_and(|x| x == "kv")).count();
+        assert_eq!(files, 4);
         let _ = std::fs::remove_dir_all(&root);
     }
 

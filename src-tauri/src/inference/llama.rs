@@ -1958,10 +1958,11 @@ fn save_kept(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], media: Opti
     items.extend(asides.into_iter().map(aside_item));
     let r = st.save(items, to_u32).context("saving the kept conversations")?;
     Ok(format!(
-        "saved {} conversation(s), {} already on disk, {} left out ({} MiB, {} ms)",
+        "saved {} conversation(s), {} already on disk, {} left out, {} older copies dropped ({} MiB, {} ms)",
         r.written,
         r.kept,
         r.left_out,
+        r.older,
         r.bytes >> 20,
         t0.elapsed().as_millis()
     ))
