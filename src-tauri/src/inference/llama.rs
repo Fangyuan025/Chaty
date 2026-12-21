@@ -3871,7 +3871,8 @@ fn with_think_off_prefix(
 /// — LFM3 writes `<think></think>`, nothing between — and a stored turn wearing
 /// Chaty's spelling instead no longer matched what the model continued from:
 /// 0% reuse on every turn. Where the template leaves the block to Chaty, it is
-/// Chaty's own prefill.
+/// Chaty's own prefill; where it writes past turns as it opened them, there is
+/// nothing to put in front (`off_block`).
 fn think_off_block(model: &LlamaModel) -> String {
     static CACHE: OnceLock<Mutex<std::collections::HashMap<u64, String>>> = OnceLock::new();
     let src = model.meta_val_str("tokenizer.chat_template").unwrap_or_default();
@@ -3881,19 +3882,40 @@ fn think_off_block(model: &LlamaModel) -> String {
         return hit;
     }
     let off = super::jinja::Kwargs { enable_thinking: Some(false), ..Default::default() };
-    let user = [ChatMessage { role: Role::User, content: "q".into(), images: vec![], reasoning_content: None }];
+    let say = |role, content: &str| ChatMessage { role, content: content.into(), images: vec![], reasoning_content: None };
+    let user = [say(Role::User, "q")];
     let block = match (render_chat_with(model, &user, true, off), render_chat_with(model, &user, false, off)) {
-        (Ok(gen), Ok(body)) => gen
-            .strip_prefix(&body)
-            .and_then(|tail| tail.find("<think>").map(|at| tail[at..].to_string()))
-            .filter(|b| b.contains("</think>")),
-        _ => None,
-    }
-    .unwrap_or_else(|| THINK_OFF_PREFIX.to_string());
+        (Ok(gen), Ok(body)) => off_block(&gen, &body, || {
+            let past = [say(Role::User, "q"), say(Role::Assistant, OFF_BLOCK_REPLY), say(Role::User, "q")];
+            render_chat_with(model, &past, true, off).ok()
+        }),
+        _ => THINK_OFF_PREFIX.to_string(),
+    };
     if let Ok(mut c) = cache.lock() {
         c.insert(key, block.clone());
     }
     block
+}
+
+/// The reply `off_block` is shown a past turn with.
+const OFF_BLOCK_REPLY: &str = "Reply.";
+
+/// `think_off_block`, from the template's own renders with thinking off: a
+/// question with the reply opened (`gen`), without (`body`), and with
+/// `OFF_BLOCK_REPLY` given to it and another asked (`past`). A reply opened on
+/// a bare `</think>`, no `<think>` before it, as Spark-X2.6 and DeepSeek V3.1
+/// open one, is written so in the turns after it as well: Chaty's block on top
+/// had every turn part from the cache where the last reply began, the whole of
+/// it read again, and showed the model turns it was never trained on.
+fn off_block(gen: &str, body: &str, past: impl FnOnce() -> Option<String>) -> String {
+    let tail = gen.strip_prefix(body).unwrap_or_default();
+    if let Some(at) = tail.find("<think>").filter(|&at| tail[at..].contains("</think>")) {
+        return tail[at..].to_string();
+    }
+    if tail.contains("</think>") && past().is_some_and(|p| p.starts_with(&format!("{gen}{OFF_BLOCK_REPLY}"))) {
+        return String::new();
+    }
+    THINK_OFF_PREFIX.to_string()
 }
 
 /// The message rewrite itself, with the model question already answered so the
@@ -10445,6 +10467,24 @@ mod think_off_prefix {
 
     fn msg(role: Role, content: &str) -> ChatMessage {
         ChatMessage { role, content: content.into(), images: vec![], reasoning_content: None }
+    }
+
+    /// The block a template's own renders call for.
+    #[test]
+    fn the_block_is_the_one_the_template_writes() {
+        let none = || -> Option<String> { panic!("no past turn is needed") };
+        // Closed by the template, in its own spelling.
+        assert_eq!(off_block("<u>q<a><think></think>", "<u>q", none), "<think></think>");
+        // Left to Chaty.
+        assert_eq!(off_block("<u>q<a>", "<u>q", none), THINK_OFF_PREFIX);
+        assert_eq!(off_block("<u>q<a><think>", "<u>q", none), THINK_OFF_PREFIX);
+        // A bare close, written in past turns too: nothing to add.
+        let gen = "<u>q<a></think>";
+        assert_eq!(off_block(gen, "<u>q", || Some(format!("{gen}{OFF_BLOCK_REPLY}<e><u>q<a></think>"))), "");
+        // Written only as the reply opens: Chaty's, as before.
+        assert_eq!(off_block(gen, "<u>q", || Some(format!("<u>q<a>{OFF_BLOCK_REPLY}<e><u>q<a></think>"))), THINK_OFF_PREFIX);
+        let turns = [ChatMessage { role: Role::Assistant, content: "the answer".into(), images: vec![], reasoning_content: None }];
+        assert_eq!(prefixed_assistant_turns(&turns, Some(""))[0].content, "the answer");
     }
 
     #[test]

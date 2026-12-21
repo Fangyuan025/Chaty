@@ -120,6 +120,12 @@
   it does Qwen3.5's, whose layers they are, and SenseNova Loop answers with
   its head word for word as without it, about a third faster. A model whose
   layers cannot be wound back loads without its head.
+- **Follow-ups on Spark-X2.6 start at once.** With thinking off, Chaty put an
+  empty thought in front of its past replies, which its template opens
+  without one: every message had the whole of the last reply read again, and
+  the model saw turns written as it was never trained to. They go back as the
+  template writes them now — after a 300-token reply, 19 tokens to read
+  instead of 297. Other models whose template does the same are covered.
 
 ## v2.4.6 — Second thoughts (2026-12-07)
 
