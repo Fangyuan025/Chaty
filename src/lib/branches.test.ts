@@ -75,13 +75,12 @@ describe("answer versions", () => {
     expect(versionAt(back.branches, back.msgs, 1)).toEqual({ at: 0, n: 2 });
   });
 
-  it("round-trips through what is kept on disk, without what lives in memory", () => {
+  it("round-trips through what is kept on disk, what the model was given included", () => {
     const msgs = [{ ...u("q1"), modelContent: "dated q1" }, a("r1")];
     const b = setAside({}, msgs, 0);
     const s = serializeBranches(b);
-    expect(s).not.toContain("dated");
     expect(b[""].tails[0][0].modelContent).toBe("dated q1");
-    expect(parseBranches(s)).toEqual({ "": { tails: [[u("q1"), a("r1")], []], active: 1 } });
+    expect(parseBranches(s)).toEqual({ "": { tails: [[{ ...u("q1"), modelContent: "dated q1" }, a("r1")], []], active: 1 } });
     expect(parseBranches("")).toEqual({});
     expect(parseBranches("nonsense")).toEqual({});
     expect(parseBranches('{"x":{"tails":[[]],"active":4}}')).toEqual({});

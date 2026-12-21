@@ -39,6 +39,11 @@ pub struct StoredMessage {
     /// before it was recorded).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// What the model was given for a question — the question with today's
+    /// date or the search results before it — when that is not the question
+    /// alone ("" otherwise). Every later prompt repeats the turn so.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_content: String,
 }
 
 /// One source of an answer: a web page (`url`) or a knowledge-base passage
@@ -83,7 +88,8 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at      INTEGER NOT NULL,
     images          TEXT NOT NULL DEFAULT '[]',
     sources         TEXT NOT NULL DEFAULT '[]',
-    model           TEXT NOT NULL DEFAULT ''
+    model           TEXT NOT NULL DEFAULT '',
+    model_content   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
 CREATE TABLE IF NOT EXISTS code_sessions (
@@ -182,6 +188,12 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
     // regenerate or an edit set aside. Before it, either one threw the turn
     // it replaced away.
     let _ = conn.execute("ALTER TABLE conversations ADD COLUMN branches TEXT NOT NULL DEFAULT ''", []);
+    // Migration for DBs created before v2.4.7's last build: what the model was
+    // given for a question — today's date, the search results — besides the
+    // question. It lived on screen only, so a conversation opened again sent
+    // its earlier questions without it, and the cache kept for it, on disk
+    // or in memory, no longer matched past the first of them.
+    let _ = conn.execute("ALTER TABLE messages ADD COLUMN model_content TEXT NOT NULL DEFAULT ''", []);
     migrate_image_sessions(&conn);
     // Sweep messages left behind by a conversation that is already gone. No
     // screen can reach one — every read goes through a conversation id — so
@@ -325,6 +337,15 @@ pub fn save_message(
     Ok(())
 }
 
+/// What the model was given for a question, kept with it (`StoredMessage::model_content`).
+#[tauri::command]
+pub fn message_model_content_set(db: State<'_, Db>, id: String, model_content: String) -> Result<(), String> {
+    let conn = lock(&db)?;
+    conn.execute("UPDATE messages SET model_content = ?2 WHERE id = ?1", params![id, model_content])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// The row `save_message` writes. `sources` None keeps the ones there.
 #[allow(clippy::too_many_arguments)]
 fn put_message(
@@ -390,7 +411,7 @@ pub fn get_messages(db: State<'_, Db>, conversation_id: String) -> Result<Vec<St
     let conn = lock(&db)?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, role, content, created_at, images, sources, model FROM messages
+            "SELECT id, role, content, created_at, images, sources, model, model_content FROM messages
              WHERE conversation_id = ?1 ORDER BY created_at ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -404,6 +425,7 @@ pub fn get_messages(db: State<'_, Db>, conversation_id: String) -> Result<Vec<St
                 images: images_from_json(r.get(4)?),
                 sources: sources_from_json(r.get(5)?),
                 model: r.get(6)?,
+                model_content: r.get(7)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -422,6 +444,8 @@ pub struct MsgIn {
     pub sources: Vec<MsgSource>,
     #[serde(default)]
     pub model: String,
+    #[serde(default, rename = "modelContent")]
+    pub model_content: String,
 }
 
 /// Replace ALL messages of a conversation with `messages` (in order). Used by
@@ -456,9 +480,9 @@ pub fn replace_messages(
         let images_json = serde_json::to_string(&m.images).unwrap_or_else(|_| "[]".into());
         let sources_json = serde_json::to_string(&m.sources).unwrap_or_else(|_| "[]".into());
         tx.execute(
-            "INSERT INTO messages (id, conversation_id, role, content, created_at, images, sources, model)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![m.id, conversation_id, m.role, m.content, base + i as i64, images_json, sources_json, m.model],
+            "INSERT INTO messages (id, conversation_id, role, content, created_at, images, sources, model, model_content)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![m.id, conversation_id, m.role, m.content, base + i as i64, images_json, sources_json, m.model, m.model_content],
         )
         .map_err(|e| e.to_string())?;
     }
@@ -2240,6 +2264,62 @@ mod tests {
             .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
             .expect("still readable");
         assert_eq!(n, 1);
+    }
+
+    /// What the model was given for a question is kept with it: a database
+    /// from before has the column added, a reply written over the row by the
+    /// backend leaves it, and it reads back with the message.
+    #[test]
+    fn what_the_model_was_given_for_a_question_is_kept_with_it() {
+        let dir = std::env::temp_dir().join(format!("chaty-modelcontent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chaty.db");
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, model_path TEXT,
+                     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, role TEXT NOT NULL,
+                     content TEXT NOT NULL, created_at INTEGER NOT NULL);
+                 INSERT INTO conversations VALUES ('c', 't', NULL, 1, 1);
+                 INSERT INTO messages VALUES ('q', 'c', 'user', 'what now?', 1);",
+            )
+            .unwrap();
+        }
+        let db = super::init_db(&path).unwrap();
+        let conn = super::lock_connection(&db.0);
+        conn.execute("UPDATE messages SET model_content = ?2 WHERE id = ?1", params!["q", "Today is Monday.\n\nwhat now?"])
+            .unwrap();
+        super::put_message(&conn, "q", "c", "user", "what now?", 2, "[]", None, None).unwrap();
+        let mc: String = conn.query_row("SELECT model_content FROM messages WHERE id = 'q'", [], |r| r.get(0)).unwrap();
+        assert_eq!(mc, "Today is Monday.\n\nwhat now?");
+        let m: super::StoredMessage = conn
+            .query_row(
+                "SELECT id, role, content, created_at, model_content FROM messages WHERE id = 'q'",
+                [],
+                |r| {
+                    Ok(super::StoredMessage {
+                        id: r.get(0)?,
+                        role: r.get(1)?,
+                        content: r.get(2)?,
+                        created_at: r.get(3)?,
+                        images: vec![],
+                        sources: vec![],
+                        model: String::new(),
+                        model_content: r.get(4)?,
+                    })
+                },
+            )
+            .unwrap();
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(json["modelContent"], "Today is Monday.\n\nwhat now?");
+        let back: super::MsgIn =
+            serde_json::from_value(serde_json::json!({"id": "q", "role": "user", "content": "x", "modelContent": "y"})).unwrap();
+        assert_eq!(back.model_content, "y");
+        drop(conn);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The schema plus the migrations `init_db` applies, on an in-memory DB.

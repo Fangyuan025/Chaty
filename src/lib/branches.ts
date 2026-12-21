@@ -22,7 +22,7 @@ export interface TailMsg {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   sources?: any[];
   model?: string;
-  /** What the model was given for a user turn; in memory only. */
+  /** What the model was given for a user turn, kept with it. */
   modelContent?: string;
 }
 
@@ -105,11 +105,12 @@ export function switchVersion<M extends TailMsg>(
 }
 
 function strip(m: TailMsg): TailMsg {
-  const { id, role, content, images, sources, model } = m;
+  const { id, role, content, images, sources, model, modelContent } = m;
   const out: TailMsg = { id, role, content };
   if (images?.length) out.images = images;
   if (sources?.length) out.sources = sources;
   if (model) out.model = model;
+  if (modelContent) out.modelContent = modelContent;
   return out;
 }
 

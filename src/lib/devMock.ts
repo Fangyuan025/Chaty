@@ -1226,6 +1226,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "save_conversation":
     case "save_message":
     case "replace_messages":
+    case "message_model_content_set":
     case "rename_conversation":
     case "set_conversation_pinned":
     case "delete_conversation": {

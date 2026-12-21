@@ -142,6 +142,7 @@ import {
   canvasSessionSave,
   canvasSessionLoad,
   saveConversation,
+  messageModelContentSet,
   saveMessage,
   setTrayLanguage,
   synthesize,
@@ -187,8 +188,9 @@ interface UiMessage extends ChatMessage {
   /** The model that wrote a reply — shown under it. */
   model?: string;
   /** What the model was given for this user turn — today's date and the
-   *  search results before the question. Kept (in memory) so every later
-   *  prompt repeats the turn exactly as the cache holds it. */
+   *  search results before the question. Kept, with the message on disk too,
+   *  so every later prompt repeats the turn exactly as the cache holds it —
+   *  after the conversation is opened again as well. */
   modelContent?: string;
 }
 
@@ -715,11 +717,12 @@ export default function App() {
           images: m.images,
           sources: m.sources?.length ? m.sources : undefined,
           model: m.model || undefined,
+          modelContent: m.modelContent || undefined,
         }));
         // The reply is still being written, so it is not in the conversation
         // yet — put the bubble back where it was.
         if (!rows.some((m) => m.id === turn.messageId)) {
-          rows.push({ id: turn.messageId, role: "assistant", content: acc, images: undefined, sources: undefined, model: undefined });
+          rows.push({ id: turn.messageId, role: "assistant", content: acc, images: undefined, sources: undefined, model: undefined, modelContent: undefined });
         }
         setMessages(rows);
         setConversationId(turn.conversationId);
@@ -2950,6 +2953,7 @@ ${pdf ? ready : ""}
         images: m.images,
         sources: m.sources?.length ? m.sources : undefined,
         model: m.model || undefined,
+        modelContent: m.modelContent || undefined,
       }));
       // Back to the conversation whose reply is still being written: it is
       // not saved yet (or the saved one is the reply it replaces) — the bubble
@@ -3123,7 +3127,8 @@ ${pdf ? ready : ""}
       for (const m of slice) {
         const id = uid();
         await saveMessage(id, newId, m.role, m.content, m.images, m.sources, m.model);
-        copied.push({ id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model });
+        if (m.modelContent) await messageModelContentSet(id, m.modelContent);
+        copied.push({ id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model, modelContent: m.modelContent });
       }
       setConversationId(newId);
       setMessages(copied);
@@ -3560,6 +3565,10 @@ ${pdf ? ready : ""}
     const asked = history[lastUserAt];
     if (asked && given?.role === "user" && given.content !== asked.content) {
       setMessages((cur) => cur.map((m) => (m.id === asked.id ? { ...m, modelContent: given.content } : m)));
+      // On disk too: opened again — after a restart, or from another
+      // conversation — it is sent as it was now, and the cache kept for it
+      // goes on from there.
+      messageModelContentSet(asked.id, given.content).catch((e) => console.error(e));
     }
     const sent: ChatMessage[] = [
       ...(sysParts.length ? [{ role: "system" as const, content: sysParts.join("\n\n") }] : []),
@@ -3877,7 +3886,7 @@ ${pdf ? ready : ""}
     try {
       await replaceMessages(
         conversationId,
-        history.map((m) => ({ id: m.id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model })),
+        history.map((m) => ({ id: m.id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model, modelContent: m.modelContent })),
       );
       await refreshConversations();
     } catch (e) {
@@ -3901,7 +3910,7 @@ ${pdf ? ready : ""}
     try {
       await replaceMessages(
         conversationId,
-        history.map((m) => ({ id: m.id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model })),
+        history.map((m) => ({ id: m.id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model, modelContent: m.modelContent })),
       );
       await refreshConversations();
     } catch (e) {
@@ -3928,7 +3937,7 @@ ${pdf ? ready : ""}
     try {
       await replaceMessages(
         convId,
-        out.msgs.map((m) => ({ id: m.id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model })),
+        out.msgs.map((m) => ({ id: m.id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model, modelContent: m.modelContent })),
       );
     } catch (e) {
       console.error(e);

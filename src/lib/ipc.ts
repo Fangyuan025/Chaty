@@ -1886,6 +1886,9 @@ export interface StoredMessage {
   sources?: SearchResult[];
   /** The model that wrote a reply. */
   model?: string;
+  /** What the model was given for a question besides it — today's date, the
+   *  search results — when it was more than the question. */
+  modelContent?: string;
 }
 
 export async function saveConversation(
@@ -1910,6 +1913,12 @@ export async function saveMessage(
   await invoke("save_message", { id, conversationId, role, content, images: images ?? null, sources: sources ?? null, model: model ?? null });
 }
 
+/** Keep what the model was given for a question, with it: every later prompt
+ *  repeats the turn so, after the conversation is opened again too. */
+export async function messageModelContentSet(id: string, modelContent: string): Promise<void> {
+  await invoke("message_model_content_set", { id, modelContent });
+}
+
 /** What a conversation's ("chat") or a Code session's ("code") last reply
  *  counted — its context ring — as kept with it; "" when nothing has. */
 export async function sessionStatsGet(kind: "chat" | "code", id: string): Promise<string> {
@@ -1932,7 +1941,7 @@ export async function getMessages(conversationId: string): Promise<StoredMessage
 /** Replace all messages of a conversation (for edit / regenerate truncation). */
 export async function replaceMessages(
   conversationId: string,
-  messages: { id: string; role: Role; content: string; images?: string[]; sources?: SearchResult[]; model?: string }[],
+  messages: { id: string; role: Role; content: string; images?: string[]; sources?: SearchResult[]; model?: string; modelContent?: string }[],
 ): Promise<void> {
   await invoke("replace_messages", { conversationId, messages });
 }

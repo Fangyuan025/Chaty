@@ -784,6 +784,7 @@ pub fn run() {
             store::save_conversation,
             store::save_message,
             store::replace_messages,
+            store::message_model_content_set,
             store::list_conversations,
             store::get_messages,
             store::delete_conversation,
