@@ -2362,6 +2362,15 @@ fn keep_before_cut(
             eprintln!("llama-keep: took up {} tokens set aside{from}, resuming at {prefix} ({} ms)", cached.len(), t0.elapsed().as_millis());
         }
     }
+    // Cut short of its end, the cache is not that conversation's from here,
+    // unless the turn says it is (the caller sets its tag). A turn that says
+    // none — a podcast, Live mode, an edit in the canvas — shares a template's
+    // first tokens with it and no more: left under its name, that turn was
+    // what the save wrote of the conversation, whose own copy, set aside,
+    // went as an older one.
+    if prefix < cached.len() {
+        k.keep.tag = None;
+    }
     // A stuck state cannot be cut back; go back to a point and cut the
     // attention cache there instead.
     if prefix < cached.len() && stuck {

@@ -2838,7 +2838,7 @@ final class Engine: @unchecked Sendable {
         // chat re-read the whole of it (0% reused, Qwen3.6 35B).
         if params.scratch == true {
             let saved = (kvCache, kvTokens, kvEvaluated, kvImageKeys, kvState, pendingBlock, liveTurnKeys)
-            let savedMore = (inklingAnchor, kvTurnKeys, outerTurnKeys, asides, points)
+            let savedMore = (inklingAnchor, kvTurnKeys, outerTurnKeys, asides, points, kvTag)
             kvCache = nil
             kvTokens = []
             kvEvaluated = 0
@@ -2857,7 +2857,7 @@ final class Engine: @unchecked Sendable {
             side.keepTag = nil
             await generate(messages: messages, params: side)
             (kvCache, kvTokens, kvEvaluated, kvImageKeys, kvState, pendingBlock, liveTurnKeys) = saved
-            (inklingAnchor, kvTurnKeys, outerTurnKeys, asides, points) = savedMore
+            (inklingAnchor, kvTurnKeys, outerTurnKeys, asides, points, kvTag) = savedMore
             return
         }
         guard let container else {
@@ -3404,10 +3404,16 @@ final class Engine: @unchecked Sendable {
             var start = 0
             var state: LMOutput.State? = nil
             keepBeforeCut(tokens: tokens, textOnly: mediaRuns.isEmpty)
-            // Whose the cache is now: this turn's, if it says.
+            // Whose the cache is now: this turn's, if it says; one that does
+            // not leaves it as it was only where it goes on from all of the
+            // cache. Another prompt (a podcast, Live mode, an edit in the
+            // canvas) under the conversation's name was what the save wrote
+            // of it, its own copy, set aside, gone as an older one.
             if let tag = p.keepTag {
                 kvTag = tag
                 kvGone = false
+            } else if kvCache == nil || tokens.count <= kvTokens.count || !tokens.starts(with: kvTokens) {
+                kvTag = nil
             }
             if let cached = kvCache, !kvTokens.isEmpty {
                 var common = 0

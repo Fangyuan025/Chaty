@@ -3563,12 +3563,15 @@ ${pdf ? ready : ""}
     // Qwen3's `/no_think` — stays with it for the prompts after this one.
     const given = modelHistory[modelHistory.length - 1];
     const asked = history[lastUserAt];
-    if (asked && given?.role === "user" && given.content !== asked.content) {
-      setMessages((cur) => cur.map((m) => (m.id === asked.id ? { ...m, modelContent: given.content } : m)));
+    // Asked again without them (web search turned off, then regenerated), what
+    // was kept from the time before goes: this is what the model has now.
+    const added = given?.role === "user" && given.content !== asked?.content ? given.content : undefined;
+    if (asked && given?.role === "user" && added !== (asked.modelContent || undefined)) {
+      setMessages((cur) => cur.map((m) => (m.id === asked.id ? { ...m, modelContent: added } : m)));
       // On disk too: opened again — after a restart, or from another
       // conversation — it is sent as it was now, and the cache kept for it
       // goes on from there.
-      messageModelContentSet(asked.id, given.content).catch((e) => console.error(e));
+      messageModelContentSet(asked.id, added ?? "").catch((e) => console.error(e));
     }
     const sent: ChatMessage[] = [
       ...(sysParts.length ? [{ role: "system" as const, content: sysParts.join("\n\n") }] : []),
