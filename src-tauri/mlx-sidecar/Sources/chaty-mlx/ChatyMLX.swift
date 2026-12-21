@@ -2003,15 +2003,20 @@ final class Engine: @unchecked Sendable {
                 a.state = state ?? a.state
                 a.points = pts
                 a.bytes = disk.loadBytes
+                // Read whole (`loadPromptCacheSnapshot`): its files go now,
+                // and it goes to disk again as the engine goes.
+                a.disk = nil
                 taken = a
+                store?.letGo(disk.file)
                 if log {
                     FileHandle.standardError.write(
                         ("mlx-keep: read \(a.evaluated) tokens back from disk (\(disk.loadBytes >> 20) MiB, "
-                            + "\(Int(Date().timeIntervalSince(t0) * 1000)) ms)\n").data(using: .utf8)!)
+                            + "\(Int(Date().timeIntervalSince(t0) * 1000)) ms), its files deleted\n").data(using: .utf8)!)
                 }
             } catch {
                 // (`log` is the switch above here.)
                 FileHandle.standardError.write(Data("chaty-mlx: could not read a conversation back from disk: \(error)\n".utf8))
+                store?.letGo(disk.file)
                 taken = nil
                 furthest = live
             }

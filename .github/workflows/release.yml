@@ -389,8 +389,10 @@ jobs:
             became a fraction of one. A conversation with a picture in it, or a Code session that took
             a screenshot of its page, is kept the same way. Regenerating an answer, editing a question
             or rewinding a Code session reads only that turn again, on Qwen3.5–4 and Inkling 2 too.
-            The model menu marks the model that holds a conversation's cache, and Settings → Model →
-            Cache shows what it takes on disk, clears it, or keeps it in memory only.
+            A cache read back from disk leaves it at once and is written again when the model is
+            ejected, switched or Chaty quits. The model menu marks the model that holds a
+            conversation's cache, and Settings → Model → Cache shows what it takes on disk, clears
+            it, or keeps it in memory only.
 
             ## Smaller things
 

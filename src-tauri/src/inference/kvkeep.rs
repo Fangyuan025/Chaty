@@ -23,7 +23,8 @@
 //! quitting, the same model loaded again, another kind of model taking its
 //! place — what is kept goes to disk (`Store`), and the next load of the same
 //! model reads back the tokens of each, its state only when a prompt goes on
-//! from it.
+//! from it. Then its file goes at once: the disk holds what the engine has
+//! not taken up, and what it holds goes back there as it goes.
 //!
 //! A conversation with a picture in it — one attached to a message, a Code
 //! session's screenshot — is held by the cache as the prompt it read, not as
@@ -304,6 +305,19 @@ impl Part {
             Part::Disk(r) => Some(&r.file),
         }
     }
+
+    /// A copy in memory of its own, one on disk read back: what outlives the
+    /// file it was in. Not a mapping of the file, which would hold on to its
+    /// disk space after it is deleted.
+    fn in_memory(&self) -> std::io::Result<Part> {
+        let read = match self {
+            Part::Mem(p) => return Pages::from_bytes(p.as_slice()).map(Part::Mem),
+            Part::Disk(r) => r.read()?,
+        };
+        #[cfg(unix)]
+        let read = Pages::from_bytes(read.as_slice())?;
+        Ok(Part::Mem(read))
+    }
 }
 
 /// Memory: a state on disk holds none, and disk.
@@ -347,6 +361,16 @@ impl Saved {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The store's file it is in, if it is on disk.
+    pub fn file(&self) -> Option<&Arc<DiskFile>> {
+        self.model.file()
+    }
+
+    /// A copy in memory of its own (see `Part::in_memory`).
+    pub fn in_memory(&self) -> std::io::Result<Saved> {
+        Ok(Saved { model: self.model.in_memory()?, head: self.head.as_ref().map(Part::in_memory).transpose()? })
     }
 }
 
@@ -1104,6 +1128,35 @@ impl Store {
         &self.dir
     }
 
+    /// A conversation taken up from `file` is in the cache now: the file goes
+    /// at once, its disk space with it, and the manifest no longer names it.
+    /// It goes to disk again as the engine goes (the model ejected or another
+    /// taking its place), as it is then. Nothing may read the file after: a
+    /// point of it kept on is read into memory first (`Saved::in_memory`).
+    pub fn let_go(&mut self, file: &Arc<DiskFile>) {
+        let name = file.path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        self.entries.remove(&name);
+        let path = self.dir.join(MANIFEST);
+        let manifest: Option<Manifest> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        if let Some(mut m) = manifest {
+            let before = m.entries.len();
+            m.entries.retain(|e| e.file != name);
+            if m.entries.len() != before {
+                let tmp = self.dir.join(format!("{MANIFEST}.tmp"));
+                let written = serde_json::to_vec(&m)
+                    .ok()
+                    .is_some_and(|b| std::fs::write(&tmp, b).is_ok() && std::fs::rename(&tmp, &path).is_ok());
+                if !written {
+                    // Better the file kept than a manifest naming one gone.
+                    let _ = std::fs::remove_file(&tmp);
+                    return;
+                }
+            }
+        }
+        file.named.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::remove_file(&file.path);
+    }
+
     /// A name no file in the folder has.
     fn fresh(&mut self) -> (String, PathBuf) {
         loop {
@@ -1715,6 +1768,52 @@ mod tests {
         assert_eq!(files(), 2);
         drop(written);
         assert_eq!(files(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A conversation taken up from disk goes from it at once — its file and
+    /// its manifest entry, the others' left as they are — and its points,
+    /// read into memory first, outlive the file; the save as the engine goes
+    /// writes it again.
+    #[test]
+    fn a_conversation_taken_up_from_disk_goes_from_it() {
+        let root = tmp("letgo");
+        let tokens: Vec<u32> = (0..300).collect();
+        let (a, b, pa) = (mem(&pattern(70_000, 1)), mem(&pattern(70_000, 2)), mem(&pattern(9_000, 3)));
+        let key = || Store::new(root.clone(), "k".into(), "llama", "llama:1".into(), "m".into());
+        let mut st = key();
+        st.save(
+            vec![
+                Item { tokens: &tokens, media: None, model: Src::Part(&a), head: None, points: vec![(120, Src::Part(&pa))], steer: 0.0, used: 2, tag: Some("A".into()), at: 0 },
+                Item { tokens: &tokens, media: None, model: Src::Part(&b), head: None, points: vec![], steer: 0.0, used: 1, tag: Some("B".into()), at: 0 },
+            ],
+            |t| t,
+        )
+        .unwrap();
+        let dir = st.dir.clone();
+        let files = || std::fs::read_dir(&dir).unwrap().flatten().filter(|d| d.path().extension().is_some_and(|x| x == "kv")).count();
+        let named = || kept_tags(&root, &["llama:1".into()]).into_iter().flat_map(|(_, t)| t).map(|(t, _)| t).collect::<Vec<_>>();
+        assert_eq!((files(), named().len()), (2, 2));
+
+        let mut st = key();
+        let back = st.restore(|t: u32| t);
+        let ea = back.iter().find(|e| e.tag.as_deref() == Some("A")).unwrap();
+        let file = ea.state.file().cloned().unwrap();
+        assert!(ea.state.model.open().is_ok());
+        let point = ea.points[0].state.in_memory().unwrap();
+        st.let_go(&file);
+        assert_eq!(files(), 1);
+        assert_eq!(named(), vec!["B".to_string()]);
+        // What was read into memory is whole; the file is not there to read.
+        assert_eq!(bytes(&point.model), pattern(9_000, 3));
+        assert!(ea.state.model.open().is_err());
+        drop(back);
+        drop(file);
+        assert_eq!(files(), 1);
+        // The next load reads back the other only.
+        let mut again = key();
+        let left = again.restore(|t: u32| t);
+        assert_eq!(left.iter().map(|e| e.tag.clone().unwrap()).collect::<Vec<_>>(), vec!["B".to_string()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1,7 +1,8 @@
 // What the engine keeps, on disk: the conversations set aside where memory
 // has no room for them, and all of them as the engine goes — read back by the
 // next load of the same model, after the app restarts or another model has
-// been in its place. The app's other engine does the same (kvkeep.rs), in the
+// been in its place. One read back goes from disk at once, to go back there
+// as the engine goes. The app's other engine does the same (kvkeep.rs), in the
 // same folder: one subfolder per model, named by the app, which also deletes
 // the folders of the models used longest ago to keep the whole within bounds.
 
@@ -194,6 +195,30 @@ final class KeepStore {
 
     func remember(_ meta: KeepEntryMeta) { metas[meta.file] = meta }
     func meta(_ id: String) -> KeepEntryMeta? { metas[id] }
+
+    /// A conversation read back from `file` is in the cache now: its files go
+    /// at once, their disk space with them, and the manifest no longer names
+    /// it. It goes to disk again as the engine goes, as it is then.
+    func letGo(_ file: KeepFile) {
+        metas[file.id] = nil
+        if let data = try? Data(contentsOf: manifestURL),
+            var m = try? JSONDecoder().decode(KeepManifest.self, from: data)
+        {
+            let before = m.entries.count
+            m.entries.removeAll { $0.file == file.id }
+            if m.entries.count != before {
+                let tmp = dir.appendingPathComponent("manifest.json.tmp")
+                guard (try? JSONEncoder().encode(m).write(to: tmp)) != nil, rename(tmp.path, manifestURL.path) == 0
+                else {
+                    // Better the files kept than a manifest naming some gone.
+                    try? FileManager.default.removeItem(at: tmp)
+                    return
+                }
+            }
+        }
+        file.named = false
+        for url in file.urls { try? FileManager.default.removeItem(at: url) }
+    }
 
     /// Name `entries` in a new manifest — replaced in one rename, so a save
     /// cut short leaves the last one whole — and delete every other file.

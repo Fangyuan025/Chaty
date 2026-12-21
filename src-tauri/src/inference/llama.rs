@@ -2224,6 +2224,24 @@ fn fit_disk(keep: &mut kvkeep::Keep<LlamaToken, Saved>, st: &kvkeep::Store, more
     while keep.aside_disk_bytes() as u64 + more > room && keep.drop_oldest_on_disk() {}
 }
 
+/// A conversation taken up from disk goes from it (`Store::let_go`): its
+/// state is in the cache, and its points, which the cache goes on with, are
+/// read into memory first — as many as `points_cap` leaves room for. How many.
+fn off_disk(k: &mut Kept, file: &std::sync::Arc<kvkeep::DiskFile>, points: Vec<kvkeep::Point<Saved>>) -> usize {
+    k.keep.points.clear();
+    let cap = points_cap();
+    for p in points {
+        match p.state.in_memory() {
+            Ok(s) => k.keep.add_point(p.n, s, cap),
+            Err(e) => eprintln!("llama-keep: could not read a point back from disk ({e})"),
+        }
+    }
+    if let Some(st) = k.store.as_mut() {
+        st.let_go(file);
+    }
+    k.keep.points.len()
+}
+
 /// Memory is short: the conversation set aside in memory longest ago goes to
 /// disk, or with no store, goes. False if none was in memory.
 fn spill_oldest(k: &mut Kept, log: bool) -> bool {
@@ -2310,7 +2328,7 @@ fn keep_before_cut(
     }
     if let Some(i) = found {
         let a = k.keep.take_aside(i);
-        let from = if matches!(a.state.model, Part::Disk(_)) { " from disk" } else { "" };
+        let file = a.state.file().cloned();
         let t0 = Instant::now();
         dec.clear_kv_cache();
         cached.clear();
@@ -2320,6 +2338,9 @@ fn keep_before_cut(
         drop(a.state);
         if let Err(e) = put {
             eprintln!("llama-keep: could not put a conversation back ({e}); reading it again");
+            if let Some(f) = &file {
+                off_disk(k, f, Vec::new());
+            }
             dec.clear_kv_cache();
             return 0;
         }
@@ -2328,7 +2349,13 @@ fn keep_before_cut(
             *tokens = sp;
         }
         *cached = a.tokens;
-        k.keep.points = a.points;
+        let from = match &file {
+            Some(f) => format!(" from disk, its file deleted ({} point(s) kept)", off_disk(k, f, a.points)),
+            None => {
+                k.keep.points = a.points;
+                String::new()
+            }
+        };
         prefix = m.min(tokens.len() - 1);
         if log {
             eprintln!("llama-keep: took up {} tokens set aside{from}, resuming at {prefix} ({} ms)", cached.len(), t0.elapsed().as_millis());
@@ -2422,14 +2449,23 @@ fn keep_before_media(
     }
     let Some(i) = found else { return live };
     let a = k.keep.take_aside(i);
-    let from = if matches!(a.state.model, Part::Disk(_)) { " from disk" } else { "" };
     let t0 = Instant::now();
     dec.clear_kv_cache();
     cached.clear();
     *media_cache = None;
     k.keep.points.clear();
     let put = put_state(dec, &a.state, LlamaStateSeqFlags::empty());
+    let file = a.state.file().cloned();
     drop(a.state);
+    // Read back from disk: in the cache now, or not to be — its file goes.
+    // Its points with it: the cache of a prompt with pictures takes none.
+    let from = match &file {
+        Some(f) => {
+            off_disk(k, f, Vec::new());
+            " from disk, its file deleted"
+        }
+        None => "",
+    };
     if let Err(e) = put {
         eprintln!("llama-keep: could not put a conversation back ({e}); reading it again");
         dec.clear_kv_cache();

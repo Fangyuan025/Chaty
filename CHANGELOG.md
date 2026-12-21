@@ -16,7 +16,9 @@
   disk when the model goes. Coming back to it starts at once, speculative
   decoding on or off: 0.2 seconds on Qwen4, under two on Inkling; back on
   Qwen4 from another model, 0.4 seconds, and on Inkling 2 seconds instead of
-  19. When memory runs short, what was left longest ago goes to disk; the
+  19. What is taken up from disk leaves it at once, its space freed while the
+  model holds it, and goes back as it is then when the model is ejected,
+  another takes its place or Chaty quits. When memory runs short, what was left longest ago goes to disk; the
   disk holds at most 20 GB of it, never more than half the free space, and
   the model used longest ago goes first. Deleting a conversation or a Code
   session deletes what is kept of it, in memory and on disk. A conversation
