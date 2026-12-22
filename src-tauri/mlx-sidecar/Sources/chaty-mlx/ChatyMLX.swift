@@ -2096,7 +2096,8 @@ final class Engine: @unchecked Sendable {
             _ = disk
             return true
         }
-        guard let store else {
+        // One of no conversation is kept in memory or not at all (`saveKept`).
+        guard let store, a.tag != nil else {
             asides.remove(at: i)
             return false
         }
@@ -2229,6 +2230,11 @@ final class Engine: @unchecked Sendable {
         var entries: [KeepEntryMeta] = []
         var files: [KeepFile] = []
         var total = 0, written = 0, kept = 0, left = 0, older = 0
+        // What is no conversation's (a podcast, a Live talk, deep research, an
+        // edit in the canvas) is not written: nothing goes on from it later,
+        // and no conversation deleted would take it along.
+        let unnamed = items.filter { $0.tag == nil }.count
+        items.removeAll { $0.tag == nil }
         // Of a conversation, only the copy used last (as kvkeep.rs's save).
         var seen = Set<String>()
         for a in items {
@@ -2272,7 +2278,8 @@ final class Engine: @unchecked Sendable {
         } catch {
             return "save failed: \(error)"
         }
-        return "saved \(written) conversation(s), \(kept) already on disk, \(left) left out, \(older) older copies dropped "
+        return "saved \(written) conversation(s), \(kept) already on disk, \(left) left out, \(older) older copies dropped, "
+            + "\(unnamed) of no conversation "
             + "(\(total >> 20) MiB, \(Int(Date().timeIntervalSince(t0) * 1000)) ms)"
     }
 

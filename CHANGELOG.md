@@ -20,7 +20,8 @@
   model holds it, and goes back as it is then when the model is ejected,
   another takes its place or Chaty quits, the latest version of each
   conversation only: what it was before a question was edited is not kept on
-  disk. When memory runs short, what was left longest ago goes to disk; the
+  disk, nor is what belongs to no conversation — a podcast, a Live talk, deep
+  research, an edit in the canvas. When memory runs short, what was left longest ago goes to disk; the
   disk holds at most 20 GB of it, never more than half the free space, and
   the model used longest ago goes first. Deleting a conversation or a Code
   session deletes what is kept of it, in memory and on disk. A conversation

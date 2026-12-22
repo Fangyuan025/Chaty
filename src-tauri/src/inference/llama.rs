@@ -1956,13 +1956,21 @@ fn save_kept(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], media: Opti
     let mut asides: Vec<_> = keep.asides().iter().collect();
     asides.sort_by_key(|a| std::cmp::Reverse(a.used()));
     items.extend(asides.into_iter().map(aside_item));
+    // What is no conversation's (a podcast, a Live talk, deep research, an
+    // edit in the canvas) is not written: nothing goes on from it later, and
+    // no conversation deleted would take it along. It stays in memory while
+    // the engine runs, here as in `spill_oldest` and `set_aside`.
+    let all = items.len();
+    items.retain(|i| i.tag.is_some());
+    let unnamed = all - items.len();
     let r = st.save(items, to_u32).context("saving the kept conversations")?;
     Ok(format!(
-        "saved {} conversation(s), {} already on disk, {} left out, {} older copies dropped ({} MiB, {} ms)",
+        "saved {} conversation(s), {} already on disk, {} left out, {} older copies dropped, {} of no conversation ({} MiB, {} ms)",
         r.written,
         r.kept,
         r.left_out,
         r.older,
+        unnamed,
         r.bytes >> 20,
         t0.elapsed().as_millis()
     ))
@@ -2183,7 +2191,9 @@ fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], media: Opti
         return;
     }
     let Kept { keep, store, .. } = k;
-    let Some(st) = store.as_mut() else {
+    // One of no conversation is kept in memory or not at all (`save_kept`).
+    let named = keep.tag.is_some();
+    let Some(st) = store.as_mut().filter(|_| named) else {
         keep.drop_points_after(keep_upto);
         if log {
             eprintln!(
@@ -2249,7 +2259,8 @@ fn spill_oldest(k: &mut Kept, log: bool) -> bool {
     let Kept { keep, store, .. } = k;
     let mut wrote = 0u64;
     let spilled = keep.spill_oldest(|a| {
-        let st = store.as_mut()?;
+        // One of no conversation goes altogether (`save_kept`).
+        let st = store.as_mut().filter(|_| a.tag.is_some())?;
         let item = aside_item(a);
         wrote = item.size();
         match st.write(item, to_u32) {
