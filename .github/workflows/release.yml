@@ -421,31 +421,25 @@ jobs:
           files: dist/*
           generate_release_notes: true
           body: |
-            ## Back where you were
+            ## Chaty in T3 Code and other apps
 
-            Going back to a conversation, in chat or in Code, goes on from where it was instead of
-            reading it all again — after switching to another model and back, a setting that
-            reloads the model, or quitting Chaty. On Qwen4 35B-A3B, 22 seconds before the first word
-            became a fraction of one. A conversation with a picture in it, or a Code session that took
-            a screenshot of its page, is kept the same way. Regenerating an answer, editing a question
-            or rewinding a Code session reads only that turn again, on Qwen3.5–4 and Inkling 2 too.
-            A cache read back from disk leaves it at once and is written again when the model is
-            ejected, switched or Chaty quits, the latest version of each conversation only. The model menu marks the model that holds a
-            conversation's cache, and Settings → Model → Cache shows what it takes on disk, clears
-            it, or keeps it in memory only.
+            The coding agent now runs outside Chaty's window too: in T3 Code, and in any app that
+            takes an agent over the Agent Client Protocol. It is Code mode's agent, on the local
+            models, settings and skills you have in Chaty, with its thinking, diffs, task plan,
+            permissions and questions shown the way that app shows them. Threads share one model
+            and one reply at a time, and a thread opened again goes on from where it was.
+
+            In T3 Code: Settings → Providers → Add provider → Show more → Local ACP command, then
+            `/Applications/Chaty.app/Contents/MacOS/chaty-headless` with the argument `acp`. On
+            Windows and Linux, unpack `chaty-agent-*` from below and give the path of
+            `chaty-headless` in it.
 
             ## Smaller things
 
-            Code mode, the slash commands and the MCP store in Portuguese; chat titles are titles
-            again, naming a first message rather than answering it; a reply's copy, regenerate,
-            branch and read-aloud are icons, copy turning to a tick; Muse-Glimmer 1.5 on both
-            engines, with its pictures, its four strengths and its tool calls in Code mode;
-            llama.cpp, MLX and music engine updates build again, the bundled llama.cpp on upstream
-            b13525 with every architecture Chaty carries; speculative decoding no longer stops the
-            engine when a model is let go of, and SenseNova Loop answers with it on, about a third
-            faster. Long Code sessions type and stream smoothly; searching past conversations, a
-            knowledge base or a project's code is several times faster; and a workspace named
-            build, dist or target can be searched.
+            Small models call MCP servers' tools with fewer mistakes, and a call that lacks an
+            argument is put right before you are asked to allow it. A call sent back to the model
+            for a word to you is no longer taken for one that ran. The caches threads in other apps
+            keep count toward the same disk limit as Chaty's own.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a
@@ -459,7 +453,7 @@ jobs:
             | **Windows x64** | `Chaty_*_x64-setup.exe` — per-user installer, no admin |
             | **macOS (Apple Silicon)** | `Chaty_*_aarch64.dmg` |
             | **Linux x64 (beta)** | `Chaty_*_amd64.AppImage` — `chmod +x` and run |
-            | **Agent for editors (ACP)** | `chaty-agent-*` — Chaty's coding agent in T3 Code and other apps |
+            | **Agent for other apps (ACP)** | `chaty-agent-*` — Chaty's coding agent in T3 Code and other apps |
 
             ### macOS first launch
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.4.8 — In your editor (unreleased)
+## v2.4.8 — Plugged in (2026-12-23)
 
 ### Chaty's agent in T3 Code and other apps
 
