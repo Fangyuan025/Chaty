@@ -7,8 +7,11 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-/// Managed handle to the on-disk database.
-pub struct Db(pub Mutex<Connection>);
+/// Managed handle to the on-disk database: the connection everything goes
+/// through, and one that only reads, for the searches. A search reads every
+/// message there is; on the one connection, whatever was saved meanwhile
+/// waited for it — on the main thread, with the window standing still.
+pub struct Db(pub Mutex<Connection>, Option<Mutex<Connection>>);
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -209,7 +212,12 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
             eprintln!("store: swept {n} message(s) whose conversation no longer exists");
         }
     }
-    Ok(Db(Mutex::new(conn)))
+    let reader = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok();
+    Ok(Db(Mutex::new(conn), reader.map(Mutex::new)))
 }
 
 /// Rebuild a database's indexes when they no longer match their tables.
@@ -284,6 +292,40 @@ fn lock_connection(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connecti
 
 fn lock<'a>(db: &'a State<'_, Db>) -> Result<std::sync::MutexGuard<'a, Connection>, String> {
     Ok(lock_connection(&db.0))
+}
+
+/// The connection the searches read through (see `Db`).
+fn lock_reader<'a>(db: &'a State<'_, Db>) -> std::sync::MutexGuard<'a, Connection> {
+    lock_connection(db.1.as_ref().unwrap_or(&db.0))
+}
+
+/// The most sessions held at once while a search goes through them.
+const SESSION_BATCH: usize = 32;
+
+/// Every Code session (or the one asked for), the most recent first: id,
+/// title, when it changed, its transcript. In order by their ids alone, each
+/// row then read as it is reached — sorted whole, every transcript there is
+/// went through the sort.
+type SessionRow = (String, String, i64, String);
+fn sessions_newest_first<'a>(
+    conn: &'a Connection,
+    only: Option<&str>,
+) -> rusqlite::Result<impl Iterator<Item = rusqlite::Result<SessionRow>> + 'a> {
+    let ids: Vec<String> = match only {
+        Some(id) => vec![id.to_string()],
+        None => conn
+            .prepare("SELECT id FROM code_sessions ORDER BY updated_at DESC")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?,
+    };
+    let mut row = conn.prepare("SELECT id, title, updated_at, data FROM code_sessions WHERE id = ?1")?;
+    Ok(ids.into_iter().filter_map(move |id| {
+        match row.query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))) {
+            // Deleted since the ids were read, or asked for and not there.
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            other => Some(other),
+        }
+    }))
 }
 
 /// Create or update a conversation (id supplied by the caller).
@@ -527,12 +569,16 @@ pub fn clear_all_conversations(app: tauri::AppHandle, db: State<'_, Db>) -> Resu
 /// ordered by most-recently-updated. Powers the sidebar full-text search.
 #[tauri::command(async)]
 pub fn search_conversations(db: State<'_, Db>, query: String) -> Result<Vec<String>, String> {
+    let conn = lock_reader(&db);
+    search_conversations_conn(&conn, &query)
+}
+
+fn search_conversations_conn(conn: &Connection, query: &str) -> Result<Vec<String>, String> {
     let q = query.trim();
     if q.is_empty() {
         return Ok(Vec::new());
     }
     let pattern = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-    let conn = lock(&db)?;
     let mut stmt = conn
         .prepare(
             "SELECT DISTINCT m.conversation_id
@@ -1131,50 +1177,54 @@ pub fn code_session_search(
     session_id: Option<String>,
     limit: Option<u32>,
 ) -> Result<Vec<SessionHit>, String> {
-    let terms = search_terms(&query);
-    let limit = limit.unwrap_or(8).clamp(1, 30) as usize;
-    let conn = lock(&db)?;
-    let mut rows: Vec<(String, String, i64, String)> = Vec::new();
-    if let Some(id) = session_id.as_deref() {
-        let row = conn
-            .query_row(
-                "SELECT id, title, updated_at, data FROM code_sessions WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .map(Some)
-            .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                other => Err(other.to_string()),
-            })?;
-        rows.extend(row);
-    } else {
-        // Every session is read: a query is scored, not matched word for word,
-        // so no single word can be required of the blob up front.
-        let mut stmt = conn
-            .prepare("SELECT id, title, updated_at, data FROM code_sessions ORDER BY updated_at DESC")
-            .map_err(|e| e.to_string())?;
-        rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-            .and_then(|it| it.collect())
-            .map_err(|e| e.to_string())?;
-    }
+    let conn = lock_reader(&db);
+    code_session_search_conn(&conn, &query, session_id.as_deref(), limit.unwrap_or(8).clamp(1, 30) as usize)
+}
+
+fn code_session_search_conn(
+    conn: &Connection,
+    query: &str,
+    session_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SessionHit>, String> {
+    let terms = search_terms(query);
     // One session may not fill the answer on its own when several were asked.
     let per_session = if session_id.is_some() { limit } else { 3.min(limit) };
+    // Every session is read: a query is scored, not matched word for word, so
+    // no single word can be required of the blob up front.
+    let rows = sessions_newest_first(conn, session_id).map_err(|e| e.to_string())?;
     let mut scored: Vec<(usize, i64, SessionHit)> = Vec::new();
-    for (id, title, updated_at, data) in rows {
-        // A session none of the words appear in at all is skipped before its
-        // JSON is parsed — the cost of searching everything is then reading
-        // the blobs, not decoding them.
-        if !terms.is_empty() {
-            let low = data.to_lowercase();
-            if !terms.iter().any(|t| low.contains(&t.iter().collect::<String>())) {
-                continue;
+    let mut failed = None;
+    crate::par::in_order(
+        SESSION_BATCH,
+        rows,
+        |row| {
+            let (id, title, updated_at, data) = row?;
+            // A session none of the words appear in at all is skipped before its
+            // JSON is parsed — the cost of searching everything is then reading
+            // the blobs, not decoding them.
+            if !terms.is_empty() {
+                let low = data.to_lowercase();
+                if !terms.iter().any(|t| low.contains(&t.iter().collect::<String>())) {
+                    return Ok(Vec::new());
+                }
             }
-        }
-        for (points, hit) in session_hits(&id, &title, updated_at, &data, &terms, per_session) {
-            scored.push((points, updated_at, hit));
-        }
+            let hits = session_hits(&id, &title, updated_at, &data, &terms, per_session);
+            Ok(hits.into_iter().map(|(points, hit)| (points, updated_at, hit)).collect())
+        },
+        |hits: rusqlite::Result<Vec<_>>| match hits {
+            Ok(hits) => {
+                scored.extend(hits);
+                true
+            }
+            Err(e) => {
+                failed = Some(e.to_string());
+                false
+            }
+        },
+    );
+    if let Some(e) = failed {
+        return Err(e);
     }
     // The best answers first, and among equals the most recent session.
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.turn.cmp(&b.2.turn)));
@@ -1200,14 +1250,25 @@ fn code_session_find_conn(conn: &Connection, query: &str) -> Result<Vec<String>,
     if needle.is_empty() {
         return Ok(Vec::new());
     }
-    let mut stmt = conn
-        .prepare("SELECT id, data FROM code_sessions ORDER BY updated_at DESC")
-        .map_err(|e| e.to_string())?;
-    let rows: Vec<(String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .and_then(|it| it.collect())
-        .map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().filter(|(_, data)| session_mentions(data, &needle)).map(|(id, _)| id).collect())
+    let rows = sessions_newest_first(conn, None).map_err(|e| e.to_string())?;
+    let mut found = Ok(Vec::new());
+    crate::par::in_order(
+        SESSION_BATCH,
+        rows,
+        |row| row.map(|(id, _, _, data)| session_mentions(&data, &needle).then_some(id)),
+        |id| match (id, &mut found) {
+            (Ok(id), Ok(ids)) => {
+                ids.extend(id);
+                true
+            }
+            (Err(e), _) => {
+                found = Err(e.to_string());
+                false
+            }
+            (_, Err(_)) => false,
+        },
+    );
+    found
 }
 
 /// Code sessions whose words contain `query` (case-insensitive), most recent
@@ -1215,7 +1276,7 @@ fn code_session_find_conn(conn: &Connection, query: &str) -> Result<Vec<String>,
 /// (titles are matched there as the user types).
 #[tauri::command(async)]
 pub fn code_session_find(db: State<'_, Db>, query: String) -> Result<Vec<String>, String> {
-    let conn = lock(&db)?;
+    let conn = lock_reader(&db);
     code_session_find_conn(&conn, &query)
 }
 
@@ -1982,6 +2043,37 @@ pub fn data_stats(app: tauri::AppHandle, db: State<'_, Db>) -> Result<DataStats,
 mod tests {
     use rusqlite::{params, Connection};
     use super::{branches_get, branches_set, put_message, search_terms, session_hits, session_mentions, sources_from_json, stats_get, stats_set, stats_table, MsgSource};
+
+    /// A search reads the whole history; a message saved meanwhile must not
+    /// wait for it, and the next search finds what was saved.
+    #[test]
+    fn a_save_does_not_wait_for_a_search() {
+        let dir = std::env::temp_dir().join(format!("chaty-reader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = super::init_db(&dir.join("chaty.db")).unwrap();
+        let session = |id: &str, at: i64| {
+            let data = r#"[{"role":"user","text":"about the lighthouse"}]"#;
+            db.0.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO code_sessions (id, title, data, created_at, updated_at) VALUES (?1, ?1, ?2, ?3, ?3)",
+                    params![id, data, at],
+                )
+                .unwrap();
+        };
+        session("old", 1);
+        let reader = db.1.as_ref().expect("a reading connection").lock().unwrap();
+        // The search is half way through its rows as the save goes in.
+        let mut rows = super::sessions_newest_first(&reader, None).unwrap();
+        assert_eq!(rows.next().unwrap().unwrap().0, "old");
+        session("new", 2);
+        drop(rows);
+        assert_eq!(super::code_session_find_conn(&reader, "Lighthouse").unwrap(), ["new", "old"]);
+        assert!(reader.execute("DELETE FROM code_sessions", []).is_err(), "it only reads");
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// What happened on the owner's machine: a copy of `chaty.db` with a Code
     /// session deleted was put over the file while the app had it open and

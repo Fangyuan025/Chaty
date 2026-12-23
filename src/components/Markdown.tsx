@@ -1629,6 +1629,19 @@ const Block = memo(function Block({
   );
 });
 
+/** A text rendered whole, again only when it changes. Parsing is most of what
+ *  a reply costs, and ReactMarkdown parses on every render: a Code session's
+ *  whole history was parsed again for each key typed and each word streamed. */
+const Whole = memo(function Whole({ src, plugins }: { src: string; plugins: unknown }) {
+  return (
+    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={plugins as never} components={components}>
+      {src}
+    </ReactMarkdown>
+  );
+});
+
+const NO_CITES: CiteSource[] = [];
+
 /** Markdown renderer with GFM tables, KaTeX math, and code highlighting.
  *  When `cites` is given, inline 【N】 markers become hoverable anchors.
  *
@@ -1670,7 +1683,7 @@ export function Markdown({
   }, [blocks, children]);
   return (
     <StreamingContext.Provider value={isStreaming}>
-    <CitesContext.Provider value={cites ?? []}>
+    <CitesContext.Provider value={cites ?? NO_CITES}>
       {parts ? (
         parts.map((b, i) => (
           <Block
@@ -1685,13 +1698,7 @@ export function Markdown({
           />
         ))
       ) : (
-        <ReactMarkdown
-          remarkPlugins={remarkPlugins}
-          rehypePlugins={plugins as never}
-          components={components}
-        >
-          {children}
-        </ReactMarkdown>
+        <Whole src={children} plugins={plugins} />
       )}
     </CitesContext.Provider>
     </StreamingContext.Provider>

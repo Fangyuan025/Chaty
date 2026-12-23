@@ -1091,9 +1091,13 @@ export async function agentListDir(path?: string): Promise<AgentDirEntry[]> {
 export async function agentGlob(pattern: string): Promise<string[]> {
   return invoke<string[]>("agent_glob", { pattern });
 }
-/** Filename search for the @-mention picker (substring, capped, skips VCS/build dirs). */
+/** Filename search for the @-mention picker (substring, best match first, capped, skips VCS/build dirs). */
 export async function agentListFiles(query?: string, limit?: number): Promise<string[]> {
   return invoke<string[]>("agent_list_files", { query, limit });
+}
+/** Those of `paths` that are no longer on disk. */
+export async function agentGoneFiles(paths: string[]): Promise<string[]> {
+  return invoke<string[]>("agent_gone_files", { paths });
 }
 
 /** Fused, file-ranked code search digest (BM25 + filename + exact-phrase,

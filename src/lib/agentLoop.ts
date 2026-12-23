@@ -42,6 +42,7 @@ import {
   agentListGrants,
   agentSearchFiles,
   agentListDir,
+  agentGoneFiles,
   agentListFiles,
   agentReadFile,
   agentReadFileRaw,
@@ -6474,8 +6475,7 @@ export async function runAgentTurn(
         !resultText.startsWith("ERROR")
       ) {
         try {
-          const alive = new Set(await agentListFiles(undefined, 4000));
-          const gone = [...editedFiles].filter((f) => !alive.has(f));
+          const gone = await agentGoneFiles([...editedFiles]);
           if (gone.length) {
             for (const f of gone) {
               editedFiles.delete(f);
@@ -6488,7 +6488,7 @@ export async function runAgentTurn(
                 : `\n\n[warning] That command deleted ${gone.length} file(s) you wrote this turn (${shown}). They will not come back on their own — if the delivery still needs them, re-write each one now; if the cleanup was intentional, re-plan and continue.`;
           }
         } catch {
-          /* listing unavailable: skip the audit rather than fail the step */
+          /* disk unavailable: skip the audit rather than fail the step */
         }
       }
       // Permission-error attribution (calculator-session audit): the model

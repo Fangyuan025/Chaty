@@ -58,18 +58,18 @@ import { SetupModal } from "./components/SetupModal";
 import { KnowledgePanel } from "./components/KnowledgePanel";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
-import { SelectBar, SelectCheck, SelectToggle, selectClick, useMultiSelect } from "./components/MultiSelect";
+import { SelectBar, SelectToggle, selectClick, useMultiSelect } from "./components/MultiSelect";
+import { keepRows } from "./lib/keepRows";
+import { ConvRow, useLive, type RowActions } from "./components/SideRow";
 import { isVoiceDownloadCancelled } from "./lib/voiceError";
 import { CanvasPanel, type CanvasVersion } from "./components/CanvasPanel";
 import { fixInstruction } from "./lib/canvasSource";
 import { CanvasOpenContext, CodeCollapseContext } from "./components/Markdown";
 import { useConfirm } from "./components/ConfirmModal";
-import { IconPin, IconPinFilled, IconEdit } from "./components/icons";
 import { PodcastPanel } from "./components/PodcastPanel";
 import { DeepResearchPanel } from "./components/DeepResearchPanel";
 import { CodeMode, type CodeActions, type CodeActivity } from "./components/CodeMode";
 import { BusyNote } from "./components/BusyNote";
-import { SwapText } from "./components/SwapText";
 import { dlOverall, onDownloadDone, useDownloads } from "./lib/downloads";
 import { ImageStudio } from "./components/ImageStudio";
 import { ImageSidebar } from "./components/ImageSidebar";
@@ -2057,7 +2057,8 @@ export default function App() {
 
   async function refreshConversations() {
     try {
-      setConversations(await listConversations());
+      const list = await listConversations();
+      setConversations((cur) => keepRows(cur, list));
     } catch (e) {
       console.error(e);
     }
@@ -2165,6 +2166,10 @@ export default function App() {
     setCanvasKey(html);
     setCanvasOpen(true);
   }
+  // One function for good: every code block in the conversation reads it, and
+  // a new one each render drew them all again on each frame of a reply.
+  const openInCanvasRef = useLive(openInCanvas);
+  const openCanvas = useCallback((raw: string) => openInCanvasRef.current(raw), [openInCanvasRef]);
   // DEV hook: drive the full canvas stack from the console/harness without a
   // model round-trip (the console-pipeline hunt needed exactly this).
   if (import.meta.env.DEV) {
@@ -4104,7 +4109,19 @@ ${pdf ? ready : ""}
       )
     : conversations;
   // The sidebar's conversations top to bottom, as drawn.
-  const sideOrder = (q ? visibleConvs : recencyGroups(visibleConvs).flatMap((g) => g.items)).map((c) => c.id);
+  const convGroups = q ? [{ key: "results" as const, items: visibleConvs }] : recencyGroups(visibleConvs);
+  const sideOrder = convGroups.flatMap((g) => g.items.map((c) => c.id));
+  const convActions = useLive<RowActions<Conversation>>({
+    click: (c, e) => {
+      if (!selectClick(convSel, c.id, e)) void openConversation(c.id);
+    },
+    rename: startRename,
+    setDraft: (_, draft) => setRenameDraft(draft),
+    commitRename: () => void commitRename(),
+    cancelRename: () => setRenamingId(null),
+    remove: (c) => void handleDelete(c.id),
+    togglePin: (c) => void handleTogglePin(c),
+  });
   convSel.order(sideOrder);
   // Back to a new conversation from one: four other ideas.
   useEffect(() => {
@@ -4309,7 +4326,7 @@ ${pdf ? ready : ""}
   };
 
   return (
-    <CanvasOpenContext.Provider value={openInCanvas}>
+    <CanvasOpenContext.Provider value={openCanvas}>
     <CodeCollapseContext.Provider value={settings.chatCollapseCode}>
     <div className="app">
       <CommandPalette open={showCmdk} onClose={() => setShowCmdk(false)} commands={commands} searchSettings={paletteSettings} />
@@ -4434,95 +4451,20 @@ ${pdf ? ready : ""}
                 {conversations.length === 0 ? t("noConversations") : t("noMatches")}
               </div>
             ) : (
-              (q
-                ? [{ key: "results" as const, items: visibleConvs }]
-                : recencyGroups(visibleConvs)
-              ).map((g) => (
+              convGroups.map((g) => (
               <div key={g.key} className="conv-group">
                 {g.key !== "results" && <div className="conv-group-label">{t(RECENCY_LABEL[g.key])}</div>}
               {g.items.map((c) => (
-                <div
+                <ConvRow
                   key={c.id}
-                  className={`conv-item ${c.id === conversationId && !convSel.selecting ? "active" : ""} ${
-                    c.pinned ? "pinned" : ""
-                  } ${convSel.selecting ? "selecting" : ""} ${convSel.selected.has(c.id) ? "picked" : ""}${
-                    c.id === chatGen ? " is-busy" : c.id === chatUnseen ? " is-done" : ""
-                  }`}
-                  onClick={(e) => {
-                    if (renamingId === c.id) return;
-                    if (selectClick(convSel, c.id, e)) return;
-                    openConversation(c.id);
-                  }}
-                >
-                  {convSel.selecting && <SelectCheck on={convSel.selected.has(c.id)} />}
-                  {renamingId === c.id ? (
-                    <input
-                      className="conv-rename"
-                      autoFocus
-                      value={renameDraft}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onClick={(e) => e.stopPropagation()}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !imeEnter(e)) {
-                          e.preventDefault();
-                          void commitRename();
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          setRenamingId(null);
-                        }
-                      }}
-                      onBlur={() => void commitRename()}
-                    />
-                  ) : (
-                    <>
-                      <SwapText
-                        className="conv-title"
-                        text={c.title}
-                        title={`${c.title}\n${t("renameHint")}`}
-                        onDoubleClick={(e) => {
-                          if (convSel.selecting) return;
-                          e.stopPropagation();
-                          startRename(c);
-                        }}
-                      />
-                      {(c.id === chatGen || c.id === chatUnseen) && (
-                        <span className="sr-only">{t(c.id === chatGen ? "stBusy" : "stDone")}</span>
-                      )}
-                      {!convSel.selecting && <div className="conv-actions">
-                        <button
-                          className={`conv-act ${c.pinned ? "on" : ""}`}
-                          title={c.pinned ? t("unpinConv") : t("pinConv")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleTogglePin(c);
-                          }}
-                        >
-                          {c.pinned ? <IconPinFilled size={13} /> : <IconPin size={13} />}
-                        </button>
-                        <button
-                          className="conv-act"
-                          title={t("renameConv")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            startRename(c);
-                          }}
-                        >
-                          <IconEdit size={13} />
-                        </button>
-                        <button
-                          className="conv-del"
-                          title={t("deleteConv")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDelete(c.id);
-                          }}
-                        >
-                          <Icon name="x" size={11} strokeWidth={2.2} />
-                        </button>
-                      </div>}
-                    </>
-                  )}
-                </div>
+                  row={c}
+                  active={c.id === conversationId && !convSel.selecting}
+                  selecting={convSel.selecting}
+                  picked={convSel.selected.has(c.id)}
+                  state={c.id === chatGen ? "busy" : c.id === chatUnseen ? "done" : null}
+                  draft={renamingId === c.id ? renameDraft : null}
+                  actions={convActions}
+                />
               ))}
               </div>
               ))
@@ -4693,7 +4635,7 @@ ${pdf ? ready : ""}
                     {streamingId !== m.id && m.content.trim() && (
                       <div className="msg-actions">
                         {/* Drawn as the question's are, the copy turning to a tick. */}
-                        <UserCopy content={stripThink(m.content)} title={t("copyTitle")} />
+                        <UserCopy content={() => stripThink(m.content)} title={t("copyTitle")} />
                         <button
                           className="user-edit"
                           title={t("regenTitle")}

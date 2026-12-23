@@ -221,7 +221,7 @@ fn delete_in(dir: &Path, path: &str) -> Result<(), String> {
 }
 
 /// Global skills in `~/.chaty/skills/`, the ones imported here among them.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn skills_list_user() -> Vec<UserSkill> {
     skills_dir().map(|d| list_in(&d)).unwrap_or_default()
 }

@@ -701,7 +701,7 @@ fn prune(e: Engine, keep: &str, previous: Option<&str>) {
 
 // ---- commands ------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn runtimes_info() -> RuntimesInfo {
     info()
 }

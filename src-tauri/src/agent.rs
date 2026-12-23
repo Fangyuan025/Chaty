@@ -699,11 +699,7 @@ pub fn agent_understand_repo() -> Result<String, String> {
         .follow_links(false)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !(name.starts_with('.') && e.depth() > 0)
-                && !(e.file_type().is_dir() && SKIP_DIRS.contains(&name.as_ref()))
-        })
+        .filter_entry(|e| walked(e, false))
         .flatten()
     {
         if entry.depth() == 0 {
@@ -731,27 +727,16 @@ pub fn agent_understand_repo() -> Result<String, String> {
         }
     }
     // Census over the whole workspace (extensions of source files).
-    for entry in walkdir::WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !(name.starts_with('.') && e.depth() > 0)
-                && !(e.file_type().is_dir() && SKIP_DIRS.contains(&name.as_ref()))
-        })
-        .flatten()
-    {
-        if entry.file_type().is_file() {
-            if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
-                let ext = ext.to_lowercase();
-                if matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "swift" | "java" | "c" | "cpp" | "h" | "rb" | "php" | "css" | "html" | "vue" | "kt") {
-                    *census.entry(ext).or_insert(0) += 1;
-                }
+    for entry in walk_files(&root, false) {
+        if let Some(ext) = entry.path().extension().and_then(|s| s.to_str()) {
+            let ext = ext.to_lowercase();
+            if matches!(ext.as_str(), "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "swift" | "java" | "c" | "cpp" | "h" | "rb" | "php" | "css" | "html" | "vue" | "kt") {
+                *census.entry(ext).or_insert(0) += 1;
             }
         }
     }
     let mut census: Vec<(String, usize)> = census.into_iter().collect();
-    census.sort_by(|a, b| b.1.cmp(&a.1));
+    census.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let census_str = census
         .iter()
         .take(6)
@@ -865,16 +850,7 @@ pub async fn agent_validate_change(files: Option<Vec<String>>) -> Result<String,
     // of the changed stems (cheap import/usage heuristic).
     let mut py_tests: Vec<String> = Vec::new();
     let mut js_tests: Vec<String> = Vec::new();
-    for entry in walkdir::WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !(name.starts_with('.') && e.depth() > 0)
-                && !(e.file_type().is_dir() && SKIP_DIRS.contains(&name.as_ref()))
-        })
-        .flatten()
-    {
+    for entry in walk_files(&root, false) {
         if !entry.file_type().is_file() || py_tests.len() + js_tests.len() >= 12 {
             continue;
         }
@@ -2609,11 +2585,7 @@ fn read_symbol_context(path: &str, sym: &str) -> Result<String, String> {
     'walk: for entry in walkdir::WalkDir::new(&root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !(name.starts_with('.') && e.depth() > 0)
-                && !(e.file_type().is_dir() && SKIP_DIRS.contains(&name.as_ref()))
-        })
+        .filter_entry(|e| walked(e, false))
         .flatten()
     {
         if !entry.file_type().is_file() {
@@ -2748,38 +2720,56 @@ pub fn agent_glob(pattern: String) -> Result<Vec<String>, String> {
     Ok(hits)
 }
 
-/// Fast filename listing for the composer's @-mention picker: walks the
-/// workspace (skipping VCS/build dirs and hidden files), optionally filtering
-/// by a case-insensitive substring of the relative path, capped for UI use.
+/// How far the filename search looks once it has as many hits as were asked
+/// for: far enough to see any ordinary workspace whole.
+const LIST_ENOUGH: usize = 50_000;
+
+/// Fast filename listing for the composer's @-mention picker: the workspace's
+/// files (VCS/build dirs and hidden ones left out), optionally those whose
+/// relative path contains `query`, best first — the name starts with it, the
+/// name has it, a folder on the way has it — and the shortest path first
+/// among equals. Ranked before it is cut: the first dozen hits of the walk
+/// used to be all there was, and the file meant was often not among them.
 #[tauri::command(async)]
 pub fn agent_list_files(query: Option<String>, limit: Option<usize>) -> Result<Vec<String>, String> {
     let root = workspace()?;
     let q = query.unwrap_or_default().to_lowercase();
     let cap = limit.unwrap_or(200).min(1000);
-    let mut hits: Vec<String> = Vec::new();
-    for entry in walkdir::WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !(name.starts_with('.') && e.depth() > 0)
-                && !(e.file_type().is_dir() && SKIP_DIRS.contains(&name.as_ref()))
-        })
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
-            continue;
+    let mut hits: Vec<(u8, usize, String)> = Vec::new();
+    for (seen, entry) in walk_files(&root, false).enumerate() {
+        if seen >= LIST_ENOUGH && hits.len() >= cap {
+            break;
         }
         let rel = rel_display(&root, entry.path());
-        if q.is_empty() || rel.to_lowercase().contains(&q) {
-            hits.push(rel);
-            if hits.len() >= cap {
-                break;
-            }
+        let low = rel.to_lowercase();
+        if !low.contains(&q) {
+            continue;
         }
+        let name = low.rsplit('/').next().unwrap_or(&low);
+        let tier = if name.starts_with(&q) {
+            0
+        } else if name.contains(&q) {
+            1
+        } else {
+            2
+        };
+        hits.push((tier, rel.len(), rel));
     }
-    hits.sort_by_key(|p| (p.len(), p.clone()));
-    Ok(hits)
+    hits.sort();
+    hits.truncate(cap);
+    Ok(hits.into_iter().map(|(_, _, rel)| rel).collect())
+}
+
+/// Which of `paths` — as the agent wrote them, relative or absolute — are no
+/// longer there. Asked after an `rm`, of the files written this turn. One
+/// that cannot be looked at is not reported gone.
+#[tauri::command(async)]
+pub fn agent_gone_files(paths: Vec<String>) -> Result<Vec<String>, String> {
+    let root = workspace()?;
+    let gone = |p: &String| {
+        std::fs::symlink_metadata(root.join(p)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    Ok(paths.into_iter().filter(gone).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -2895,7 +2885,7 @@ fn cp_text(bytes: &[u8]) -> Option<String> {
 
 /// Every file checkpoint `id`'s turn changed — net of edits it made and then
 /// took back — for the summary card at the end of the turn.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_checkpoint_changes(id: u64) -> Vec<CpChange> {
     let cps = CHECKPOINTS.lock().unwrap();
     let Some(cp) = cps.iter().find(|c| c.id == id) else {
@@ -2990,29 +2980,41 @@ const SEARCH_CHUNK_OVERLAP: usize = 8;
 /// `getUserName` matches "user name".
 fn code_tokens(s: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for raw in s.split(|c: char| !c.is_alphanumeric()) {
-        if raw.is_empty() {
-            continue;
-        }
-        // split camelCase boundaries
-        let mut word = String::new();
-        let chars: Vec<char> = raw.chars().collect();
-        for (i, &c) in chars.iter().enumerate() {
-            if i > 0 && c.is_uppercase() && chars[i - 1].is_lowercase() {
-                if word.len() > 1 {
-                    out.push(word.to_lowercase());
-                }
-                word.clear();
-            }
-            word.push(c);
-        }
-        if word.len() > 1 {
-            out.push(word.to_lowercase());
-        }
-    }
+    each_code_token(s, |t| out.push(t.to_string()));
     out
 }
 
+/// `code_tokens`, one at a time and without keeping them: counting a
+/// repository's words needs no list of them.
+fn each_code_token(s: &str, mut token: impl FnMut(&str)) {
+    fn flush(word: &mut String, token: &mut impl FnMut(&str)) {
+        if word.len() > 1 {
+            if word.is_ascii() {
+                word.make_ascii_lowercase();
+                token(word);
+            } else {
+                token(&word.to_lowercase());
+            }
+        }
+        word.clear();
+    }
+    let mut word = String::new();
+    let mut prev_lower = false;
+    for c in s.chars() {
+        if !c.is_alphanumeric() {
+            flush(&mut word, &mut token);
+            prev_lower = false;
+            continue;
+        }
+        // split camelCase boundaries
+        if prev_lower && c.is_uppercase() {
+            flush(&mut word, &mut token);
+        }
+        prev_lower = c.is_lowercase();
+        word.push(c);
+    }
+    flush(&mut word, &mut token);
+}
 
 /// Ranked code search: BM25 over line-window chunks, AGGREGATED PER FILE and
 /// fused with a filename-match signal and an exact-phrase boost, then dressed
@@ -3031,66 +3033,67 @@ pub fn agent_search_code(query: String, k: Option<usize>) -> Result<String, Stri
 
     struct Chunk {
         file: usize,
-        line: usize,
-        text: String,
-        tf: HashMap<String, u32>,
+        /// Its lines in the file, 0-based, the end left out.
+        lines: std::ops::Range<usize>,
+        /// How often each of the query's tokens occurs in it.
+        tf: Vec<u32>,
         len: u32,
     }
     let mut files: Vec<(String, String)> = Vec::new(); // (rel, full text)
     let mut chunks: Vec<Chunk> = Vec::new();
-    let mut df: HashMap<String, u32> = HashMap::new();
+    // In how many chunks each of the query's tokens occurs.
+    let mut df: Vec<u32> = vec![0; q_tokens.len()];
     let mut scanned = 0usize;
-
-    'walk: for entry in walkdir::WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !(name.starts_with('.') && e.depth() > 0)
-                && !(e.file_type().is_dir() && SKIP_DIRS.contains(&name.as_ref()))
-        })
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        if entry.metadata().map(|m| m.len() > SEARCH_MAX_FILE).unwrap_or(true) {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(entry.path()) else { continue };
-        if bytes.iter().take(512).any(|&b| b == 0) {
-            continue; // binary
-        }
-        let text = String::from_utf8_lossy(&bytes).to_string();
-        scanned += text.len();
-        let rel = rel_display(&root, entry.path());
-        let fid = files.len();
-        let lines: Vec<&str> = text.lines().collect();
-        let mut start = 0usize;
-        while start < lines.len() {
-            let end = (start + SEARCH_CHUNK_LINES).min(lines.len());
-            let body = lines[start..end].join("\n");
-            let toks = code_tokens(&body);
-            if !toks.is_empty() {
-                let mut tf: HashMap<String, u32> = HashMap::new();
-                for t in &toks {
-                    *tf.entry(t.clone()).or_insert(0) += 1;
-                }
-                for t in tf.keys() {
-                    *df.entry(t.clone()).or_insert(0) += 1;
-                }
-                chunks.push(Chunk { file: fid, line: start + 1, text: body, len: toks.len() as u32, tf });
+    crate::par::in_order(
+        FILE_BATCH,
+        walk_files(&root, false),
+        |entry| {
+            if entry.metadata().map(|m| m.len() > SEARCH_MAX_FILE).unwrap_or(true) {
+                return None;
             }
-            if end == lines.len() {
-                break;
+            let bytes = std::fs::read(entry.path()).ok()?;
+            if bytes.iter().take(512).any(|&b| b == 0) {
+                return None; // binary
             }
-            start = end - SEARCH_CHUNK_OVERLAP;
-        }
-        files.push((rel, text));
-        if scanned > SEARCH_MAX_TOTAL {
-            break 'walk;
-        }
-    }
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let lines: Vec<&str> = text.lines().collect();
+            let mut found = Vec::new();
+            let mut start = 0usize;
+            while start < lines.len() {
+                let end = (start + SEARCH_CHUNK_LINES).min(lines.len());
+                let mut tf = vec![0u32; q_tokens.len()];
+                let mut len = 0u32;
+                for line in &lines[start..end] {
+                    each_code_token(line, |t| {
+                        len += 1;
+                        for (n, q) in tf.iter_mut().zip(&q_tokens) {
+                            *n += (q == t) as u32;
+                        }
+                    });
+                }
+                if len > 0 {
+                    found.push((start..end, tf, len));
+                }
+                if end == lines.len() {
+                    break;
+                }
+                start = end - SEARCH_CHUNK_OVERLAP;
+            }
+            Some((rel_display(&root, entry.path()), text, found))
+        },
+        |got| {
+            let Some((rel, text, found)) = got else { return true };
+            scanned += text.len();
+            for (lines, tf, len) in found {
+                for (d, n) in df.iter_mut().zip(&tf) {
+                    *d += (*n > 0) as u32;
+                }
+                chunks.push(Chunk { file: files.len(), lines, tf, len });
+            }
+            files.push((rel, text));
+            scanned <= SEARCH_MAX_TOTAL
+        },
+    );
 
     if chunks.is_empty() {
         return Ok(tr("(没有匹配的代码)", "(no matches)"));
@@ -3100,9 +3103,11 @@ pub fn agent_search_code(query: String, k: Option<usize>) -> Result<String, Stri
     let (k1, b) = (1.4f32, 0.75f32);
     let score_of = |c: &Chunk| -> f32 {
         let mut score = 0f32;
-        for t in &q_tokens {
-            let Some(&tf) = c.tf.get(t) else { continue };
-            let dfi = *df.get(t).unwrap_or(&1) as f32;
+        for (&tf, &dfi) in c.tf.iter().zip(&df) {
+            if tf == 0 {
+                continue;
+            }
+            let dfi = dfi as f32;
             let idf = ((n - dfi + 0.5) / (dfi + 0.5) + 1.0).ln();
             let tf = tf as f32;
             score += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * c.len as f32 / avg_len));
@@ -3196,14 +3201,77 @@ pub fn agent_search_code(query: String, k: Option<usize>) -> Result<String, Stri
         }
         if let Some(ci) = ranks[*fid].best {
             let c = &chunks[ci];
+            let body = text.lines().skip(c.lines.start).take(c.lines.len()).collect::<Vec<_>>().join("\n");
             out.push_str(&format!(
                 "   ── {rel}:{} ──\n{}\n",
-                c.line,
-                c.text.chars().take(500).collect::<String>()
+                c.lines.start + 1,
+                body.chars().take(500).collect::<String>()
             ));
         }
     }
     Ok(out)
+}
+
+/// The most files read ahead of what a search has taken.
+const FILE_BATCH: usize = 1024;
+/// How much of a file is looked at to tell text from binary.
+const TEXT_PROBE: usize = 8000;
+
+/// Run `line(number, text)` over a text file's lines, 1-based, until it says
+/// stop. False when the file is binary (a NUL near its start) or unreadable.
+///
+/// Read as it goes, never whole: a workspace can hold a model or a video of
+/// tens of gigabytes, and a search used to load each one into memory only to
+/// see that it was binary.
+fn each_text_line(path: &Path, mut line: impl FnMut(usize, &str) -> bool) -> bool {
+    use std::io::{BufRead, Read};
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut head = Vec::with_capacity(TEXT_PROBE);
+    if (&file).take(TEXT_PROBE as u64).read_to_end(&mut head).is_err() || head.contains(&0) {
+        return false;
+    }
+    let mut rd = std::io::BufReader::with_capacity(64 * 1024, std::io::Cursor::new(head).chain(file));
+    let mut buf = Vec::new();
+    let mut n = 0;
+    loop {
+        buf.clear();
+        match rd.read_until(b'\n', &mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+        n += 1;
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        }
+        if !line(n, &String::from_utf8_lossy(&buf)) {
+            return true;
+        }
+    }
+}
+
+/// Whether a walk goes into `e`, or lists it: not VCS, dependency and build
+/// folders, nor anything hidden unless `hidden`. Where the walk starts always
+/// counts, whatever it is called: a workspace that is itself named `build`,
+/// or a search pointed at `dist`, used to find nothing at all.
+fn walked(e: &walkdir::DirEntry, hidden: bool) -> bool {
+    if e.depth() == 0 {
+        return true;
+    }
+    let name = e.file_name().to_string_lossy();
+    (hidden || !name.starts_with('.')) && !(e.file_type().is_dir() && SKIP_DIRS.contains(&name.as_ref()))
+}
+
+/// Every file under `start`, in walk order.
+fn walk_files(start: &Path, hidden: bool) -> impl Iterator<Item = walkdir::DirEntry> {
+    walkdir::WalkDir::new(start)
+        .into_iter()
+        .filter_entry(move |e| walked(e, hidden))
+        .flatten()
+        .filter(|e| e.file_type().is_file())
 }
 
 /// Regex content search over the workspace (skips VCS/build/binary dirs).
@@ -3226,48 +3294,38 @@ pub fn agent_grep(
         _ => None,
     };
 
+    let files = walk_files(&start, true).filter_map(|e| {
+        let rel = rel_display(&root, e.path());
+        glob_matcher.as_ref().is_none_or(|g| g.matches(&rel)).then(|| (e.into_path(), rel))
+    });
     let mut out = String::new();
     let mut n = 0usize;
-    'outer: for entry in walkdir::WalkDir::new(&start)
-        .into_iter()
-        .filter_entry(|e| {
-            !(e.file_type().is_dir()
-                && e.file_name().to_str().map(|s| SKIP_DIRS.contains(&s)).unwrap_or(false))
-        })
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let p = entry.path();
-        if let Some(gm) = &glob_matcher {
-            let rel = rel_display(&root, p);
-            if !gm.matches(&rel) {
-                continue;
-            }
-        }
-        let bytes = match std::fs::read(p) {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        // Skip obviously-binary files.
-        if bytes.iter().take(8000).any(|&b| b == 0) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let rel = rel_display(&root, p);
-        for (i, line) in text.lines().enumerate() {
-            if re.is_match(line) {
-                let shown: String = line.chars().take(300).collect();
-                out.push_str(&format!("{rel}:{}: {}\n", i + 1, shown.trim_end()));
+    crate::par::in_order(
+        FILE_BATCH,
+        files,
+        |(path, rel)| {
+            let mut hits: Vec<String> = Vec::new();
+            let read = each_text_line(&path, |i, line| {
+                if re.is_match(line) {
+                    let shown: String = line.chars().take(300).collect();
+                    hits.push(format!("{rel}:{i}: {}\n", shown.trim_end()));
+                }
+                hits.len() < MAX_GREP_MATCHES
+            });
+            if read { hits } else { Vec::new() }
+        },
+        |hits| {
+            for hit in hits {
+                out.push_str(&hit);
                 n += 1;
                 if n >= MAX_GREP_MATCHES {
                     out.push_str(&tr("… (更多结果已省略)\n", "… (more matches omitted)\n"));
-                    break 'outer;
+                    return false;
                 }
             }
-        }
-    }
+            true
+        },
+    );
     if n == 0 {
         out.push_str("(无匹配 / no matches)");
     }
@@ -3301,52 +3359,42 @@ pub fn agent_search_files(
     let mut content_n = 0usize;
     let mut name_capped = false;
 
-    'walk: for entry in walkdir::WalkDir::new(&start)
-        .into_iter()
-        .filter_entry(|e| {
-            !(e.file_type().is_dir()
-                && e.file_name().to_str().map(|s| SKIP_DIRS.contains(&s)).unwrap_or(false))
-        })
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let p = entry.path();
-        let rel = rel_display(&root, p);
-
-        // Name match on the workspace-relative path.
-        if name_hits.len() < MAX_NAME_HITS {
-            if rel.to_lowercase().contains(&needle) {
-                name_hits.push(rel.clone());
+    crate::par::in_order(
+        FILE_BATCH,
+        walk_files(&start, true),
+        |entry| {
+            let rel = rel_display(&root, entry.path());
+            let mut hits: Vec<String> = Vec::new();
+            let read = contents
+                && each_text_line(entry.path(), |i, line| {
+                    if line.to_lowercase().contains(&needle) {
+                        let shown: String = line.chars().take(300).collect();
+                        hits.push(format!("{rel}:{i}: {}\n", shown.trim_end()));
+                    }
+                    hits.len() < MAX_GREP_MATCHES
+                });
+            (rel, if read { hits } else { Vec::new() })
+        },
+        |(rel, hits)| {
+            // Name match on the workspace-relative path.
+            if name_hits.len() < MAX_NAME_HITS {
+                if rel.to_lowercase().contains(&needle) {
+                    name_hits.push(rel);
+                }
+            } else {
+                name_capped = true;
             }
-        } else {
-            name_capped = true;
-        }
-
-        if !contents || content_n >= MAX_GREP_MATCHES {
-            continue;
-        }
-        let bytes = match std::fs::read(p) {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        if bytes.iter().take(8000).any(|&b| b == 0) {
-            continue; // binary
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        for (i, line) in text.lines().enumerate() {
-            if line.to_lowercase().contains(&needle) {
-                let shown: String = line.chars().take(300).collect();
-                content_out.push_str(&format!("{rel}:{}: {}\n", i + 1, shown.trim_end()));
+            for hit in hits {
+                content_out.push_str(&hit);
                 content_n += 1;
                 if content_n >= MAX_GREP_MATCHES {
                     content_out.push_str(&tr("… (更多结果已省略)\n", "… (more matches omitted)\n"));
-                    break 'walk;
+                    return false;
                 }
             }
-        }
-    }
+            true
+        },
+    );
 
     if name_hits.is_empty() && content_n == 0 {
         return Ok(tr("(无匹配)", "(no matches)"));
@@ -5448,7 +5496,7 @@ pub fn agent_bg_input(
 }
 
 /// Kill a background job (SIGKILL to its process group on unix).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_bg_kill(id: u64) -> Result<String, String> {
     let mut reg = BG_JOBS.lock().unwrap();
     let job = reg
@@ -5551,7 +5599,7 @@ pub fn agent_bg_all() -> Vec<BgInfo> {
 /// One job with everything its output buffers still hold — or, for a job the
 /// app no longer holds, the output its history kept — for the tasks panel
 /// (`agent_bg_output` is the model's view: a short tail).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn agent_bg_log(id: u64) -> Result<BgInfo, String> {
     let live = BG_JOBS
         .lock()
@@ -5652,6 +5700,47 @@ pub fn bg_kill_all() {
 mod tests {
     use super::*;
 
+    /// Read line by line, a file gives the lines reading it whole gives, with
+    /// the line ends, bad bytes and missing last newline of real files.
+    #[test]
+    fn a_file_read_as_it_goes_has_the_same_lines() {
+        let dir = std::env::temp_dir().join(format!("chaty-lines-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let long = "界x".repeat(60_000);
+        let cases: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"\n".to_vec(),
+            b"a\r\nb\n\nc".to_vec(),
+            b"a\rb\r".to_vec(),
+            b"end\r\n".to_vec(),
+            b"bad \xe4\xb8\nhalf \xff\xfe\n\xe7".to_vec(),
+            format!("{long}\n中文\n{long}").into_bytes(),
+        ];
+        for (i, bytes) in cases.iter().enumerate() {
+            let path = dir.join(format!("{i}.txt"));
+            std::fs::write(&path, bytes).unwrap();
+            let mut got = Vec::new();
+            assert!(each_text_line(&path, |n, l| {
+                got.push((n, l.to_string()));
+                true
+            }));
+            let whole = String::from_utf8_lossy(bytes).into_owned();
+            let want: Vec<(usize, String)> = whole.lines().enumerate().map(|(n, l)| (n + 1, l.to_string())).collect();
+            assert_eq!(got, want, "case {i}");
+        }
+        let bin = dir.join("bin");
+        std::fs::write(&bin, b"PK\x03\x04\0\0 hello").unwrap();
+        assert!(!each_text_line(&bin, |_, _| panic!("a binary file has no lines")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Counting tokens as they come splits words as listing them did.
+    #[test]
+    fn code_tokens_split_names_into_words() {
+        assert_eq!(code_tokens("getUserName(a, user_id)"), ["get", "user", "name", "user", "id"]);
+        assert_eq!(code_tokens("HTTPServer x2Y Ünïcode 会话保存"), ["httpserver", "x2y", "ünïcode", "会话保存"]);
+    }
+
     /// Full-page tiling: normal pages stay ONE image (old behavior intact);
     /// tall pages split gaplessly, boundaries may shift toward flat rows
     /// (section gaps) but never below half a tile, and the set always covers
@@ -5716,6 +5805,43 @@ mod tests {
 
     fn set_ws(dir: &Path) {
         *WORKSPACE.lock().unwrap() = Some(dir.canonicalize().unwrap());
+    }
+
+    /// The searches in a workspace whose own folder is named like the build
+    /// folders they leave out; the @ menu's order; and which written files an
+    /// `rm` took — hidden and build folders included.
+    #[test]
+    fn a_workspace_named_build_is_searched_like_any_other() {
+        let _g = serial();
+        let top = std::env::temp_dir().join(format!("chaty-named-{}", std::process::id()));
+        let dir = top.join("build");
+        for (p, text) in [
+            ("src/app/deep/nested/view.ts", "export const needleWord = 1;\n"),
+            ("src/app.ts", "import { needleWord } from './x';\n"),
+            ("lib/my-app.ts", "\n"),
+            ("dist/out.js", "needleWord\n"),
+            (".github/workflows/ci.yml", "on: push\n"),
+        ] {
+            let f = dir.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, text).unwrap();
+        }
+        set_ws(&dir);
+        let found = agent_grep("needleWord".into(), None, None).unwrap();
+        assert!(found.contains("src/app.ts:1:") && found.contains("view.ts:1:"), "{found}");
+        assert!(!found.contains("dist/"), "{found}");
+        assert!(agent_grep("needleWord".into(), Some("dist".into()), None).unwrap().contains("dist/out.js:1:"));
+        assert!(agent_search_code("needle word".into(), None).unwrap().contains("src/app.ts"));
+        assert_eq!(
+            agent_list_files(Some("app".into()), Some(3)).unwrap(),
+            ["src/app.ts", "lib/my-app.ts", "src/app/deep/nested/view.ts"]
+        );
+        let abs = dir.join("src/app.ts").to_string_lossy().into_owned();
+        assert_eq!(
+            agent_gone_files(vec![".github/workflows/ci.yml".into(), "dist/out.js".into(), abs, "src/gone.ts".into()]).unwrap(),
+            ["src/gone.ts"]
+        );
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     /// A foreground command that prints a dev-server banner and keeps running

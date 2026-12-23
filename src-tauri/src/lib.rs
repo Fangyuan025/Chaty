@@ -8,6 +8,7 @@ pub mod awake;
 pub mod browser;
 pub mod docimg;
 pub mod mic;
+mod par;
 pub mod rag;
 pub mod runtimes;
 mod commands;
@@ -764,6 +765,7 @@ pub fn run() {
             agent::agent_grep,
             agent::agent_search_files,
             agent::agent_list_files,
+            agent::agent_gone_files,
             agent::agent_search_code,
             agent::agent_bash,
             agent::agent_bash_bg,

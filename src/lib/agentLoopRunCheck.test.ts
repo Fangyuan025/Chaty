@@ -75,6 +75,9 @@ async function runRounds(
       if (q.includes(".app/Contents")) return []; // no packaged bundle in tests
       return ["kept.py"];
     }
+    if (cmd === "agent_gone_files") {
+      return (args as { paths: string[] }).paths.filter((p) => p !== "kept.py");
+    }
     if (cmd === "agent_list_dir") {
       const p = (args as { path?: string }).path;
       if (!p) return [{ name: "CalendarApp", isDir: true, size: 0 }];

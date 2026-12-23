@@ -36,7 +36,9 @@ import { notePreview } from "../lib/notifyText";
 import { DiffView } from "./DiffView";
 import { Icon } from "./Icon";
 import { PermModePicker } from "./PermModePicker";
-import { SelectBar, SelectCheck, SelectToggle, selectClick, useMultiSelect } from "./MultiSelect";
+import { SelectBar, SelectToggle, selectClick, useMultiSelect } from "./MultiSelect";
+import { keepRows } from "../lib/keepRows";
+import { SessionRow, useLive, type RowActions } from "./SideRow";
 import { Markdown } from "./Markdown";
 import {
   agentBgAll,
@@ -116,7 +118,6 @@ import { prefillPct } from "../lib/prefill";
 import { ContextRing } from "./ContextRing";
 import { Exit } from "./Exit";
 import { BusyNote } from "./BusyNote";
-import { SwapText } from "./SwapText";
 import { UserCopy } from "./UserText";
 import { prefersStill, shrinking, useHeightOnChange } from "../lib/smoothHeight";
 import { BeforeCommit, Hold, movedByCommit, watchScrollInput } from "../lib/followEnd";
@@ -1452,7 +1453,9 @@ export function CodeMode({
   }, [pickMode]);
 
   const refreshSessions = useCallback(() => {
-    codeSessionList().then(setSessions).catch(() => {});
+    codeSessionList()
+      .then((list) => setSessions((cur) => keepRows(cur, list)))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -2257,15 +2260,22 @@ export function CodeMode({
       setAtFiles([]);
       return;
     }
+    // In a huge workspace the listing for an earlier letter can come back
+    // after the one for a later letter.
+    let live = true;
     const timer = setTimeout(() => {
       agentListFiles(atQuery || undefined, 12)
         .then((fs) => {
+          if (!live) return;
           setAtFiles(fs);
           setAtSel(0);
         })
-        .catch(() => setAtFiles([]));
+        .catch(() => live && setAtFiles([]));
     }, 120);
-    return () => clearTimeout(timer);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [atQuery]);
 
   /** @ offers the other sessions as well as the workspace's files: a session
@@ -3077,61 +3087,28 @@ export function CodeMode({
     titlesRef.current.set(r.id, title);
     void codeSessionRename(r.id, title).then(refreshSessions).catch(console.error);
   };
-  const sessionRow = (s: (typeof sessions)[number]) => (
-    <div
+  type SessionMeta = (typeof sessions)[number];
+  const sessionActions = useLive<RowActions<SessionMeta>>({
+    click: (s, e) => {
+      if (!selectClick(sessSel, s.id, e)) void openSession(s.id);
+    },
+    rename: (s) => setRenaming({ id: s.id, draft: s.title }),
+    setDraft: (s, draft) => setRenaming({ id: s.id, draft }),
+    commitRename,
+    cancelRename: () => setRenaming(null),
+    remove: (s) => void deleteSession(s.id),
+  });
+  const sessionRow = (s: SessionMeta) => (
+    <SessionRow
       key={s.id}
-      className={`cm-session ${s.id === sid && !sessSel.selecting ? "active" : ""} ${
-        sessSel.selecting ? "selecting" : ""
-      } ${sessSel.selected.has(s.id) ? "picked" : ""} ${stateOf(s.id) ? `is-${stateOf(s.id)}` : ""}`}
-      onClick={(e) => {
-        if (selectClick(sessSel, s.id, e)) return;
-        void openSession(s.id);
-      }}
-    >
-      {sessSel.selecting && <SelectCheck on={sessSel.selected.has(s.id)} />}
-      {renaming?.id === s.id ? (
-        <input
-          className="conv-rename"
-          autoFocus
-          value={renaming.draft}
-          onChange={(e) => setRenaming({ id: s.id, draft: e.target.value })}
-          onClick={(e) => e.stopPropagation()}
-          onDoubleClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !imeEnter(e)) {
-              e.preventDefault();
-              commitRename();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              setRenaming(null);
-            }
-          }}
-          onBlur={commitRename}
-        />
-      ) : (
-        <SwapText
-          className="cm-session-title"
-          text={s.title}
-          title={`${s.title}\n${t("renameHint")}`}
-          onDoubleClick={(e) => {
-            if (sessSel.selecting) return;
-            e.stopPropagation();
-            setRenaming({ id: s.id, draft: s.title });
-          }}
-        />
-      )}
-      {stateOf(s.id) && <span className="sr-only">{t(stateOf(s.id) === "busy" ? "stBusy" : stateOf(s.id) === "pending" ? "stPending" : "stDone")}</span>}
-      {!sessSel.selecting && renaming?.id !== s.id && (
-        <button
-          className="cm-session-del"
-          title={t("deleteConv")}
-          onClick={(e) => { e.stopPropagation(); void deleteSession(s.id); }}
-        >
-          <Icon name="x" size={11} strokeWidth={2.4} />
-        </button>
-      )}
-    </div>
+      row={s}
+      active={s.id === sid && !sessSel.selecting}
+      selecting={sessSel.selecting}
+      picked={sessSel.selected.has(s.id)}
+      state={stateOf(s.id)}
+      draft={renaming?.id === s.id ? renaming.draft : null}
+      actions={sessionActions}
+    />
   );
   const sq = sessQuery.trim().toLowerCase();
   const shownSessions = sq

@@ -127,6 +127,31 @@
   the model saw turns written as it was never trained to. They go back as the
   template writes them now — after a 300-token reply, 19 tokens to read
   instead of 297. Other models whose template does the same are covered.
+- **Long Code sessions and full sidebars stay smooth.** Every key typed and
+  every word that arrived had all the replies on screen, and every row of the
+  sidebar, worked out again. Only what changed is now: in a Code session of
+  40 turns a key takes 2 ms instead of 43, and a reply streams at 60 frames a
+  second instead of 33.
+- **Searching past conversations is faster, and holds nothing up.** On 109 MB
+  of history the sidebar's search takes 66 ms instead of 264 and the agent's
+  138 instead of 793, and a message is saved without waiting for either to
+  end. Ranking a knowledge base of 10,000 passages by keyword takes under
+  10 ms instead of 130.
+- **The agent's code search is faster, and safe beside a huge file.** On real
+  projects a search that took half a second takes under a tenth, with the
+  same results. A 4 GB binary in the workspace was read into memory whole
+  before it was passed over; its first bytes are enough now.
+- **A workspace named build, dist or target can be searched.** Those are the
+  folders a search passes over, and a workspace of that name was passed over
+  whole: every search came back empty.
+- **No false word that a file was deleted.** After a command that removes
+  files, the agent was told that one it had written was gone when it was
+  there, if the project held more than 1,000 files or the file sat in a
+  hidden or a build folder. Each file is looked for by its path now.
+- **@ lists the best match first.** It showed the first dozen files met with
+  the letters anywhere in their path; names that begin with them come first
+  now, then names that hold them, and a slow answer to earlier letters no
+  longer replaces a newer one.
 
 ## v2.4.6 — Second thoughts (2026-12-07)
 

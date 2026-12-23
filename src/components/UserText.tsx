@@ -24,14 +24,14 @@ export function UserText({ content, expandLabel, collapseLabel }: { content: str
 }
 
 /** Hover copy button on user messages (mirrors the edit pencil). */
-export function UserCopy({ content, title }: { content: string; title: string }) {
+export function UserCopy({ content, title }: { content: string | (() => string); title: string }) {
   const [ok, setOk] = useState(false);
   return (
     <button
       className="user-edit user-copy"
       title={title}
       onClick={() =>
-        void copyToClipboard(content).then(() => {
+        void copyToClipboard(typeof content === "string" ? content : content()).then(() => {
           setOk(true);
           setTimeout(() => setOk(false), 1400);
         })

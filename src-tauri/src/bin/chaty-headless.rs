@@ -273,6 +273,9 @@ async fn dispatch(cmd: &str, args: Value, id: u64) {
             s_arg(&args, "query"),
             u_arg(&args, "limit").map(|v| v as usize),
         )),
+        "agent_gone_files" => res(ag::agent_gone_files(
+            args.get("paths").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
+        )),
         "agent_search_code" => req_s(&args, "query").and_then(|q| {
             res(ag::agent_search_code(q, u_arg(&args, "k").map(|v| v as usize)))
         }),

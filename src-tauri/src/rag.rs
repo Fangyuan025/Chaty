@@ -790,6 +790,14 @@ fn word_char(c: char) -> bool {
 /// word (Portuguese `manutenção` became `manuten`); and full-width
 /// punctuation — `，` `！` — came out as tokens of its own.
 fn bm25_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    each_bm25_token(s, |t| out.push(t.to_string()));
+    out
+}
+
+/// `bm25_tokens`, one at a time and without keeping them: a search goes
+/// through every word of the knowledge base to count a handful.
+fn each_bm25_token(s: &str, mut token: impl FnMut(&str)) {
     // Full-width letters and digits are the ASCII ones in another width:
     // `ＧＰＵ` should find `gpu`.
     let fold = |c: char| -> char {
@@ -800,73 +808,85 @@ fn bm25_tokens(s: &str) -> Vec<String> {
             c
         }
     };
-    let chars: Vec<char> = s.chars().map(fold).collect();
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut Vec<String>| {
-        if word.chars().count() >= 2 {
-            out.push(std::mem::take(word));
-        } else {
-            word.clear();
+    fn flush(word: &mut String, token: &mut impl FnMut(&str)) {
+        if word.chars().nth(1).is_some() {
+            token(word);
         }
-    };
-    for (i, &c) in chars.iter().enumerate() {
+        word.clear();
+    }
+    let mut chars = s.chars().map(fold).peekable();
+    let mut word = String::new();
+    let mut buf = [0u8; 8];
+    while let Some(c) = chars.next() {
         if unspaced(c) {
-            flush(&mut word, &mut out);
-            out.push(c.to_string());
-            if let Some(&next) = chars.get(i + 1) {
+            flush(&mut word, &mut token);
+            let one = c.encode_utf8(&mut buf).len();
+            token(std::str::from_utf8(&buf[..one]).unwrap_or(""));
+            if let Some(&next) = chars.peek() {
                 if unspaced(next) {
-                    out.push([c, next].iter().collect());
+                    let two = one + next.encode_utf8(&mut buf[one..]).len();
+                    token(std::str::from_utf8(&buf[..two]).unwrap_or(""));
                 }
             }
         } else if word_char(c) {
             word.extend(c.to_lowercase());
         } else {
-            flush(&mut word, &mut out);
+            flush(&mut word, &mut token);
         }
     }
-    flush(&mut word, &mut out);
-    out
+    flush(&mut word, &mut token);
 }
 
-/// BM25 over a candidate corpus held in memory (rebuilt per search from the
-/// DB — corpora are small enough that this stays in the low milliseconds).
-fn bm25_scores(corpus_tokens: &[Vec<String>], query: &str) -> Vec<f32> {
-    let n = corpus_tokens.len();
+/// BM25 of every text for `query`, over a corpus held in memory (gone through
+/// again for each search, on every core).
+fn bm25_scores<T: AsRef<str> + Sync>(corpus: &[T], query: &str) -> Vec<f32> {
+    use rayon::prelude::*;
+    let n = corpus.len();
     if n == 0 {
         return Vec::new();
     }
-    let mut df: HashMap<&str, u32> = HashMap::new();
-    for toks in corpus_tokens {
-        let uniq: HashSet<&str> = toks.iter().map(|s| s.as_str()).collect();
-        for t in uniq {
-            *df.entry(t).or_insert(0) += 1;
+    let q_tokens = bm25_tokens(query);
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for q in &q_tokens {
+        let next = index.len();
+        index.entry(q.as_str()).or_insert(next);
+    }
+    // Each text's length in tokens, and how often each query token is in it.
+    let counts: Vec<(usize, Vec<u32>)> = corpus
+        .par_iter()
+        .map(|text| {
+            let mut len = 0;
+            let mut tf = vec![0u32; index.len()];
+            each_bm25_token(text.as_ref(), |t| {
+                len += 1;
+                if let Some(&i) = index.get(t) {
+                    tf[i] += 1;
+                }
+            });
+            (len, tf)
+        })
+        .collect();
+    let mut df = vec![0u32; index.len()];
+    for (_, tf) in &counts {
+        for (d, f) in df.iter_mut().zip(tf) {
+            *d += (*f > 0) as u32;
         }
     }
-    let avgdl =
-        corpus_tokens.iter().map(|t| t.len() as f32).sum::<f32>() / n as f32;
+    let avgdl = counts.iter().map(|(len, _)| *len as f32).sum::<f32>() / n as f32;
     let (k1, b) = (1.5f32, 0.75f32);
-    let q_tokens = bm25_tokens(query);
-
-    corpus_tokens
+    counts
         .iter()
-        .map(|toks| {
-            if toks.is_empty() {
-                return 0.0;
-            }
-            let mut tf: HashMap<&str, u32> = HashMap::new();
-            for t in toks {
-                *tf.entry(t.as_str()).or_insert(0) += 1;
-            }
-            let dl = toks.len() as f32;
+        .map(|(len, tf)| {
+            let dl = *len as f32;
             q_tokens
                 .iter()
                 .map(|q| {
-                    let f = *tf.get(q.as_str()).unwrap_or(&0) as f32;
+                    let i = index[q.as_str()];
+                    let f = tf[i] as f32;
                     if f == 0.0 {
                         return 0.0;
                     }
-                    let dfq = *df.get(q.as_str()).unwrap_or(&0) as f32;
+                    let dfq = df[i] as f32;
                     let idf = ((n as f32 - dfq + 0.5) / (dfq + 0.5) + 1.0).ln();
                     idf * (f * (k1 + 1.0)) / (f + k1 * (1.0 - b + b * dl / avgdl.max(1.0)))
                 })
@@ -947,8 +967,8 @@ pub fn rag_search(app: tauri::AppHandle, query: String, k: Option<usize>) -> Res
     dense.truncate(RETRIEVE_N);
 
     // Sparse retrieval.
-    let corpus_tokens: Vec<Vec<String>> = rows.iter().map(|r| bm25_tokens(&r.text)).collect();
-    let bm = bm25_scores(&corpus_tokens, &query);
+    let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+    let bm = bm25_scores(&texts, &query);
     let mut sparse: Vec<(usize, f32)> = bm.iter().copied().enumerate().collect();
     sparse.sort_by(|a, b| b.1.total_cmp(&a.1));
     sparse.truncate(RETRIEVE_N);
@@ -1714,7 +1734,7 @@ pub struct RagStatus {
     pub chunks: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rag_status(app: tauri::AppHandle) -> Result<RagStatus, String> {
     let model_ready = embed_model_path(&app).map(|p| p.exists()).unwrap_or(false);
     let (docs, chunks) = with_db(&app, |conn| {
@@ -2236,9 +2256,9 @@ mod tests {
     #[test]
     fn bm25_ranks_relevant_doc_higher() {
         let corpus = vec![
-            bm25_tokens("苹果公司发布了新的统一内存架构芯片"),
-            bm25_tokens("今天天气很好，适合户外散步"),
-            bm25_tokens("统一内存让 GPU 与 CPU 共享同一块物理内存"),
+            "苹果公司发布了新的统一内存架构芯片",
+            "今天天气很好，适合户外散步",
+            "统一内存让 GPU 与 CPU 共享同一块物理内存",
         ];
         let scores = bm25_scores(&corpus, "统一内存 GPU");
         assert!(scores[2] > scores[1]);

@@ -688,6 +688,8 @@ const MOCK_FS = new Map<string, string>([
 /** `?long=N`: every conversation is the showcase N times over — a long
  *  history, for measuring what typing and streaming cost beside it. */
 const LONG_REPEAT = Number(new URLSearchParams(window.location.search).get("long") ?? 0);
+/** `?convs=N`: the sidebars list N more conversations and sessions. */
+const EXTRA_CONVS = Number(new URLSearchParams(window.location.search).get("convs") ?? 0);
 const WEB_SOURCES = [
   ["The Rust Reference — Lifetime elision", "https://doc.rust-lang.org/reference/lifetime-elision.html", "Rust's lifetime elision rules allow lifetimes to be elided in function signatures when the compiler can infer them from the inputs."],
   ["Validating References with Lifetimes — The Rust Book", "https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html", "Every reference in Rust has a lifetime, which is the scope for which that reference is valid."],
@@ -1179,7 +1181,10 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
 
     // ---- conversations ----
     case "list_conversations":
-      return CONVERSATIONS;
+      return [
+        ...CONVERSATIONS,
+        ...Array.from({ length: EXTRA_CONVS }, (_, i) => ({ ...CONVERSATIONS[CONVERSATIONS.length - 1], id: `x${i}`, pinned: false, title: `Earlier conversation ${i}`, updatedAt: now - (4 + i / 4) * 86400e3 })),
+      ];
     case "get_messages":
       if (LONG_REPEAT > 0) {
         return Array.from({ length: LONG_REPEAT }, (_, i) =>
@@ -1301,11 +1306,22 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
 
     // ---- code mode ----
     case "code_session_list":
-      return [...SAVED_CODE_SESSIONS, ...CODE_SESSIONS];
+      return [
+        ...SAVED_CODE_SESSIONS,
+        ...CODE_SESSIONS,
+        ...Array.from({ length: EXTRA_CONVS }, (_, i) => ({ ...CODE_SESSIONS[0], id: `x${i}`, title: `Earlier session ${i}`, updatedAt: now - (4 + i / 4) * 86400e3 })),
+      ];
     case "code_session_load": {
       const id = String(args?.id ?? "");
       const hit = SAVED_CODE_SESSIONS.find((s) => s.id === id);
       if (hit) return SAVED_CODE_BODIES.get(hit.id) ?? "[]";
+      if (LONG_REPEAT > 0) {
+        return JSON.stringify(
+          Array.from({ length: LONG_REPEAT }, (_, i) =>
+            CODE_SESSION_SUMMARY.map((m) => ({ ...m, id: `${m.id}-${i}`, steps: m.steps?.map((s) => ({ ...s, id: `${s.id}-${i}` })) })),
+          ).flat(),
+        );
+      }
       return JSON.stringify(id === "cs2" ? CODE_SESSION_README : id === "cs3" ? CODE_SESSION_SUMMARY : CODE_SESSION_MSGS);
     }
     case "code_session_save": {
@@ -1508,6 +1524,8 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       return null;
     case "agent_checkpoint_begin":
       return 1;
+    case "agent_gone_files":
+      return [];
     case "agent_list_files":
       return ["src/parser.ts", "src/index.ts", "src/parser.test.ts", "package.json", "README.md"];
 

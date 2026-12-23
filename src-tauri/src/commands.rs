@@ -1350,7 +1350,7 @@ pub struct ModelsRootInfo {
     pub available: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_models_root(app: tauri::AppHandle) -> Result<ModelsRootInfo, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let custom = std::fs::read_to_string(base.join(MODELS_ROOT_FILE))
