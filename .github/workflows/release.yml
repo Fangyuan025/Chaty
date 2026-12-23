@@ -403,7 +403,9 @@ jobs:
             llama.cpp, MLX and music engine updates build again, the bundled llama.cpp on upstream
             b13525 with every architecture Chaty carries; speculative decoding no longer stops the
             engine when a model is let go of, and SenseNova Loop answers with it on, about a third
-            faster.
+            faster. Long Code sessions type and stream smoothly; searching past conversations, a
+            knowledge base or a project's code is several times faster; and a workspace named
+            build, dist or target can be searched.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a
