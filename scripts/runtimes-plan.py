@@ -22,6 +22,7 @@ Env: ENGINES ("llama,sd,audio,mlx" …), LLAMA_REV, SD_REV, AUDIO_REV, MLX_REV
      GITHUB_REPOSITORY.
 """
 import base64
+import datetime
 import json
 import os
 import re
@@ -123,6 +124,44 @@ def sd_rev_for(source, rev):
     return rev
 
 
+# What mlx-swift-lm's manifest asks of mlx-swift, the MLX core under it.
+MLX_CORE = re.compile(r'ml-explore/mlx-swift"\s*,\s*\.upToNextMinor\(from:\s*"(\d+)\.(\d+)\.(\d+)"\)')
+
+
+def takes_core(manifest, core):
+    m = MLX_CORE.search(manifest)
+    if not m:
+        return False
+    low, have = tuple(map(int, m.groups())), tuple(map(int, core.split(".")))
+    return low <= have and low[:2] == have[:2]
+
+
+def mlx_core_of(source):
+    """The mlx-swift version the release's chaty-mlx was built and measured on."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "Fangyuan025/Chaty")
+    resolved = file_at(repo, "src-tauri/mlx-sidecar/Package.resolved", source)
+    for pin in json.loads(resolved or "{}").get("pins", []):
+        if pin["identity"] == "mlx-swift":
+            return pin["state"].get("version", "")
+    return ""
+
+
+def mlx_rev_for(core, rev):
+    """The newest mlx-swift-lm commit up to `rev` that builds on `core`, or
+    None. A pack moves the library, not the core below it: a new core comes
+    with a release, whose models have been timed on it. mlx-swift 0.33.1 (MLX
+    0.32.5) came in with a day's pack, which answered its handshake like any
+    other and ran Inkling 2 at 11 tokens a second instead of 24."""
+    upstream = UPSTREAM["mlx"][0]
+    if takes_core(file_at(upstream, "Package.swift", rev), core):
+        return rev
+    changes = gh(f"repos/{upstream}/commits?path=Package.swift&sha={rev}&per_page=60")
+    for past, change in zip(changes, changes[1:]):
+        if takes_core(file_at(upstream, "Package.swift", change["sha"]), core):
+            return past["parents"][0]["sha"]
+    return None
+
+
 def main():
     repo = os.environ.get("GITHUB_REPOSITORY", "Fangyuan025/Chaty")
     source = os.environ.get("SOURCE", "").strip() or gh(f"repos/{repo}/releases/latest")["tag_name"]
@@ -148,12 +187,26 @@ def main():
             sys.exit(1)
         repo_up = UPSTREAM[engine][0]
         rev = os.environ.get(f"{engine.upper()}_REV", "").strip()
+        core, held = "", False
         if not rev:
             rev = newest(engine)
             if engine == "sd":
                 rev = sd_rev_for(source, rev)
+            if engine == "mlx":
+                core = mlx_core_of(source)
+                rev, top = mlx_rev_for(core, rev), rev
+                if rev is None:
+                    print(f"mlx: no {repo_up} commit builds on {source}'s mlx-swift {core}", file=sys.stderr)
+                    continue
+                held = rev != top
+                if held:
+                    print(f"mlx: {top[:7]} needs a newer MLX than {source}'s mlx-swift {core}; building {rev[:7]}", file=sys.stderr)
         commit = gh(f"repos/{repo_up}/commits/{rev}")
         rev, date = commit["sha"], commit["commit"]["committer"]["date"]
+        if held:
+            # Dated by its build, so an app that has already taken a pack from
+            # past this commit moves on to it: apps take the later date.
+            date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         if ships.get(engine, ("", ""))[1] == rev:
             print(f"{engine}: {rev[:7]} is what {source} ships with", file=sys.stderr)
             continue
@@ -163,7 +216,7 @@ def main():
                 print(f"{engine}: {rev[:7]} for {platform} is published from {source} already", file=sys.stderr)
                 continue
             matrix.append({"engine": engine, "platform": platform, "runner": runner, "source": source,
-                           "upstream": repo_up, "rev": rev, "date": date, "version": version})
+                           "upstream": repo_up, "rev": rev, "date": date, "version": version, "core": core})
     print(json.dumps(matrix))
 
 

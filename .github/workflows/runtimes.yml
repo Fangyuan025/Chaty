@@ -77,6 +77,7 @@ jobs:
       CHATY_SDCPP_REV: ${{ matrix.engine == 'sd' && matrix.rev || '' }}
       CHATY_AUDIOCPP_REV: ${{ matrix.engine == 'audio' && matrix.rev || '' }}
       CHATY_MLX_LM_REV: ${{ matrix.engine == 'mlx' && matrix.rev || '' }}
+      MLX_CORE: ${{ matrix.engine == 'mlx' && matrix.core || '' }}
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
     steps:
       # Long paths, and files as committed: audio.cpp's progress patch, turned
@@ -147,7 +148,14 @@ jobs:
             llama) ./scripts/build-llama-sidecar.sh ;;
             sd) ./scripts/build-sd-sidecar.sh metal ;;
             audio) ./scripts/build-audio-sidecar.sh metal ;;
-            mlx) ./scripts/build-mlx-sidecar.sh ;;
+            mlx)
+              # On the MLX core the release was measured on, not the newest
+              # the library's range lets in (runtimes-plan.py, mlx_rev_for).
+              if [ -n "$MLX_CORE" ]; then
+                perl -0pi -e 's|(\n    dependencies: \[\n)|${1}        .package(url: "https://github.com/ml-explore/mlx-swift", exact: "$ENV{MLX_CORE}"),\n|' src-tauri/mlx-sidecar/Package.swift
+                grep -q "exact: \"$MLX_CORE\"" src-tauri/mlx-sidecar/Package.swift
+              fi
+              ./scripts/build-mlx-sidecar.sh ;;
           esac
       - name: Build (Linux)
         if: runner.os == 'Linux'

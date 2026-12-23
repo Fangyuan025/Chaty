@@ -14,6 +14,15 @@ import sys
 
 BASE = "https://github.com/Fangyuan025/Chaty/releases/download/runtimes/"
 KEEP = 3
+# Packs taken back, by engine and upstream commit: off the list whatever their
+# date, and no app is offered them again.
+WITHDRAWN = {
+    # MLX 0.32.5 under them runs Inkling 2 at less than half its speed
+    # (runtimes-plan.py, mlx_rev_for).
+    ("mlx", "4ad9076350e23f81d90dd8422c27cd3f2240bcde"),
+    ("mlx", "0566fdf778ca83ef14a2f0f7a8d7444da4891163"),
+    ("mlx", "e1862000dc1abe22317b907bf56ca84e1d23ee01"),
+}
 
 
 def main():
@@ -30,6 +39,7 @@ def main():
         entry["url"] = BASE + zip_name
         packs = [p for p in packs if not (p["engine"] == entry["engine"] and p["platform"] == entry["platform"] and p["rev"] == entry["rev"])]
         packs.append(entry)
+    packs = [p for p in packs if (p["engine"], p["rev"]) not in WITHDRAWN]
     kept = []
     for key in sorted({(p["engine"], p["platform"]) for p in packs}):
         group = sorted((p for p in packs if (p["engine"], p["platform"]) == key), key=lambda p: (p["date"], p["version"]), reverse=True)
