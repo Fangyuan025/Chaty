@@ -26,6 +26,13 @@
 
 ### Smaller things
 
+- **The file being written, counted as it is written.** In Code mode the
+  folded line of tool calls and the status line over the input show the lines
+  the write or edit going on has added and removed so far, beside the file's
+  name. The number is the same one on the step's card, in the run's summary
+  and on the turn's changes. A file being rewritten no longer shows most of
+  its lines as removed for a moment at a time, and a new one no longer counts
+  a line too many until it is done.
 - **Small models and MCP servers.** An argument put a level too deep or too
   high in a call to an MCP server's tool is put where its schema has it. A
   call with one missing comes back with what the tool takes and an example,

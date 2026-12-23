@@ -9,7 +9,7 @@
 // mid-marker.
 
 import { atemAsCall, callStart, withoutCalls } from "./callFormat";
-import { diffLines } from "./diff";
+import { changeCounts, diffLines } from "./diff";
 
 export type LiveTool = "write_file" | "edit_file" | "multi_edit";
 
@@ -768,7 +768,7 @@ const SENTINEL = "\u0000chaty-live-end\u0000";
 
 /** a → b as rows over the whole of both: shared lines at either end as they
  *  are, the stretch between them diffed. */
-function wholeRows(a: string[], b: string[]): LiveRow[] {
+function wholeRows(a: string[], b: string[], weight?: (line: string) => number): LiveRow[] {
   let s = 0;
   while (s < a.length && s < b.length && a[s] === b[s]) s++;
   let ea = a.length;
@@ -779,7 +779,7 @@ function wholeRows(a: string[], b: string[]): LiveRow[] {
   }
   const rows: LiveRow[] = a.slice(0, s).map((text) => ({ kind: "ctx", text }));
   if (ea > s || eb > s) {
-    const mid = diffLines(a.slice(s, ea).join("\n"), b.slice(s, eb).join("\n"), Number.POSITIVE_INFINITY, LIVE_LCS_CELLS);
+    const mid = diffLines(a.slice(s, ea).join("\n"), b.slice(s, eb).join("\n"), Number.POSITIVE_INFINITY, LIVE_LCS_CELLS, weight);
     // A middle that is all one side diffs to rows from a joined empty string —
     // keep the line counts exact.
     if (ea === s) rows.push(...b.slice(s, eb).map((text): LiveRow => ({ kind: "add", text })));
@@ -795,27 +795,43 @@ function wholeRows(a: string[], b: string[]): LiveRow[] {
  * against the old ones; old lines past the last one matched are `pending` and
  * go after what has been written, dimmed — the model has not got there, and
  * may yet write them again. The head is the line being written.
+ *
+ * Only whole lines are matched, one that is in the file once before a brace or
+ * an empty line, and with the nearest old line it can be. Old lines are
+ * passed over — removed — only for one that says where the model is: a brace
+ * is found again anywhere further on, and each one written called everything
+ * up to the next like it removed, "−100" for a moment in a file two lines were
+ * changed in. Until a line that is in the file once, the old lines wait.
  */
 function writingRows(a: string[], b: string[]): { rows: LiveRow[]; head: number } {
-  const raw = wholeRows(a, [...b, SENTINEL]).filter((r) => r.text !== SENTINEL);
+  const typing = b[b.length - 1] ?? "";
+  const times = new Map<string, number>();
+  for (const l of a) times.set(l, (times.get(l) ?? 0) + 1);
+  const tells = (l: string) => times.get(l) === 1 && /[\p{L}\p{N}]/u.test(l);
+  const raw = wholeRows(a, [...b.slice(0, -1), SENTINEL], (l) => (tells(l) ? 8 : 1)).filter((r) => r.text !== SENTINEL);
   let lastKept = -1;
+  let passed = false;
   raw.forEach((r, k) => {
-    if (r.kind === "ctx") lastKept = k;
+    if (r.kind === "del") passed = true;
+    else if (r.kind === "ctx" && (!passed || tells(r.text))) {
+      lastKept = k;
+      passed = false;
+    }
   });
   const written: LiveRow[] = [];
   const pending: LiveRow[] = [];
   raw.forEach((r, k) => {
-    if (r.kind === "del" && k > lastKept) pending.push({ kind: "pending", text: r.text });
-    else written.push(r);
+    if (k <= lastKept) return void written.push(r);
+    if (r.kind !== "add") pending.push({ kind: "pending", text: r.text });
+    if (r.kind !== "del") written.push({ kind: "add", text: r.text });
   });
   // The line being typed is the start of the next old line: an unchanged line
   // being copied out, shown as it is rather than flashing up as new until its
-  // last character arrives.
-  const typing = b[b.length - 1];
-  const tail = written[written.length - 1];
-  if (typing && tail?.kind === "add" && tail.text === typing && pending[0]?.text.startsWith(typing)) {
-    written[written.length - 1] = { kind: "ctx", text: pending[0].text };
-    pending.shift();
+  // last character arrives. A line only just begun — nothing on it yet — is
+  // not a line of the file so far.
+  if (typing) {
+    if (pending[0]?.text.startsWith(typing)) written.push({ kind: "ctx", text: pending.shift()!.text });
+    else written.push({ kind: "add", text: typing });
   }
   let head = -1;
   for (let k = 0; k < written.length; k++) if (written[k].kind !== "del") head = k;
@@ -899,7 +915,11 @@ function applied(base: string[], hunks: Hunk[]): string {
   return out.join("\n");
 }
 
-function counted(rows: LiveRow[], head: number | null): LiveScan {
+/** The rows and the lines they add and remove — or, once the text is written
+ *  whole, the change as every other place that shows it counts it
+ *  (changeCounts), so the number is the finished card's before it is. */
+function counted(rows: LiveRow[], head: number | null, whole?: { added: number; removed: number }): LiveScan {
+  if (whole) return { rows, head, ...whole };
   let added = 0;
   let removed = 0;
   for (const r of rows) {
@@ -934,6 +954,16 @@ function editsAlone(edits: LiveEdit[]): LiveScan | null {
   return rows.length ? counted(rows, head) : null;
 }
 
+const scans = new WeakMap<LiveView, LiveScan | null>();
+/** The scan of a live step's call, made once for each update of it: its card,
+ *  the folded run's line and the status line over the composer all show the
+ *  count of this one. */
+export function liveScanOf(v: LiveView): LiveScan | null {
+  let s = scans.get(v);
+  if (s === undefined) scans.set(v, (s = liveScan(v)));
+  return s;
+}
+
 /** What a live card shows for what has arrived so far. */
 export function liveScan(v: LiveView): LiveScan | null {
   const before = v.before !== undefined && v.before.length <= LIVE_BEFORE_MAX ? v.before : undefined;
@@ -947,7 +977,7 @@ export function liveScan(v: LiveView): LiveScan | null {
       rows.forEach((r, k) => {
         if (r.kind !== "ctx") head = k;
       });
-      return counted(rows, head >= 0 ? head : null);
+      return counted(rows, head >= 0 ? head : null, changeCounts(v.before ?? "", v.content));
     }
     const w = writingRows(a, b);
     return counted(w.rows, w.head);
@@ -1007,5 +1037,6 @@ export function liveScan(v: LiveView): LiveScan | null {
     at = h.baseStart + h.baseLen;
   }
   context(at, base.length);
-  return counted(rows, head ?? lastChange);
+  const whole = hunks.length > 0 && edits.every((e) => e.newDone) ? changeCounts(before, applied(base, hunks)) : undefined;
+  return counted(rows, head ?? lastChange, whole);
 }

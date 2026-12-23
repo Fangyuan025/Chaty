@@ -23,8 +23,10 @@ export interface DiffResult {
 }
 
 /** LCS diff of two line arrays → unified add/del/ctx rows. O(n·m) time+space;
- *  callers bound n·m before calling (see diffLines). */
-function lcsDiff(a: string[], b: string[]): DiffRow[] {
+ *  callers bound n·m before calling (see diffLines). With `weight`,
+ *  the lines kept are the ones that weigh the most together, not the most
+ *  lines, and of two such sets the one nearest the start of `a`. */
+function lcsDiff(a: string[], b: string[], weight?: (line: string) => number): DiffRow[] {
   const n = a.length;
   const m = b.length;
   // dp[i][j] = LCS length of a[i:] and b[j:].
@@ -32,19 +34,20 @@ function lcsDiff(a: string[], b: string[]): DiffRow[] {
   for (let i = n - 1; i >= 0; i--) {
     const row = dp[i];
     const next = dp[i + 1];
+    const w = weight ? weight(a[i]) : 1;
     for (let j = m - 1; j >= 0; j--) {
-      row[j] = a[i] === b[j] ? next[j + 1] + 1 : Math.max(next[j], row[j + 1]);
+      row[j] = Math.max(next[j], row[j + 1], a[i] === b[j] ? next[j + 1] + w : 0);
     }
   }
   const rows: DiffRow[] = [];
   let i = 0;
   let j = 0;
   while (i < n && j < m) {
-    if (a[i] === b[j]) {
+    if (a[i] === b[j] && (!weight || dp[i][j] === dp[i + 1][j + 1] + weight(a[i]))) {
       rows.push({ kind: "ctx", text: a[i] });
       i++;
       j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+    } else if (weight ? dp[i + 1][j] > dp[i][j + 1] : dp[i + 1][j] >= dp[i][j + 1]) {
       rows.push({ kind: "del", text: a[i] });
       i++;
     } else {
@@ -73,6 +76,7 @@ export function diffLines(
   after: string,
   renderCap = MAX_RENDER_ROWS,
   cellLimit = LCS_CELL_LIMIT,
+  weight?: (line: string) => number,
 ): DiffResult {
   const a = before.length ? before.split("\n") : [];
   const b = after.length ? after.split("\n") : [];
@@ -96,7 +100,7 @@ export function diffLines(
       ...midB.map((text): DiffRow => ({ kind: "add", text })),
     ];
   } else {
-    mid = lcsDiff(midA, midB);
+    mid = lcsDiff(midA, midB, weight);
   }
 
   // Exact stat over the full middle (context lines never count).

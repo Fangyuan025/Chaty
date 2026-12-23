@@ -1621,6 +1621,16 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
         "<think>验证。</think>\n" + call("bash", { note: "改完了,跑一下测试确认没破坏原有行为。", command: "npm test" }),
         "<think>都通过了。</think>\n完成:新增 `src/tokens.ts`,`parser.ts` 改为调用它,4 个测试全部通过。",
       ];
+      // 改写 / rewrite, with 演示: the file it creates is a long one and the
+      // next is rewritten whole, two of its lines changed — what the count on
+      // the status lines does while a file is written.
+      if (msgs.some((m) => m.role === "user" && /改写|rewrite/i.test(m.content))) {
+        const fn = (i: number) => `export function step${i}(s: string) {\n  if (!s) {\n    return ${i};\n  }\n\n  return s.length + ${i};\n}\n`;
+        const file = Array.from({ length: 8 }, (_, i) => fn(i)).join("\n");
+        MOCK_FS.has("src/steps.ts") || MOCK_FS.set("src/steps.ts", file);
+        DEMO[3] = "<think>写表。</think>\n先写一张对照表。\n" + call("write_file", { path: "src/generated/lookup/tables/unicode/categories.ts", content: Array.from({ length: 40 }, (_, i) => `export const c${i} = ${i * 7};`).join("\n") + "\n" });
+        DEMO[4] = "<think>改写。</think>\n" + call("write_file", { path: "src/steps.ts", content: file.replace("return 1;", "return -1;").replace("  return s.length + 5;", "  const n = s.length;\n  return n + 5;") });
+      }
       // 长说明: the explanation a model writes after a page, for as long as
       // it takes — the page's picture is not to wait for it.
       const longTail = /长说明|long explanation/i.test(last)

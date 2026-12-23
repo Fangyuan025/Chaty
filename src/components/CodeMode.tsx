@@ -23,7 +23,7 @@ import {
   type NetCounter,
   type WorkKind,
 } from "../lib/toolGroups";
-import { liveScan, type LiveScan } from "../lib/liveCall";
+import { liveScanOf, type LiveScan } from "../lib/liveCall";
 import { useChoice, useConfirm } from "./ConfirmModal";
 import { BgTasksPanel } from "./BgTasksPanel";
 import { groupSessionsByWorkspace, workspaceName } from "../lib/sessionGroups";
@@ -330,7 +330,7 @@ function StepCard({
     };
   }, [open, step.fullText, step.id, sessionId]);
   const diff = step.diff;
-  const liveS = useMemo(() => (live ? liveScan(live) : null), [live]);
+  const liveS = live ? liveScanOf(live) : null;
   const hasImage = !!step.image && step.status === "done";
   const hasBody = !!(step.result || diff || (liveS && liveS.rows.length > 0));
   const meta = stepMeta(step, t("cmLines"));
@@ -599,7 +599,12 @@ function ToolRun({
   const openable = steps.length > 0 || !!children;
   let label: React.ReactNode;
   if (activity) {
-    label = <ActivityLabel activity={activity} />;
+    label = (
+      <>
+        <ActivityLabel activity={activity} />
+        <ActivityDiff activity={activity} className="cm-run-diff" />
+      </>
+    );
   } else if (doneLabel) {
     label = <span className="cm-run-label">{doneLabel}</span>;
   } else {
@@ -708,7 +713,7 @@ function RunState({ k, measure, children }: { k: string; measure: boolean; child
   // The caret's offset from its place, going to none — followed, not tweened
   // (as heights are, see animateHeight): the words can change every frame
   // (the prompt's percent), each change only moving where it starts from.
-  const glide = useRef<{ x: number; raf: number; last: number; t0: number } | null>(null);
+  const glide = useRef<{ x: number; raf: number; last: number; t0: number; caret: HTMLElement } | null>(null);
   useLayoutEffect(() => {
     const changed = shownK.current !== k;
     shownK.current = k;
@@ -734,7 +739,7 @@ function RunState({ k, measure, children }: { k: string; measure: boolean; child
       return;
     }
     const now0 = performance.now();
-    const run = { x, raf: 0, last: now0, t0: now0 };
+    const run = { x, raf: 0, last: now0, t0: now0, caret };
     glide.current = run;
     caret.style.translate = `${x}px 0`;
     const step = (now: number) => {
@@ -753,7 +758,11 @@ function RunState({ k, measure, children }: { k: string; measure: boolean; child
   });
   useEffect(
     () => () => {
-      if (glide.current) cancelAnimationFrame(glide.current.raf);
+      const g = glide.current;
+      glide.current = null;
+      if (!g) return;
+      cancelAnimationFrame(g.raf);
+      g.caret.style.translate = "";
     },
     [],
   );
@@ -764,13 +773,28 @@ function RunState({ k, measure, children }: { k: string; measure: boolean; child
   );
 }
 
-type Activity = { key: string; x?: string };
+/** `diff`: the lines the file being written or edited has gained and lost so
+ *  far — its card's count (see liveScanOf). */
+type Activity = { key: string; x?: string; diff?: { added: number; removed: number } };
 
 /** What is happening now, in words: "Running npm test", "Thinking". */
 function ActivityLabel({ activity }: { activity: Activity }) {
   const { t } = useI18n();
   const x = activity.x ? (activity.x.length > 80 ? activity.x.slice(0, 80) + "…" : activity.x) : "…";
   return <span className="cm-run-label">{t(activity.key as TKey, { x })}</span>;
+}
+
+/** The change being written, counted as it comes, after the words that name
+ *  its file. Beside the label, not in it: a long path is cut short, the
+ *  count is not, and the light passes over the words alone. */
+function ActivityDiff({ activity, className = "" }: { activity: Activity; className?: string }) {
+  const d = activity.diff;
+  if (!d || (!d.added && !d.removed)) return null;
+  return (
+    <span className={`cm-step-diffstat ${className}`}>
+      <DiffStat added={d.added} removed={d.removed} />
+    </span>
+  );
 }
 
 /** The agent's task plan as a live checklist with a progress count. */
@@ -2814,6 +2838,10 @@ export function CodeMode({
               : speaking
                 ? { key: "actReplying" }
                 : { key: "actThinking" };
+    // A file being written or edited, or waiting for its approval: its lines
+    // so far, as its card counts them.
+    const written = activity && lastStep?.status === "running" && lastStep.live ? liveScanOf(lastStep.live) : null;
+    if (activity && written) activity.diff = { added: written.added, removed: written.removed };
     // Thinking or replying after a run is that run going on: its line says
     // so, over the words. A call written after words is the next run's, under
     // them.
@@ -3398,6 +3426,7 @@ export function CodeMode({
               <div className="cm-runbar">
                 {prefill != null ? <PrefillRing frac={prefill} /> : <span className="cm-spin" />}
                 <span className="cm-runbar-label">{label}</span>
+                {prefill == null && act && <ActivityDiff activity={act} />}
                 {stats && (
                   <span className="cm-runbar-stats">
                     {stats.tokens} tok{stats.tps > 0 ? ` · ${stats.tps.toFixed(1)} tok/s` : ""}

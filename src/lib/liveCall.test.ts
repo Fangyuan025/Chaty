@@ -14,7 +14,8 @@ g.navigator ??= { userAgent: "chaty-test" };
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
 const { renderCall } = await import("./callFormat");
 const { parseToolCall, runAgentTurn } = await import("./agentLoop");
-const { liveFileCall, liveScan } = await import("./liveCall");
+const { liveFileCall, liveScan, liveScanOf } = await import("./liveCall");
+const { changeCounts } = await import("./diff");
 
 type Fmt = "xml" | "json" | "gemma" | "lfm";
 const FORMATS: Fmt[] = ["xml", "json", "gemma", "lfm"];
@@ -232,6 +233,42 @@ describe("the live view", () => {
     expect(s.rows[s.head!].text).toBe("    return sum(xs)");
     const loose = liveScan({ name: "edit_file", before: FILE, edits: [{ old: "def total(xs):\nreturn sum(xs)", oldDone: true }] })!;
     expect(loose.rows.filter((r) => r.found).map((r) => r.text)).toEqual(["def total(xs):", "    return sum(xs)"]);
+  });
+
+  // The number on a live card, on the folded run's line and on the status
+  // line is the finished card's as soon as the text is written whole.
+  const NEW = FILE.replace("return sum(xs)", "out = sum(xs)\n    return out");
+  it("counts what is written as the finished card counts it", () => {
+    for (const [before, content] of [["", "a\nb\n"], ["", "a\nb"], [FILE, NEW], [FILE, NEW + "\n\n"], [NEW, FILE], [FILE, ""]]) {
+      const s = liveScan({ name: "write_file", before, content, contentDone: true })!;
+      expect({ added: s.added, removed: s.removed }).toEqual(changeCounts(before, content));
+    }
+    const e = liveScan({ name: "edit_file", before: FILE, edits: [{ old: "return sum(xs)", oldDone: true, new: "out = sum(xs)\n    return out", newDone: true }] })!;
+    expect({ added: e.added, removed: e.removed }).toEqual(changeCounts(FILE, NEW));
+  });
+
+  it("does not count a line only just begun", () => {
+    const s = liveScan({ name: "write_file", before: "", content: "a\nb\n" })!;
+    expect([s.added, s.removed]).toEqual([2, 0]);
+  });
+
+  it("does not take a brace or an empty line for the next one like it in the file", () => {
+    const fn = (n: number) => `function f${n}(x) {\n  if (x) {\n    go(${n});\n  }\n\n  return ${n};\n}\n\n`;
+    const before = [1, 2, 3, 4, 5, 6].map(fn).join("");
+    const after = before.replace("go(1);", "go(1);\n    stop(1);").replace(fn(3), "function g(y) {\n  while (y) {\n    turn();\n  }\n}\n\n" + fn(3));
+    const done = changeCounts(before, after);
+    expect(done).toEqual({ added: 7, removed: 0 });
+    for (let i = 1; i <= after.length; i++) {
+      const s = liveScan({ name: "write_file", before, content: after.slice(0, i) })!;
+      expect(s.removed, JSON.stringify(after.slice(Math.max(0, i - 30), i))).toBe(0);
+      expect(s.added).toBeLessThanOrEqual(done.added);
+    }
+  });
+
+  it("scans one update of a call once, for every place that shows it", () => {
+    const v = { name: "write_file" as const, before: "", content: "a\nb" };
+    expect(liveScanOf(v)).toBe(liveScanOf(v));
+    expect(liveScanOf({ ...v })).not.toBe(liveScanOf(v));
   });
 
   it("shows the replacements alone while the file is not known", () => {
