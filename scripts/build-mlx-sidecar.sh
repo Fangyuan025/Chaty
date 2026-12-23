@@ -34,6 +34,12 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 fi
 
 DERIVED=.build/xcode
+# Xcode does not define NDEBUG for a package's C++, in Release either, and MLX
+# from 0.32.5 on takes that for a debug build: before every operation it looks
+# up each buffer of the command so far (verify_graph). Inkling 2, many small
+# operations a token, ran at 11 tokens a second with it and 24.5 without.
+DEFS=()
+[[ "$CONFIG" == Release ]] && DEFS=('GCC_PREPROCESSOR_DEFINITIONS=$(inherited) NDEBUG=1')
 # -skipPackagePluginValidation: mlx-swift ships SwiftPM build plugins (e.g.
 # CudaBuild) that unattended xcodebuild refuses to run without a per-user
 # trust prompt; CI has no way to click it.
@@ -44,7 +50,8 @@ xcodebuild build \
   -derivedDataPath "$DERIVED" \
   -skipPackagePluginValidation \
   -skipMacroValidation \
-  -quiet
+  -quiet \
+  ${DEFS[@]+"${DEFS[@]}"}
 
 PRODUCTS="$DERIVED/Build/Products/$CONFIG"
 BIN="$PRODUCTS/chaty-mlx"
