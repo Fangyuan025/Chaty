@@ -384,6 +384,8 @@ export interface AgentOptions {
   /** Project memory (M4): the capped index rides in the prompt; `remember`
    *  persists facts. Absent/"" ⇒ prompt byte-identical to pre-M4. */
   memoryIndex?: string;
+  /** The user's own words, where the message carries more than them. */
+  asked?: string;
   /** The session this turn belongs to. Its transcript outlives the context
    *  window, so `search_history` can read back what compaction dropped —
    *  and the sessions the user referenced with @. Absent ⇒ no history tool. */
@@ -2086,7 +2088,9 @@ function parseArgKeyCall(text: string, ns: "ifm|" | ""): ToolCall | null {
  *  tool-call shapes real local models actually emit. */
 export function parseToolCall(text: string): ToolCall | null {
   const call = parseAnyCall(text);
-  return call && { ...call, args: tidyKeys(unwrappedArgs(call.name, call.args)) };
+  if (!call) return call;
+  const args = tidyKeys(unwrappedArgs(call.name, call.args));
+  return { ...call, args: toolSpec(call.name)?.fitArgs?.(args) ?? args };
 }
 
 /** The arguments a model wrapped in one more — `<arg_key>args</arg_key>
@@ -3393,7 +3397,8 @@ async function execTool(
         return { result: body };
       }
       if (toolSpec(call.name)?.source === "mcp") {
-        return { result: await callMcpTool(call.name, a) };
+        const result = await callMcpTool(call.name, a);
+        return { result, failed: result.startsWith("ERROR") };
       }
       // Throw → the step renders as an error (red ✗), not a green check; the
       // model sees an ERROR-prefixed result. Malformed calls from small models
@@ -3435,6 +3440,13 @@ export function withoutNul(content: string): string {
       ? `\n\n[输出里有二进制内容:${n} 个 NUL 字节,连续的已合并显示为 ␀。查看二进制文件请用 file 或 xxd。]`
       : `\n\n[the output contains binary data: ${n} NUL bytes, each run shown as one ␀. Use \`file\` or \`xxd\` to look at a binary file.]`)
   );
+}
+
+/** The loop's own word on a call it did not run. No result of the tool's, so
+ *  never framed as one from outside: told that `Make the call again like this`
+ *  was data and no instruction, a model had every reason not to. */
+export function loopNoteMsg(name: string, note: string): string {
+  return `<tool_result name="${name}">\n${withoutNul(note)}\n</tool_result>`;
 }
 
 /** Exported for the red-team regression: MCP results must ride the same
@@ -3876,6 +3888,55 @@ export async function compactMessages(
   return changed;
 }
 
+/** What dropped turns came to, in the model's own words ("" when it was
+ *  stopped, or said nothing). */
+async function summariseTranscript(transcript: string, signal: AgentSignal): Promise<string> {
+  if (signal.cancelled) return "";
+  let out = "";
+  await generate(
+    {
+      messages: [
+        { role: "system", content: compactionSummaryPrompt(currentLang) },
+        { role: "user", content: forSummary(transcript) },
+      ],
+      // Low temperature and no thinking: this is a transcription job, not a
+      // creative one, and a think block would eat the budget the summary
+      // itself needs.
+      //
+      // On a cache of its own (`scratch`). Run on the conversation's, this
+      // one call replaced everything the session had built: the step right
+      // after a compaction re-read the whole prompt from nothing — measured
+      // at 0% reuse on every compaction of a Qwen3.6 35B code session, three
+      // times in three turns. Chat mode's side generations were moved off
+      // the shared cache in 2.2.2; this one was missed.
+      params: { temperature: 0.2, topP: 0.9, maxTokens: 500, think: false, scratch: true },
+    },
+    (ev) => {
+      if (ev.type === "token") out += ev.text;
+    },
+  );
+  // A model's own markup (Inkling's blocks, Gemma's channels) is not
+  // summary text: only the answer of what it wrote is.
+  return stripThink(lastTextBlock(out)).trim();
+}
+
+/** Condense a kept transcript because the user asked to (an editor's
+ *  `/compact`), whatever room is left: to under half of what it takes, the
+ *  newest exchange kept as it is. Changes `tail` in place; null when there
+ *  was nothing to condense. */
+export async function compactTail(
+  tail: ChatMessage[],
+  nCtx: number,
+  lang: "zh" | "en",
+  signal: AgentSignal,
+): Promise<{ before: number; after: number } | null> {
+  currentLang = lang;
+  const before = estimateTokens(tail);
+  const room = Math.min(nCtx, Math.max(2048, Math.round(before * 0.7)));
+  const changed = await compactMessages(tail, room, undefined, undefined, (t) => summariseTranscript(t, signal), true);
+  return changed ? { before, after: estimateTokens(tail) } : null;
+}
+
 /** What the model is told to preserve when a stretch of work is condensed.
  *  Written for an agent transcript rather than a chat: the facts a coding run
  *  cannot afford to lose are the concrete ones — which files were changed and
@@ -4011,35 +4072,7 @@ export async function runAgentTurn(
   // The summariser compaction hands whatever it drops to — this turn's work
   // or an earlier turn's; condensing a stretch of work is the same job either
   // way, and it should not lose different things depending on which it is.
-  const summariseSpan = async (transcript: string): Promise<string> => {
-    if (opts.signal.cancelled) return "";
-    let out = "";
-    await generate(
-      {
-        messages: [
-          { role: "system", content: compactionSummaryPrompt(currentLang) },
-          { role: "user", content: forSummary(transcript) },
-        ],
-        // Low temperature and no thinking: this is a transcription job, not a
-        // creative one, and a think block would eat the budget the summary
-        // itself needs.
-        //
-        // On a cache of its own (`scratch`). Run on the conversation's, this
-        // one call replaced everything the session had built: the step right
-        // after a compaction re-read the whole prompt from nothing — measured
-        // at 0% reuse on every compaction of a Qwen3.6 35B code session, three
-        // times in three turns. Chat mode's side generations were moved off
-        // the shared cache in 2.2.2; this one was missed.
-        params: { temperature: 0.2, topP: 0.9, maxTokens: 500, think: false, scratch: true },
-      },
-      (ev) => {
-        if (ev.type === "token") out += ev.text;
-      },
-    );
-    // A model's own markup (Inkling's blocks, Gemma's channels) is not
-    // summary text: only the answer of what it wrote is.
-    return stripThink(lastTextBlock(out)).trim();
-  };
+  const summariseSpan = (transcript: string) => summariseTranscript(transcript, opts.signal);
   // The prior conversation goes in exactly as the last turn sent it. The
   // engine still holds that prompt, so this turn is a pure append onto it, and
   // what has to give once the window fills is decided by compactMessages at
@@ -4140,8 +4173,30 @@ export async function runAgentTurn(
           : `\n\nThis is attempt ${blockedCount}: nothing gets changed in plan mode. Stop calling tools and write the plan as your answer now.`
         : "";
     if (blockedCount >= 2) hotNext = true;
-    pushUser(toolResultMsg(name, blockedRefusal(why, lang === "zh") + again), call);
+    pushUser(loopNoteMsg(name, blockedRefusal(why, lang === "zh") + again), call);
     return false;
+  };
+  /** The model went on without the call it was sent back for a note, and may
+   *  take it for run: Qwen3.5 9B did half the time, told "Not run" or not —
+   *  "the read_file result shows the full contents of math.js" — and wrote,
+   *  answered or searched from a result it had made up. So what only reads is
+   *  run now and its result handed over; of any other the model is told that
+   *  there is none. */
+  const runOwed = async (): Promise<string> => {
+    const call = owed;
+    owed = null;
+    if (!call) return "";
+    const spec = toolSpec(call.name);
+    if (spec?.source === "native" && spec.perm === "read" && call.name !== "view_image") {
+      const out = await execTool(call, opts.bashTimeout, readChars, opts.ragTopK).catch(() => null);
+      if (out) {
+        ranTools++;
+        stepsThisTurn++;
+        cb.onStep({ id: uid(), call, status: out.failed ? "error" : "done", result: capForCard(out.result, lang) });
+        return `${toolResultMsg(call.name, out.result ?? "")}\n`;
+      }
+    }
+    return `${loopNoteMsg(call.name, lang === "zh" ? "这个调用没有执行过:它被退回后你没有重新发出,所以没有任何结果。" : "This call was never run: it was sent back and you did not make it again, so there is no result of it.")}\n`;
   };
   // Tool calls run this turn, and how many were sent back for a note.
   let stepsThisTurn = 0;
@@ -4152,6 +4207,9 @@ export async function runAgentTurn(
   let noteAsks = 0;
   /** The call last sent back for a note — made again as it was, it runs. */
   let lastAsked = "";
+  /** That call, until it is made again, and what running it then brought. */
+  let owed: ToolCall | null = null;
+  let owedResult = "";
   /** What the last step sent, to check the next one is an append of it. */
   let sentShape: SentShape[] | null = null;
   // The step whose result has not been pushed yet — the next tool_result is its.
@@ -4166,11 +4224,12 @@ export async function runAgentTurn(
     // transcript and each step a pure append onto the KV cache.
     const isResult = content.trimStart().startsWith("<tool_result");
     const role: ChatMessage["role"] = isResult && opts.toolRole ? "tool" : "user";
-    const m: ChatMessage = { role, content: content + turnSuffix };
+    const m: ChatMessage = { role, content: owedResult + content + turnSuffix };
+    owedResult = "";
     if (images?.length) m.images = images;
     messages.push(m);
     if (meta) toolMeta.set(m, meta);
-    cb.onTrace?.({ kind: "inject", text: content });
+    cb.onTrace?.({ kind: "inject", text: m.content });
     // A step card keeps a copy of its result trimmed for the renderer, and
     // without the notes appended for the model. Where that is not what the
     // model got, the model's own copy goes to the host, and the card shows it
@@ -4269,7 +4328,7 @@ export async function runAgentTurn(
     if (opts.signal.cancelled) return "";
     const before = messages.length;
     pushUser(
-      toolResultMsg(
+      loopNoteMsg(
         tool,
         lang === "zh"
           ? "这个调用没有执行,本轮在这里暂停。这一条回复不要调用任何工具,用三四句话直接告诉用户:已经完成了什么;卡在哪一步、原因是什么;需要用户做什么,或者你接下来打算换什么做法。"
@@ -4641,6 +4700,7 @@ export async function runAgentTurn(
       /** The call stopped as soon as its name showed it would not run. */
       let blockedCall: string | null = null;
       let blockedWhy: Blocked = "plan";
+      let unseenWrite: string | null = null;
       let degenerated = false;
       let closersCut = false;
       let prefillShown = false;
@@ -4764,7 +4824,7 @@ export async function runAgentTurn(
             if (!live) cb.onThinking(shownThought(raw));
             // Words a live card already carries are shown there, not here too.
             cb.onAssistantText(live?.said ? "" : streamingProse(raw));
-            if (cb.onCalling || opts.blocked) {
+            if (cb.onCalling || opts.blocked || owed) {
               const name = callingName(raw);
               if (name !== calling) {
                 calling = name;
@@ -4775,6 +4835,10 @@ export async function runAgentTurn(
                 if (name && why) {
                   blockedCall = name;
                   blockedWhy = why;
+                  void cancelGeneration().catch(() => {});
+                } else if (name && owed && toolSpec(name)?.perm === "write" && !unseenWrite) {
+                  // A file written from what the model has not read.
+                  unseenWrite = name;
                   void cancelGeneration().catch(() => {});
                 }
               }
@@ -4972,7 +5036,7 @@ export async function runAgentTurn(
         if (shown && !shown.claimed && sameFileTool(shown.view.name, earlyAsk.name)) stepObj.id = shown.id;
         cb.onStep(stepObj);
         pushUser(
-          toolResultMsg(
+          loopNoteMsg(
             call.name,
             lang === "zh"
               ? "用户拒绝了此操作(内容还没写完就拒绝了,文件没有改动)。请调整方案或询问用户。"
@@ -5041,6 +5105,20 @@ export async function runAgentTurn(
         if (shown && !shown.claimed && sameFileTool(shown.view.name, blockedCall)) stepObj.id = shown.id;
         cb.onStep(stepObj);
         if (sendBlockedBack(blockedCall, blockedWhy, call)) return;
+        continue;
+      }
+
+      if (unseenWrite) {
+        storeAssistantTurn(messages, raw, opts.reasoningField);
+        owedResult = await runOwed();
+        pushUser(
+          loopNoteMsg(
+            unseenWrite,
+            lang === "zh"
+              ? "未执行:开始写的时候你还没有看到上面这些。以它为准,再继续。"
+              : "Not run: you had not seen the above when you began this. Go by what it says, then go on.",
+          ),
+        );
         continue;
       }
 
@@ -5151,6 +5229,22 @@ export async function runAgentTurn(
             lang === "zh"
               ? "你刚才自己写了一段工具结果(<tool_result>…),但工具结果只会在你真正调用工具之后由系统返回——你写的那段并没有执行,文件也没有变。如果还需要改动,现在就发" + callTag(true) + " 去执行;如果任务确实已经完成,直接给出最终总结,不要再写 <tool_result>。"
               : "You just wrote a tool result yourself (<tool_result>…), but results only come back from the system after you actually call a tool — what you wrote did not run, and nothing changed. If a change is still needed, issue " + callTag(false) + " now to make it; if the task is genuinely complete, give the final summary without writing <tool_result>.",
+          );
+          cb.onThinking("");
+          cb.onAssistantText("");
+          continue;
+        }
+        // An answer from a call that was never run (see runOwed).
+        if (answer && owed && step < maxSteps - 1) {
+          let ending = raw;
+          if (ending.includes("<think>") && !ending.includes("</think>")) ending += "\n</think>";
+          storeAssistantTurn(messages, ending, opts.reasoningField);
+          const seen = await runOwed();
+          pushUser(
+            seen +
+              (lang === "zh"
+                ? "你刚才的回答写在看到上面这些之前。以它为准,把回答完整地重新给出;还需要什么就先去查。"
+                : "Your answer was written before you had seen the above. Go by what it says and give the whole answer again, or find out first what is still missing."),
           );
           cb.onThinking("");
           cb.onAssistantText("");
@@ -5348,12 +5442,16 @@ export async function runAgentTurn(
       // understand_repo, thought "I'll add the note" and wrote the call bare
       // again, three times — the whole allowance gone on a call that takes no
       // arguments. Made again as it was, it runs; the next quiet one is asked.
+      // Another call in the first one's place runs too, and the one sent back
+      // with it (see runOwed): Qwen3.5 9B took each call sent back for one
+      // that had been run and went on from it, three in a row, to files that
+      // were not there.
       const askKey = `${call.name}\u0000${JSON.stringify(call.args ?? {})}`;
       if (
         opts.askFirstNote &&
         noteAsks < NOTE_ASKS &&
         askKey !== lastAsked &&
-        (stepsThisTurn === 0 || silentCalls >= SILENT_CALLS) &&
+        (stepsThisTurn === 0 ? noteAsks === 0 : silentCalls >= SILENT_CALLS) &&
         !proseAfter(raw).trim() &&
         !note &&
         !NOTE_EXEMPT.has(call.name) &&
@@ -5362,6 +5460,7 @@ export async function runAgentTurn(
         const first = stepsThisTurn === 0;
         noteAsks++;
         lastAsked = askKey;
+        owed = call;
         silentCalls = 0;
         storeAssistantTurn(messages, raw, opts.reasoningField);
         // The call itself, written back with the note in it: what a model
@@ -5369,7 +5468,7 @@ export async function runAgentTurn(
         // call — an understand_repo, with no arguments, came back bare.
         const shape = renderCall(call.name, { note: "…", ...call.args });
         pushUser(
-          toolResultMsg(
+          loopNoteMsg(
             call.name,
             lang === "zh"
               ? first
@@ -5482,6 +5581,10 @@ export async function runAgentTurn(
       storeAssistantTurn(messages, turn, opts.reasoningField);
 
       const said = proseAfter(raw).trim() || note;
+      // Made again: as it was, or with other arguments and the note asked for.
+      const before = owed as ToolCall | null;
+      if (before && (askKey === lastAsked || (before.name === call.name && said))) owed = null;
+      if (owed) owedResult = await runOwed();
       const stepObj: ToolStep = { id: uid(), call, status: "running", thinking, ...(said ? { said } : {}) };
       stepsThisTurn++;
       resultStep = stepObj;
@@ -5670,7 +5773,7 @@ export async function runAgentTurn(
         stepObj.status = "error";
         stepObj.result = note;
         cb.onStep(stepObj);
-        pushUser(toolResultMsg(call.name, note));
+        pushUser(loopNoteMsg(call.name, note));
         continue;
       }
       // ── Re-read breaker ── the same file (and part of it) read a third time
@@ -5697,7 +5800,7 @@ export async function runAgentTurn(
           stepObj.status = "error";
           stepObj.result = note;
           cb.onStep(stepObj);
-          pushUser(toolResultMsg(call.name, note));
+          pushUser(loopNoteMsg(call.name, note));
           continue;
         }
       } else if (MUTATING_TOOLS.has(call.name)) {
@@ -5758,7 +5861,7 @@ export async function runAgentTurn(
         stepObj.status = "error";
         stepObj.result = note;
         cb.onStep(stepObj);
-        pushUser(toolResultMsg(call.name, note));
+        pushUser(loopNoteMsg(call.name, note));
         continue;
       }
       if (repeatCount >= pauseAt) {
@@ -5843,7 +5946,7 @@ export async function runAgentTurn(
         stepObj.status = "error";
         stepObj.result = told;
         cb.onStep(stepObj);
-        pushUser(toolResultMsg(call.name, told));
+        pushUser(loopNoteMsg(call.name, told));
         continue;
       }
 
@@ -5860,7 +5963,7 @@ export async function runAgentTurn(
         stepObj.status = "error";
         stepObj.result = note;
         cb.onStep(stepObj);
-        pushUser(toolResultMsg(call.name, note));
+        pushUser(loopNoteMsg(call.name, note));
         continue;
       }
 
@@ -5970,7 +6073,7 @@ export async function runAgentTurn(
           stepObj.status = "error";
           stepObj.result = msg;
           cb.onStep(stepObj);
-          pushUser(toolResultMsg(call.name, msg));
+          pushUser(loopNoteMsg(call.name, msg));
           continue;
         }
         try {
@@ -6080,7 +6183,7 @@ export async function runAgentTurn(
           stepObj.status = "error";
           stepObj.result = note;
           cb.onStep(stepObj);
-          pushUser(toolResultMsg(call.name, note));
+          pushUser(loopNoteMsg(call.name, note));
           continue;
         }
       }
@@ -6103,7 +6206,7 @@ export async function runAgentTurn(
         stepObj.status = "error";
         stepObj.result = note;
         cb.onStep(stepObj);
-        pushUser(toolResultMsg(call.name, note));
+        pushUser(loopNoteMsg(call.name, note));
         continue;
       }
       if (isSudo) {
@@ -6116,7 +6219,7 @@ export async function runAgentTurn(
           stepObj.result = lang === "zh" ? "已被用户拒绝 (sudo)" : "sudo denied by the user";
           cb.onStep(stepObj);
           pushUser(
-            toolResultMsg(
+            loopNoteMsg(
               call.name,
               lang === "zh"
                 ? "用户拒绝了这条 sudo 命令。请改用无需管理员权限的做法,或询问用户。"
@@ -6128,6 +6231,19 @@ export async function runAgentTurn(
         sudoPassword = res.password;
       }
 
+      // Another server's tool, called without what it must have: the user is
+      // not asked about a call that cannot run.
+      const lacks = toolSpec(call.name)?.lacks?.(call.args);
+      if (lacks) {
+        stepObj.status = "error";
+        stepObj.result = lacks;
+        cb.onStep(stepObj);
+        lastResultErrored = true;
+        lastResultText = lacks;
+        pushUser(loopNoteMsg(call.name, lacks), { name: call.name, args: call.args });
+        continue;
+      }
+
       // Approval gate for mutating tools (sudo already handled above).
       if ((MUTATING_TOOLS.has(call.name) || needsApproval(call.name)) && !isSudo) {
         const ok = await opts.approve(call);
@@ -6136,7 +6252,7 @@ export async function runAgentTurn(
           stepObj.status = "denied";
           stepObj.result = lang === "zh" ? "计划模式:未执行" : "plan mode: not run";
           cb.onStep(stepObj);
-          pushUser(toolResultMsg(call.name, planRefusal(lang === "zh")));
+          pushUser(loopNoteMsg(call.name, planRefusal(lang === "zh")));
           continue;
         }
         if (!ok) {
@@ -6144,7 +6260,7 @@ export async function runAgentTurn(
           stepObj.result = lang === "zh" ? "已被用户拒绝" : "denied by the user";
           cb.onStep(stepObj);
           pushUser(
-            toolResultMsg(
+            loopNoteMsg(
               call.name,
               lang === "zh"
                 ? "用户拒绝了此操作。请调整方案或询问用户。"
@@ -6578,7 +6694,7 @@ export async function runAgentTurn(
           jitShown,
           asStr(call.args?.command),
           // Only worth saying when there IS a record to search.
-          Boolean(turnSessionId) && asksAboutThePast(userInput),
+          Boolean(turnSessionId) && asksAboutThePast(opts.asked ?? userInput),
         );
         if (hint) resultText += "\n\n" + hint;
       }

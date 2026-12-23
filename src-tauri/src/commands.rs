@@ -400,6 +400,7 @@ pub async fn load_model(
     if crate::inference::kvkeep::disk_on() != disk_at_load {
         backend.set_keep_disk(crate::inference::kvkeep::disk_on());
     }
+    crate::acp::remember(&info);
     *state.engine.write().await = Some(backend);
     *state.model.write().await = Some(info.clone());
     state.went_on.lock().unwrap().clear();
@@ -486,7 +487,8 @@ async fn drop_other_models_caches(state: &AppState, request: &GenRequest) {
 }
 
 /// Settings → Model → Cache: whether what is kept of conversations and Code
-/// sessions goes to disk, and what it takes there.
+/// sessions goes to disk, and what it takes there, the threads in other apps
+/// counted in.
 #[derive(Serialize)]
 pub struct KeepDiskState {
     on: bool,
@@ -495,6 +497,20 @@ pub struct KeepDiskState {
 
 fn keep_disk_file() -> PathBuf {
     crate::errlog::chaty_data_dir().join("keep-disk")
+}
+
+/// When the switch was last set, or what is kept cleared: the engine host of
+/// the threads in other apps looks at this to follow the window.
+pub(crate) fn keep_disk_changed() -> Option<std::time::SystemTime> {
+    std::fs::metadata(keep_disk_file()).and_then(|m| m.modified()).ok()
+}
+
+fn write_keep_disk(on: bool) -> Result<(), String> {
+    let file = keep_disk_file();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&file, if on { "1" } else { "0" }).map_err(|e| e.to_string())
 }
 
 /// At launch, before a model loads: the switch as it was last set (on, if it
@@ -508,7 +524,12 @@ pub fn load_keep_disk() {
 pub async fn keep_disk_get() -> KeepDiskState {
     let on = crate::inference::kvkeep::disk_on();
     let bytes = match crate::inference::kvkeep::store_root() {
-        Some(root) => tokio::task::spawn_blocking(move || crate::inference::kvkeep::usage(&root)).await.unwrap_or(0),
+        Some(root) => tokio::task::spawn_blocking(move || {
+            use crate::inference::kvkeep::{other_store, usage};
+            usage(&root) + other_store(&root).map_or(0, |o| usage(&o))
+        })
+        .await
+        .unwrap_or(0),
         None => 0,
     };
     KeepDiskState { on, bytes }
@@ -519,11 +540,7 @@ pub async fn keep_disk_get() -> KeepDiskState {
 #[tauri::command]
 pub async fn keep_disk_set(state: State<'_, AppState>, on: bool) -> Result<(), String> {
     crate::inference::kvkeep::set_disk_on(on);
-    let file = keep_disk_file();
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    std::fs::write(&file, if on { "1" } else { "0" }).map_err(|e| e.to_string())?;
+    write_keep_disk(on)?;
     if let Some(e) = state.backend().await {
         e.set_keep_disk(on);
     }
@@ -537,6 +554,7 @@ pub async fn keep_disk_set(state: State<'_, AppState>, on: bool) -> Result<(), S
 /// memory stays, and goes to disk again when it unloads.
 #[tauri::command]
 pub async fn keep_disk_clear(state: State<'_, AppState>) -> Result<(), String> {
+    write_keep_disk(crate::inference::kvkeep::disk_on())?;
     if let Some(e) = state.backend().await {
         e.set_keep_disk(crate::inference::kvkeep::disk_on());
     }
@@ -552,7 +570,11 @@ async fn clear_kept_on_disk(state: &AppState) {
         Some(_) => state.model.read().await.as_ref().and_then(|m| m.keep_dir.clone()).map(PathBuf::from),
         None => None,
     };
-    let _ = tokio::task::spawn_blocking(move || crate::inference::kvkeep::clear_except(&root, own.as_deref())).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::inference::kvkeep::clear_except(&root, own.as_deref());
+        crate::acp::clear_kept();
+    })
+    .await;
 }
 
 /// Conversations or Code sessions were deleted: what the loaded engine keeps
@@ -1687,7 +1709,37 @@ pub fn list_models(app: tauri::AppHandle) -> Result<Vec<ModelEntry>, String> {
     // right here, so reopening the picker is enough — no restart. Idempotent
     // and cheap (one read_dir per root; a same-volume rename is instant).
     migrate_models_layout(&app);
+    Ok(list_models_in(model_dirs(&app)))
+}
 
+/// The models folders as they are found without the app's window (acp): the
+/// chosen folder, or the defaults beside this program and in the app's data.
+pub(crate) fn model_dirs_standalone() -> Vec<PathBuf> {
+    let data = crate::errlog::chaty_data_dir();
+    let mut defaults = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+        defaults.push(dir.join("models"));
+    }
+    defaults.push(data.join("models"));
+    roots_for(models_root_at(&data), defaults)
+}
+
+/// Where a model downloaded without the app's window goes: where the app would
+/// put it.
+pub(crate) fn models_download_dir_standalone() -> Result<PathBuf, String> {
+    let base = crate::errlog::chaty_data_dir();
+    match models_root_at(&base) {
+        Some(chosen) => Ok(chosen),
+        None => {
+            let data = base.join("models");
+            std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+            Ok(write_dir_for(model_dirs_standalone(), data))
+        }
+    }
+}
+
+/// Every model in these models folders, by name.
+pub(crate) fn list_models_in(roots: Vec<PathBuf>) -> Vec<ModelEntry> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     // A GGUF whose name mentions "mmproj" is a vision encoder, not a chat
@@ -1771,7 +1823,6 @@ pub fn list_models(app: tauri::AppHandle) -> Result<Vec<ModelEntry>, String> {
     // An image model's folder holds its companions too — a VAE, a text
     // encoder that is itself a chat model GGUF. The denoiser is the model the
     // user picks; the rest belongs to it and is not listed on its own.
-    let roots = model_dirs(&app);
     let push_image = |path: PathBuf, out: &mut Vec<ModelEntry>, seen: &mut HashSet<PathBuf>| {
         let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
         if !seen.insert(canon) {
@@ -1876,7 +1927,7 @@ pub fn list_models(app: tauri::AppHandle) -> Result<Vec<ModelEntry>, String> {
         }
     }
     out.sort_by_key(|a| a.name.to_lowercase());
-    Ok(out)
+    out
 }
 
 /// Permanently delete a GGUF file from the models folder. Guarded three ways:

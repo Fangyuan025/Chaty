@@ -10,6 +10,7 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+dist-acp
 *.local
 
 # Release artifacts (uploaded to GitHub Releases, not committed)

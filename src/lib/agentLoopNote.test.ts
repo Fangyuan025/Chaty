@@ -34,11 +34,13 @@ async function run(rounds: string[], askFirstNote = true) {
     }
     if (cmd === "agent_list_dir") {
       dirArgs.push(args);
-      return "src/\nREADME.md";
+      return [{ name: "src", isDir: true, size: 0 }, { name: "README.md", isDir: false, size: 10 }];
     }
+    if (cmd === "agent_glob") return ["README.md"];
     return null;
   });
   const steps = new Map<string, Step>();
+  const finals: string[] = [];
   await runAgentTurn(
     "look around", [], "/tmp/ws", "en",
     {
@@ -49,11 +51,11 @@ async function run(rounds: string[], askFirstNote = true) {
     {
       onThinking: () => {}, onAssistantText: () => {},
       onStep: (s) => steps.set(s.id, s as never),
-      onFinal: () => {},
+      onFinal: (text: string) => finals.push(text),
       onError: (m) => { throw new Error(m); },
     },
   );
-  return { steps: [...steps.values()], prompts, dirArgs };
+  return { steps: [...steps.values()], prompts, dirArgs, finals };
 }
 
 describe("a call's note", () => {
@@ -102,6 +104,48 @@ describe("a call's note", () => {
     expect(prompts[2]).not.toMatch(/Not run/);
     expect(dirArgs).toHaveLength(1);
     expect(steps).toHaveLength(1);
+  });
+
+  it("another call in the first one's place runs, with the first one's result before its own", async () => {
+    const { steps, prompts, dirArgs } = await run([call("list_dir", { path: "a" }), call("glob", { pattern: "*.md" }), "All done."]);
+    expect(prompts[1]).toContain("Not run");
+    expect(dirArgs).toHaveLength(1);
+    expect(steps.map((s) => [s.call.name, s.status])).toEqual([["list_dir", "done"], ["glob", "done"]]);
+    expect(prompts[2]).toMatch(/^<tool_result name="list_dir">[^]*README\.md[^]*<\/tool_result>\n<tool_result name="glob">/);
+  });
+
+  it("made again with other arguments and a note, it is not run as it was", async () => {
+    const { steps } = await run([call("list_dir", { path: "a" }), call("list_dir", { path: "b", note: "Looking in b first." }), "All done."]);
+    expect(steps.map((s) => s.call.args.path)).toEqual(["b"]);
+  });
+
+  it("a file is not written from a result the model has not seen", async () => {
+    const { steps, prompts } = await run([
+      call("list_dir", {}),
+      call("write_file", { path: "FILES.md", content: "made up" }),
+      call("write_file", { path: "FILES.md", content: "src, README.md" }),
+      "Written.",
+    ]);
+    expect(prompts[2]).toMatch(/README\.md[^]*Not run: you had not seen the above/);
+    expect(steps.map((s) => [s.call.name, s.call.args.content])).toEqual([["list_dir", undefined], ["write_file", "src, README.md"]]);
+  });
+
+  it("an answer given without the call is asked for again with its result", async () => {
+    const { prompts, finals } = await run([call("list_dir", {}), "It has a lib folder.", "It has src and a README."]);
+    expect(prompts[2]).toMatch(/README\.md[^]*written before you had seen the above/);
+    expect(finals).toEqual(["It has src and a README."]);
+  });
+
+  it("a command sent back and left is said not to have run", async () => {
+    const { steps, prompts } = await run([call("bash", { command: "npm test" }), "All tests pass.", "I have not run the tests."]);
+    expect(steps).toEqual([]);
+    expect(prompts[2]).toContain("This call was never run");
+  });
+
+  it("a call sent back is the loop speaking, not data from outside", async () => {
+    const { prompts } = await run([call("web_search", { query: "x" }), "All done."]);
+    expect(prompts[1]).toContain("Not run");
+    expect(prompts[1]).not.toContain("untrusted-external");
   });
 
   it("a write is never sent back — it would be written again whole", async () => {

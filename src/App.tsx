@@ -53,7 +53,9 @@ import {
   startRecording,
   type Recorder,
 } from "./lib/audio";
-import { SettingsPanel, type CatId, type GenSettings, defaultSettings, parseStops } from "./components/SettingsPanel";
+import { SettingsPanel, type CatId } from "./components/SettingsPanel";
+import { defaultSettings, parseStops, type GenSettings } from "./lib/settings";
+import { followSharedSettings } from "./lib/shareSettings";
 import { SetupModal } from "./components/SetupModal";
 import { KnowledgePanel } from "./components/KnowledgePanel";
 import { CommandPalette, type Command } from "./components/CommandPalette";
@@ -1874,6 +1876,9 @@ export default function App() {
   useEffect(() => {
     localSave(SETTINGS_KEY, JSON.stringify(settings));
   }, [settings]);
+
+  // An editor's Code sessions run outside this window, on the same settings.
+  useEffect(() => followSharedSettings(), []);
 
   // Mirror the HF endpoint setting into the ipc module, so every store
   // search / download / KB-model fetch follows it (incl. resolve URLs).

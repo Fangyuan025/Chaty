@@ -1,5 +1,41 @@
 # Changelog
 
+## v2.4.8 — In your editor (unreleased)
+
+### Chaty's agent in T3 Code and other apps
+
+- **The agent of Code mode runs outside the window.** `chaty-headless acp`
+  speaks the Agent Client Protocol, so T3 Code — or any app that takes an ACP
+  agent — can run it on the models you have in Chaty, with your Code settings
+  and skills, and with the MCP servers that app gives it. It is the same loop
+  with the same tools: thinking, a card per tool call with its diff, the task
+  plan, permissions, questions with an answer of your own, plan mode, images,
+  `/compact` and the skills as slash commands. The model, how hard it thinks
+  and the permission mode are picked in that app.
+- **Threads share one model.** Each has a process of its own, and one engine
+  host runs the model for all of them, a reply at a time: a thread that waits
+  for another's says so. The host outlives the app by a minute and saves its
+  caches as it goes, so a thread opened again goes on without being read from
+  its start; they share the disk space Chaty's own may take, and **Settings →
+  Model → Cache** counts and clears them too. While Chaty's window has a model
+  loaded that leaves no room for a second one, the thread says which to eject
+  instead of filling the memory.
+- **On its own, too.** Each release has the agent in an archive per platform,
+  `chaty-agent-*`. Where no model is installed it says so, and its setup, in
+  the app's terminal, downloads one that suits the machine.
+
+### Smaller things
+
+- **Small models and MCP servers.** An argument put a level too deep or too
+  high in a call to an MCP server's tool is put where its schema has it. A
+  call with one missing comes back with what the tool takes and an example,
+  before anyone is asked to allow it, and one the server refuses shows as
+  failed. Qwen3.5 9B had called T3 Code's own tools eleven times over with
+  the same mistake.
+- **A call sent back for a word to you is not taken for one that ran.** Where
+  the model went on to something else as if it had, it now gets the result
+  before the next one.
+
 ## v2.4.7 — Where you left off (2026-12-12)
 
 ### Back where you were

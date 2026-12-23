@@ -321,17 +321,17 @@ export function lastTextBlock(raw: string): string {
   return i > raw.indexOf(mark) ? raw.slice(i) : raw;
 }
 
-export function cleanTitle(raw: string): string {
+export function cleanTitle(raw: string, max = 24): string {
   // answerOnly normalizes channel-style reasoning (Gemma 4) into <think> and
   // returns only the answer — empty if the model never left its reasoning,
   // in which case callers keep their default title rather than show thought text.
   const t = answerOnly(lastTextBlock(raw));
   const firstLine = t.split("\n").map((s) => s.trim()).find(Boolean) ?? "";
   const title = firstLine.replace(/^["'「『《<[(]+|["'」』》>\])。.!！?？:：]+$/g, "").trim();
-  const cut = title.slice(0, 24);
+  const cut = title.slice(0, max);
   // A word cut in half ("Chart explanation reques") reads as a typo: end at
   // the last whole one.
-  const halfWord = /\w$/.test(cut) && /^\w/.test(title.slice(24));
+  const halfWord = /\w$/.test(cut) && /^\w/.test(title.slice(max));
   return halfWord && cut.includes(" ") ? cut.slice(0, cut.lastIndexOf(" ")).trim() : cut;
 }
 

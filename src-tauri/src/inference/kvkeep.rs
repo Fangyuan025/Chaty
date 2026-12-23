@@ -770,6 +770,30 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
 /// more than half the disk's free space (what is kept counted as free). The
 /// model gone longest ago goes first.
 pub const DISK_CAP: u64 = 20 << 30;
+/// The two stores, side by side in the app's cache folder: the window's, and
+/// the one of the threads in other apps (acp), whose engine runs at the same
+/// time. They share the cap.
+pub const STORE: &str = "kv";
+pub const ACP_STORE: &str = "kv-acp";
+
+/// The store beside this one.
+pub fn other_store(root: &Path) -> Option<PathBuf> {
+    let other = match root.file_name()?.to_str()? {
+        STORE => ACP_STORE,
+        ACP_STORE => STORE,
+        _ => return None,
+    };
+    Some(root.with_file_name(other))
+}
+
+/// What a store that holds `held` may take, the other holding `other`: what
+/// the cap leaves beside it, and half the cap at least, so that the one that
+/// filled up first does not leave the other nothing.
+fn share(free: u64, held: u64, other: u64) -> u64 {
+    let cap = DISK_CAP.min((free + held + other) / 2);
+    cap.saturating_sub(other).max(cap / 2)
+}
+
 /// Where each state starts in a file: a mapping's offset is a multiple of the
 /// page size, 16 KiB on Apple silicon.
 const ALIGN: u64 = 64 << 10;
@@ -1113,7 +1137,7 @@ impl Store {
         let mine = dir_size(&self.dir);
         let held: u64 = mine + others.iter().map(|o| o.2).sum::<u64>();
         let free = free_disk(&self.root);
-        let cap = DISK_CAP.min((free + held) / 2);
+        let cap = share(free, held, other_store(&self.root).map_or(0, |o| usage(&o)));
         let mut theirs: u64 = others.iter().map(|o| o.2).sum();
         for (_, path, size) in &others {
             if theirs + wanted <= cap {
@@ -2036,6 +2060,14 @@ mod tests {
     #[test]
     fn the_disk_a_folder_is_on_has_room() {
         assert!(free_disk(&tmp("free")) > 0);
+        const G: u64 = 1 << 30;
+        assert_eq!(share(10 * G, 2 * G, 0), 6 * G, "half of what is free, what is kept counted in");
+        assert_eq!(share(10 * G, 0, 2 * G), 4 * G, "less what the other store holds");
+        assert_eq!(share(6 * G, 0, 6 * G), 3 * G, "and half of it where the other has filled up");
+        assert_eq!(share(400 * G, 5 * G, 5 * G), 15 * G, "20 GB between them");
+        assert_eq!(other_store(Path::new("/c/kv")), Some("/c/kv-acp".into()));
+        assert_eq!(other_store(Path::new("/c/kv-acp")), Some("/c/kv".into()));
+        assert_eq!(other_store(Path::new("/c/elsewhere")), None);
     }
 
     #[test]

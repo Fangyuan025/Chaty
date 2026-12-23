@@ -51,6 +51,40 @@ pub fn cancel_download(key: String) {
     }
 }
 
+/// Ask every download in flight to stop: the program they run in is ending,
+/// and each takes away what it has half fetched.
+pub fn cancel_all() {
+    if let Some(map) = CANCELS.lock().unwrap().as_ref() {
+        for flag in map.values() {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// `download_model` for a program without a window: into the models folder.
+pub(crate) async fn download_model_into(
+    models: &std::path::Path,
+    url: &str,
+    filename: &str,
+    subdir: Option<&str>,
+    on_progress: &Channel<DownloadProgress>,
+) -> Result<(), String> {
+    let cancel = register_cancel(filename);
+    let result = download_inner(&crate::errlog::chaty_data_dir(), models, url, filename, subdir, on_progress, &cancel).await;
+    clear_cancel(filename);
+    result
+}
+
+/// `download_mlx_repo`, likewise.
+pub(crate) async fn download_mlx_repo_into(
+    models: &std::path::Path,
+    repo: String,
+    endpoint: Option<String>,
+    on_progress: Channel<DownloadProgress>,
+) -> Result<String, String> {
+    download_mlx_repo_inner(&crate::errlog::chaty_data_dir(), models, repo, endpoint, on_progress).await
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct HfFile {

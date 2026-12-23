@@ -1,7 +1,7 @@
 //! Read a user-attached file into plain text so it can be injected as context
 //! ("长文档秒问"). Text files auto-decode UTF-8 / GB18030; PDFs are extracted.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tauri::Manager;
@@ -24,6 +24,12 @@ pub struct Attachment {
 
 #[tauri::command]
 pub async fn read_attachment(app: tauri::AppHandle, path: String) -> Result<Attachment, String> {
+    read(path, app.path().app_data_dir().map_err(|e| e.to_string())?.join("ocr-models")).await
+}
+
+/// `read_attachment` for a caller that has no window (toolserver).
+/// `ocr_models` is where the text recognizer's models are kept.
+pub(crate) async fn read(path: String, ocr_models: PathBuf) -> Result<Attachment, String> {
     let p = Path::new(&path);
     let name = p
         .file_name()
@@ -49,12 +55,7 @@ pub async fn read_attachment(app: tauri::AppHandle, path: String) -> Result<Atta
         "xlsx" => ("xlsx".to_string(), crate::rag::extract_xlsx(&path)?),
         "pptx" => ("pptx".to_string(), crate::rag::extract_pptx(&path)?),
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" => {
-            let dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|e| e.to_string())?
-                .join("ocr-models");
-            let text = crate::ocr::ocr_image(dir, path.clone())
+            let text = crate::ocr::ocr_image(ocr_models, path.clone())
                 .await
                 .map_err(|e| trf!("OCR 失败：{e:#}", "OCR failed: {e:#}"))?;
             ("image".to_string(), text)

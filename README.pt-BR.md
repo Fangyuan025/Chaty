@@ -69,6 +69,7 @@ Um agente de programação para o modelo que você consegue rodar. Mude para **C
 - **Comandos que continuam rodando** — servidores de desenvolvimento e watchers vão para segundo plano; um comando que faz uma pergunta (`[y/N]`, `Password:`, um REPL, o menu de um scaffolder) ganha um terminal para responder.
 - **Ele lembra** — memória do projeto em Markdown simples; ele pode buscar nas próprias sessões anteriores, e você pode mencionar uma com @ para trazê-la.
 - **Ferramentas que você adiciona** — servidores MCP (com uma lista curada e testada ao vivo), skills escritas em Markdown e um navegador que ele consegue controlar.
+- **Também em outros apps** — o mesmo agente roda no [T3 Code](https://github.com/pingdotgg/t3code) e em outros apps que falam o [Agent Client Protocol](https://agentclientprotocol.com), com os modelos que você tem no Chaty: adicione `chaty-headless acp` como comando local (no macOS ele está no app: `/Applications/Chaty.app/Contents/MacOS/chaty-headless`; no Windows e no Linux, descompacte o `chaty-agent-*` da [última versão](https://github.com/Fangyuan025/Chaty/releases/latest)).
 - **Nada concluído no vermelho** — a rodada termina num portão: o que mudou desde a última execução aprovada é verificado antes.
 
 **Medido.** O mesmo modelo local em todas as linhas — Qwen3.5-35B-A3B (MoE, ~3 B ativos), mxfp8 no MLX, raciocínio desligado, uma só máquina:
@@ -238,6 +239,7 @@ Os motores MLX, de imagem e de música são auxiliares separados — `scripts/bu
 | Modelos de linguagem | llama.cpp (Metal / Vulkan) no auxiliar `chaty-llama`, via `llama-cpp-2` · MLX via `mlx-swift-lm` no auxiliar `chaty-mlx` no Apple Silicon · templates de chat renderizados com minijinja quando o do modelo difere |
 | Modelos de imagem | stable-diffusion.cpp no auxiliar `chaty-sd` · modelos de imagem MLX (pastas do mflux) no auxiliar `chaty-mlx` no Apple Silicon |
 | Modelos de música | audio.cpp no auxiliar `chaty-audio` — YuE2, MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, Magenta RealTime 2, MiDashengLM-Gen |
+| Agente em outros apps | O mesmo loop em QuickJS (`rquickjs`), pelo Agent Client Protocol: `chaty-headless acp`, um processo por conversa e um só host de engine para todas |
 | Voz | `sherpa-rs` (ONNX Runtime, CPU) — Whisper, Kokoro-82M e uma voz chinesa VITS |
 | Base de conhecimento | Embeddings bge-m3 + BM25 · busca híbrida RRF / MMR · armazenamento vetorial em SQLite |
 | Armazenamento | SQLite — conversas, sessões, busca em texto completo |

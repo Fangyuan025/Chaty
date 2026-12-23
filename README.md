@@ -69,6 +69,7 @@ A coding agent for the model you can actually run. Switch to **Code**, open a fo
 - **Commands that keep running** — dev servers and watchers move to the background; a command that asks a question (`[y/N]`, `Password:`, a REPL, a scaffolder's menu) gets a terminal to answer in.
 - **It remembers** — project memory in plain Markdown; it can search its own past sessions, and you can @-mention one to bring it in.
 - **Tools you add** — MCP servers (with a curated, live-tested list), skills written as Markdown, and a browser it can drive.
+- **In other apps too** — the same agent runs in [T3 Code](https://github.com/pingdotgg/t3code) and other apps that speak the [Agent Client Protocol](https://agentclientprotocol.com), on the models you have in Chaty: add `chaty-headless acp` as a local command (on macOS it is in the app: `/Applications/Chaty.app/Contents/MacOS/chaty-headless`; for Windows and Linux, unpack `chaty-agent-*` from the [latest release](https://github.com/Fangyuan025/Chaty/releases/latest)).
 - **Nothing done on red** — a turn ends at a gate: whatever changed since the last passing run is verified first.
 
 **Measured.** One local model for every row — Qwen3.5-35B-A3B (MoE, ~3 B active), mxfp8 on MLX, reasoning off, one machine:
@@ -238,6 +239,7 @@ The MLX, image and music engines are separate helpers — `scripts/build-mlx-sid
 | Language models | llama.cpp (Metal / Vulkan) in the `chaty-llama` helper, through `llama-cpp-2` · MLX through `mlx-swift-lm` in the `chaty-mlx` helper on Apple Silicon · chat templates rendered with minijinja where a model's own differs |
 | Image models | stable-diffusion.cpp in the `chaty-sd` helper · MLX image models (mflux saves) in the `chaty-mlx` helper on Apple Silicon |
 | Music models | audio.cpp in the `chaty-audio` helper — YuE2, MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, Magenta RealTime 2, MiDashengLM-Gen |
+| Agent in other apps | The same loop in QuickJS (`rquickjs`), over the Agent Client Protocol: `chaty-headless acp`, a process per thread and one engine host for them all |
 | Voice | `sherpa-rs` (ONNX Runtime, CPU) — Whisper, Kokoro-82M, and a VITS Chinese voice |
 | Knowledge base | bge-m3 embeddings + BM25 · hybrid RRF / MMR retrieval · SQLite vector store |
 | Storage | SQLite — conversations, sessions, full-text search |

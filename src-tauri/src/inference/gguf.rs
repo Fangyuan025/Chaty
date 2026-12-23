@@ -172,6 +172,8 @@ pub struct Header {
     /// Qwen4, GLM-4.5).
     pub block_count: Option<u64>,
     pub nextn_layers: Option<u64>,
+    /// `tokenizer.chat_template`, when the read went past the tokenizer.
+    pub chat_template: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -220,6 +222,8 @@ pub fn read_header<R: Read>(
             h.arch = string(&mut r);
         } else if key == "general.name" && t == 8 {
             h.name = string(&mut r);
+        } else if key == "tokenizer.chat_template" && t == 8 {
+            h.chat_template = string(&mut r);
         } else if key == "audiocpp.model_spec.family" && t == 8 {
             h.audiocpp_family = string(&mut r);
         } else if key == "audiocpp.weight_type" && t == 8 {

@@ -27,7 +27,7 @@
 #
 # chaty-llama, the chat engine, is a second binary Tauri copies in as it is:
 # it gets the RPATH the app's own binary has, and loses the voice library's
-# entries it never uses (scripts/llama-standalone.sh).
+# entries it never uses (scripts/standalone.sh).
 #
 # It also carries update information, with the .zsync file beside it.
 #
@@ -56,7 +56,7 @@ cp /usr/share/doc/fonts-noto-color-emoji/copyright "$APPDIR/usr/share/chaty/font
 chmod -R a+rX "$APPDIR"
 LLAMA="$APPDIR/usr/bin/chaty-llama"
 [ -f "$LLAMA" ] || { echo "error: no chaty-llama in the AppDir" >&2; exit 1; }
-./scripts/llama-standalone.sh "$LLAMA" '$ORIGIN/../lib'
+./scripts/standalone.sh "$LLAMA" '$ORIGIN/../lib'
 
 TOOL="$HOME/.cache/appimagetool-1.9.1-x86_64.AppImage"
 if [ ! -x "$TOOL" ]; then

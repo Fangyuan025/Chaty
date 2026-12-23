@@ -1,5 +1,6 @@
 # Cross-platform release: one tag → one GitHub Release carrying BOTH the
-# Windows Inno installer (.exe) and the macOS disk image (.dmg).
+# Windows Inno installer (.exe) and the macOS disk image (.dmg), and the
+# agent editors run (scripts/agent-archive.sh), an archive per platform.
 #
 # The in-app updater (src-tauri/src/update.rs) reads the *latest* release and
 # picks the asset by platform extension, so keeping both installers on the same
@@ -125,6 +126,16 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: ./scripts/notarize-macos.sh src-tauri/target/release/bundle/macos/Chaty.app
+      # The agent for editors, out of the app as it was signed and notarized.
+      - name: Pack the agent and check it
+        run: |
+          ./scripts/agent-archive.sh "${GITHUB_REF_NAME#v}" src-tauri/target/release/bundle/macos/Chaty.app agent
+          python3 scripts/agent-check.py agent/*.tar.gz "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: agent-macos
+          path: agent/*
+          if-no-files-found: error
       - name: Package .dmg (headless hdiutil)
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -266,6 +277,16 @@ jobs:
           if (-not $dll) { throw "vulkan-1.dll not found (SDK + runtime zip)" }
           Copy-Item $dll C:\ct\release\vulkan-1.dll
           Write-Host "bundled $dll"
+      - name: Pack the agent and check it
+        shell: bash
+        run: |
+          ./scripts/agent-archive.sh "${GITHUB_REF_NAME#v}" /c/ct/release agent
+          python scripts/agent-check.py agent/*.zip "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: agent-windows
+          path: agent/*
+          if-no-files-found: error
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
@@ -345,6 +366,15 @@ jobs:
         run: ./scripts/appimage-host-wayland.sh
       - name: Check the AppImage starts
         run: ./scripts/appimage-check.sh src-tauri/target/release/bundle/appimage/*.AppImage
+      - name: Pack the agent and check it
+        run: |
+          ./scripts/agent-archive.sh "${GITHUB_REF_NAME#v}" src-tauri/target/release agent
+          python3 scripts/agent-check.py agent/*.tar.gz "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: agent-linux
+          path: agent/*
+          if-no-files-found: error
       - name: Forensics when linuxdeploy dies silently
         if: failure()
         run: |
@@ -373,8 +403,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v5
-        # The installers only: chaty-mlx's own artifact is build-macos's input.
-        with: { pattern: "{macos-dmg,windows-installer,linux-appimage}", merge-multiple: true, path: dist }
+        # The installers and the agent only: chaty-mlx's own artifact is
+        # build-macos's input.
+        with: { pattern: "{macos-dmg,windows-installer,linux-appimage,agent-macos,agent-windows,agent-linux}", merge-multiple: true, path: dist }
+      # The ACP registry pins each archive of a version by its checksum, within
+      # the hour. Built again under the same number, the version keeps the ones
+      # it has: others in their place would be refused by every editor.
+      - name: Leave the agent archives the release already has
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
+            | { grep '^chaty-agent-' || true; } | while read -r f; do rm -fv "dist/$f"; done
       - name: Create GitHub Release with both installers
         uses: softprops/action-gh-release@v2
         with:
@@ -419,6 +459,7 @@ jobs:
             | **Windows x64** | `Chaty_*_x64-setup.exe` — per-user installer, no admin |
             | **macOS (Apple Silicon)** | `Chaty_*_aarch64.dmg` |
             | **Linux x64 (beta)** | `Chaty_*_amd64.AppImage` — `chmod +x` and run |
+            | **Agent for editors (ACP)** | `chaty-agent-*` — Chaty's coding agent in T3 Code and other apps |
 
             ### macOS first launch
 

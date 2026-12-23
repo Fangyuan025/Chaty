@@ -387,6 +387,14 @@ export function runGb(m: SetupModel, b: Build): number {
   return b.gb * 1.1 + 1;
 }
 
+/** The GB this machine can give a model. Unified memory (macOS) reports the
+ *  GPU's working set; a discrete GPU its VRAM; a machine without one — or
+ *  with one built into the processor, whose own share is a few hundred MB of
+ *  the system's — half its RAM. */
+export function budgetGb(hw: { ramMb: number; gpu?: { kind?: string; vramMb: number } | null }, mac: boolean): number {
+  return ((mac || hw.gpu?.kind === "discrete") && hw.gpu ? hw.gpu.vramMb : hw.ramMb / 2) / 1024;
+}
+
 /** The build a card offers first on this machine: the largest GGUF that
  *  leaves comfortable headroom (a quarter of the budget for the system and
  *  the app), else the smallest that fits; an MLX build only where no GGUF

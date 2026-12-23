@@ -103,6 +103,7 @@ export function skillBody(skill: SkillFile, lang: "zh" | "en"): string {
 
 // ── Discovery ────────────────────────────────────────────────────────────────
 
+import { localSave } from "./localSave";
 import { OFFICIAL_SKILL_FILES, OFFICIAL_SKILL_SUPPORT } from "./officialSkills";
 
 /** What Settings says an official skill does, in the app's language. Its
@@ -173,7 +174,7 @@ export function disabledSkills(): string[] {
 }
 
 export function setDisabledSkills(names: string[]): void {
-  localStorage.setItem(DISABLED_KEY, JSON.stringify(names));
+  localSave(DISABLED_KEY, JSON.stringify(names));
 }
 
 /** Skills that ship with the app. Parsed at call time so a malformed bundle

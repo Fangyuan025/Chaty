@@ -2,7 +2,7 @@
  *  unavailable, and an effect that throws over it takes the whole interface
  *  down to the error boundary. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { localSave } from "./localSave";
+import { localSave, onLocalSave } from "./localSave";
 
 const store = new Map<string, string>();
 const g = globalThis as Record<string, unknown>;
@@ -34,5 +34,18 @@ describe("localSave", () => {
     expect(() => localSave("chaty.k", "v")).not.toThrow();
     expect(localSave("chaty.k", "v")).toBe(false);
     expect(warn).toHaveBeenCalled();
+  });
+
+  it("tells its listener of what was saved, not of what could not be", () => {
+    const heard: string[] = [];
+    onLocalSave((k) => heard.push(k));
+    localSave("a", "1");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(g.localStorage as Storage, "setItem").mockImplementation(() => {
+      throw new Error("full");
+    });
+    localSave("b", "2");
+    onLocalSave(null);
+    expect(heard).toEqual(["a"]);
   });
 });

@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { localSave } from "./localSave";
 
 /// UI locales. zh/en are the app's native pair and REQUIRED on every entry
 /// (compiler-enforced); community locales are optional per-key and fall back
@@ -2030,11 +2031,7 @@ export function LangProvider({ children }: { children: ReactNode }) {
   const [lang, setLang] = useState<Lang>(detectLang);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(LANG_KEY, lang);
-    } catch {
-      /* ignore */
-    }
+    localSave(LANG_KEY, lang);
     void syncBackendLang(lang);
   }, [lang]);
 

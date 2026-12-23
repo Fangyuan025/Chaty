@@ -3,6 +3,7 @@
 // its own copy under a different name (browser.rs had `btr!`).
 #[macro_use]
 pub mod agent;
+pub mod acp;
 pub mod attach;
 pub mod awake;
 pub mod browser;
@@ -38,6 +39,7 @@ pub mod textenc;
 pub mod zipguard;
 mod user_skills;
 mod terminal;
+pub mod toolserver;
 pub mod update;
 pub mod voice;
 pub mod webx;
@@ -442,7 +444,7 @@ pub fn run() {
             // the next load of the same model (inference/kvkeep.rs): a cache,
             // the system's to clear when the disk runs short.
             if let Ok(cache) = app.path().app_cache_dir() {
-                inference::kvkeep::set_store_dir(Some(cache.join("kv")));
+                inference::kvkeep::set_store_dir(Some(cache.join(inference::kvkeep::STORE)));
             }
             commands::load_keep_disk();
 
@@ -613,6 +615,7 @@ pub fn run() {
             commands::eject_model,
             commands::kept_caches,
             commands::keep_disk_get,
+            acp::settings::acp_share_settings,
             commands::keep_disk_set,
             commands::keep_disk_clear,
             commands::cancel_load,

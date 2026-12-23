@@ -60,6 +60,10 @@ export interface ToolSpec {
   untrusted?: boolean;
   /** Required string args, validated before the call enters the record. */
   requiredArgs?: string[];
+  /** Another server's tool, by its schema: arguments a model put one level
+   *  too deep, where the tool takes them; and what the call still lacks. */
+  fitArgs?: (args: Record<string, unknown>) => Record<string, unknown>;
+  lacks?: (args: Record<string, unknown>) => string | null;
   /** Filled-in example for the missing-arg correction message. */
   argExample?: string;
   /** Result cap in chars (default 12000). */

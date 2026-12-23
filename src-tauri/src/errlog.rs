@@ -28,6 +28,21 @@ pub(crate) fn chaty_data_dir() -> PathBuf {
     dir
 }
 
+/// The app's cache folder, likewise: what is in it can be had again, and no
+/// backup takes it.
+pub(crate) fn chaty_cache_dir() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")));
+    base.unwrap_or_else(std::env::temp_dir).join("com.chaty.desktop")
+}
+
 pub fn error_log_path() -> PathBuf {
     let dir = chaty_data_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);

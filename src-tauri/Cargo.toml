@@ -58,7 +58,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Checks a conversation's cache read back from disk (inference/kvkeep.rs).
 crc32fast = "1.5"
-tokio = { version = "1", features = ["time", "rt", "sync", "macros"] }
+tokio = { version = "1", features = ["time", "rt", "sync", "macros", "signal"] }
 async-trait = "0.1"
 anyhow = "1"
 # Base llama.cpp binding (CPU). The GPU backend feature (vulkan/metal) is added
@@ -147,6 +147,9 @@ toml = "0.8"
 portable-pty = "0.9"
 vt100 = "0.16"
 chardetng = "1"
+# The agent loop outside the window (src/acp/js.rs): QuickJS (quickjs-ng, MIT),
+# about 1 MB, with its bindings prebuilt for every platform Chaty ships on.
+rquickjs = "0.15"
 
 # Linux: enumerate AMD/Intel/NVIDIA compute devices through Vulkan.
 # The loader is opened dynamically, so Vulkan is optional at app startup.

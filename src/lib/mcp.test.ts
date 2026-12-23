@@ -92,6 +92,58 @@ describe("registration lifecycle", () => {
   });
 });
 
+describe("arguments one level too deep", () => {
+  const proxy = {
+    type: "object",
+    properties: { arguments: { type: "object" }, name: { type: "string", description: "Exact tool name." } },
+    required: ["name"],
+  };
+  const search = TOOLS(1)[0].input_schema;
+
+  test("what is missing is taken out of the object that has it", () => {
+    expect(mcp.fitMcpArgs({ arguments: { name: "list" } }, proxy)).toEqual({ name: "list" });
+    expect(mcp.fitMcpArgs({ note: "Listing.", arguments: { name: "list", arguments: { all: true } } }, proxy)).toEqual({ note: "Listing.", name: "list", arguments: { all: true } });
+    expect(mcp.fitMcpArgs({ arguments: { name: "read", path: "a" } }, proxy)).toEqual({ name: "read", arguments: { path: "a" } });
+  });
+
+  test("a wrapper the tool does not know of comes off", () => {
+    expect(mcp.fitMcpArgs({ args: { query: "x" } }, search)).toEqual({ query: "x" });
+    expect(mcp.fitMcpArgs({ parameters: { page: 2 } }, { type: "object", properties: { page: { type: "number" } } })).toEqual({ page: 2 });
+  });
+
+  test("arguments as they should be are left alone", () => {
+    const good = { name: "read", arguments: { name: "inner" } };
+    expect(mcp.fitMcpArgs(good, proxy)).toBe(good);
+    // Not what is missing: another type, or not there.
+    const other = { arguments: { name: { first: "x" } } };
+    expect(mcp.fitMcpArgs(other, proxy)).toBe(other);
+    const nothing = { arguments: { path: "a" } };
+    expect(mcp.fitMcpArgs(nothing, proxy)).toBe(nothing);
+  });
+
+  test("a call is read so, and one still lacking is shown how to be made", async () => {
+    const { parseToolCall } = await import("./agentLoop");
+    const { setCallFormat } = await import("./callFormat");
+    mockIPC((cmd) => Promise.resolve(cmd === "mcp_connect" ? [{ name: "tool_call", description: "Invoke any tool by exact name.", input_schema: proxy }] : null));
+    await mcp.syncMcpServers([{ name: "t3", enabled: true, transport: "stdio", command: "x" }]);
+    setCallFormat("xml");
+    try {
+      const call = parseToolCall('<tool_call>\n<function=t3__tool_call>\n<parameter=arguments>\n{"name": "list"}\n</parameter>\n</function>\n</tool_call>');
+      expect(call?.args).toEqual({ name: "list" });
+      const lacks = toolSpec("t3__tool_call")?.lacks;
+      expect(lacks?.({ name: "list" })).toBeNull();
+      const said = lacks?.({ arguments: {} }) ?? "";
+      expect(said).toContain('ERROR: missing "name"');
+      expect(said).toContain("<function=t3__tool_call>\n<parameter=name>\n…\n</parameter>");
+      // What a call must have is listed first.
+      expect(toolSpec("t3__tool_call")?.docLine?.en).toContain('args: { "name": string, "arguments"?: object }');
+    } finally {
+      setCallFormat("json");
+      await mcp.syncMcpServers([]);
+    }
+  });
+});
+
 describe("dispatch", () => {
   test("missing required arg returns the full doc (deferred load path)", async () => {
     await mcp.syncMcpServers([{ name: "gh", enabled: true, transport: "stdio", command: "x" }]);

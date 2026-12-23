@@ -4785,7 +4785,7 @@ fn special_text(model: &LlamaModel, token: LlamaToken) -> String {
 }
 
 /// `source` without its `{# … #}` comments.
-fn without_jinja_comments(source: &str) -> String {
+pub(crate) fn without_jinja_comments(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
     while let Some(at) = rest.find("{#") {

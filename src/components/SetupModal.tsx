@@ -15,6 +15,7 @@ import {
 import { dlCancel, onDownloadDone, useDownloads, type DlTask } from "../lib/downloads";
 import { runStoreDownload } from "../lib/storeDownload";
 import {
+  budgetGb,
   buildsThatFit,
   defaultBuild,
   plan,
@@ -101,12 +102,7 @@ export function SetupModal({
     return onDownloadDone(refresh);
   }, []);
 
-  // Unified memory (macOS) reports the GPU's working set; a discrete GPU its
-  // VRAM; a machine without one — or with one built into the processor, whose
-  // own share is a few hundred MB of the system's — half its RAM.
-  const budget = hw
-    ? ((mac || hw.gpu?.kind === "discrete") && hw.gpu ? hw.gpu.vramMb : hw.ramMb / 2) / 1024
-    : null;
+  const budget = hw ? budgetGb(hw, mac) : null;
   const memLine = useMemo(() => {
     if (!hw) return "";
     const ram = Math.round(hw.ramMb / 1024);

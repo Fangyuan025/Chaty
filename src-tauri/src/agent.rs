@@ -1317,6 +1317,44 @@ fn syntax_note(abs: &Path, was_clean: Option<bool>) -> String {
 }
 
 
+thread_local! {
+    /// Set while a change is only worked out (see `worked_out`), and what it
+    /// came to.
+    static ONLY_WORK_OUT: std::cell::RefCell<Option<Option<(PathBuf, String)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What `change`, a call of one of the commands that change a file, would
+/// write and where, with nothing written: the user sees it before allowing it.
+pub fn worked_out<T>(change: impl FnOnce() -> Result<T, String>) -> Option<(PathBuf, String)> {
+    /// Whatever happens in `change`, this thread writes again after it.
+    struct Again;
+    impl Drop for Again {
+        fn drop(&mut self) {
+            ONLY_WORK_OUT.set(None);
+        }
+    }
+    let _again = Again;
+    ONLY_WORK_OUT.set(Some(None));
+    let _ = change();
+    ONLY_WORK_OUT.take().flatten()
+}
+
+fn only_working_out() -> bool {
+    ONLY_WORK_OUT.with_borrow(Option::is_some)
+}
+
+/// The one way those commands write a file.
+fn write_text(abs: &Path, text: &str) -> Result<(), String> {
+    if only_working_out() {
+        ONLY_WORK_OUT.set(Some(Some((abs.to_path_buf(), text.to_string()))));
+        return Err(String::new());
+    }
+    if let Some(parent) = abs.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(abs, text.as_bytes()).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))
+}
+
 #[tauri::command(async)]
 pub fn agent_write_file(path: String, content: String) -> Result<String, String> {
     let abs = resolve(&path)?;
@@ -1334,10 +1372,7 @@ pub fn agent_write_file(path: String, content: String) -> Result<String, String>
     }
     cp_record(&abs);
     let was_clean = abs.is_file().then(|| syntax_check(&abs)).flatten().map(|r| r.is_ok());
-    if let Some(parent) = abs.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&abs, content.as_bytes()).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    write_text(&abs, &content)?;
     let root = workspace()?;
     Ok(trf!(
         "已写入 {} ({} 字节){}{}",
@@ -1418,7 +1453,7 @@ pub fn agent_edit_file(
         // clearly names is taken, and the lines it kept stay as the file has
         // them.
         let m = crate::edit_match::locate(&text, &old_string, &new_string).map_err(miss_message)?;
-        std::fs::write(&abs, m.text.as_bytes()).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+        write_text(&abs, &m.text)?;
         let root = workspace()?;
         return Ok(format!(
             "{}{}{}\n{}{}",
@@ -1444,7 +1479,7 @@ pub fn agent_edit_file(
     } else {
         text.replacen(&old_string, &new_string, 1)
     };
-    std::fs::write(&abs, updated.as_bytes()).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    write_text(&abs, &updated)?;
     let root = workspace()?;
     // Echo the edited neighborhood back so the model can confirm the result
     // without spending another read_file step.
@@ -1694,7 +1729,7 @@ pub fn agent_edit_lines(path: String, edits: serde_json::Value) -> Result<String
     if had_trailing_nl && !updated.ends_with('\n') {
         updated.push('\n');
     }
-    std::fs::write(&abs, updated.as_bytes()).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    write_text(&abs, &updated)?;
 
     let root = workspace()?;
     let first = order.first().map(|&i| ops[i].start).unwrap_or(0);
@@ -1975,7 +2010,7 @@ pub fn agent_multi_edit(path: String, edits: Vec<EditOp>) -> Result<String, Stri
     }
     cp_record(&abs);
     let was_clean = syntax_check(&abs).map(|r| r.is_ok());
-    std::fs::write(&abs, cur.as_bytes()).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    write_text(&abs, &cur)?;
     let root = workspace()?;
     Ok(trf!(
         "已编辑 {}(应用全部 {total} 处修改){}",
@@ -2335,9 +2370,12 @@ pub async fn browser_render_html(app: tauri::AppHandle, html: String) -> Result<
 #[tauri::command]
 pub async fn agent_read_doc(app: tauri::AppHandle, path: String) -> Result<String, String> {
     use tauri::Manager as _;
-    let abs = resolve(&path)?;
-    let models_dir = app.path().app_data_dir().ok().map(|d| d.join("ocr-models"));
-    read_doc_core(abs, models_dir).await
+    read_doc(&path, app.path().app_data_dir().ok().map(|d| d.join("ocr-models"))).await
+}
+
+/// `agent_read_doc` for a caller that has no window (toolserver).
+pub(crate) async fn read_doc(path: &str, models_dir: Option<PathBuf>) -> Result<String, String> {
+    read_doc_core(resolve(path)?, models_dir).await
 }
 
 /// Testable core of `agent_read_doc` — `models_dir` enables the scanned-PDF
@@ -2796,6 +2834,9 @@ const CP_MAX_FILE: u64 = 8 * 1024 * 1024; // don't journal giant files
 
 /// Record `abs`'s current state into the active checkpoint (first touch only).
 fn cp_record(abs: &Path) {
+    if only_working_out() {
+        return;
+    }
     let mut cps = CHECKPOINTS.lock().unwrap();
     let Some(cp) = cps.last_mut() else { return };
     if cp.entries.iter().any(|e| e.path == abs) {
@@ -3750,6 +3791,45 @@ pub(crate) fn command_uses_sudo(command: &str) -> bool {
     false
 }
 
+/// How many times the foreground commands were stopped (`stop_commands`): one
+/// that sees it change while it runs is ended.
+static STOPS: AtomicU64 = AtomicU64::new(0);
+
+/// End the commands a turn is waiting on: the turn was cancelled, and an
+/// editor waits for the agent to be done with it. What runs in the background
+/// goes on.
+pub fn stop_commands() {
+    STOPS.fetch_add(1, Ordering::SeqCst);
+    // Now, not at its next look: the process may be about to end.
+    for pid in foreground().iter() {
+        kill_tree(*pid);
+    }
+}
+
+/// The commands running in the foreground, by their shell's pid.
+static FOREGROUND: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn foreground() -> std::sync::MutexGuard<'static, Vec<u32>> {
+    FOREGROUND.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A command counted among them until it has ended, or gone to the
+/// background.
+struct InForeground(u32);
+
+impl InForeground {
+    fn new(pid: u32) -> Self {
+        foreground().push(pid);
+        Self(pid)
+    }
+}
+
+impl Drop for InForeground {
+    fn drop(&mut self) {
+        foreground().retain(|p| *p != self.0);
+    }
+}
+
 fn run_bash(
     root: &Path,
     command: &str,
@@ -3869,6 +3949,8 @@ fn run_bash(
 
     let started = Instant::now();
     let pid_for_group = child.id();
+    let stops = STOPS.load(Ordering::SeqCst);
+    let _counted = InForeground::new(pid_for_group);
     let mut tick: u32 = 0;
     let mut convert = bg_convert;
     let (code, timed_out) = loop {
@@ -3980,6 +4062,12 @@ fn run_bash(
                             other => input = other,
                         }
                     }
+                }
+                if STOPS.load(Ordering::SeqCst) != stops {
+                    kill_tree(child.id());
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break (-1, false);
                 }
                 if started.elapsed() >= timeout {
                     // Kill the GROUP (negative pid), not just the shell.
@@ -6782,6 +6870,45 @@ mod tests {
         // Empty query → error.
         assert!(agent_search_files("  ".into(), None, None).is_err());
 
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// What the user is shown before allowing a change is what allowing it
+    /// makes, and showing it writes nothing: no file, folder or checkpoint.
+    #[test]
+    fn a_change_is_worked_out_without_being_made() {
+        let _g = serial();
+        let tmp = std::env::temp_dir().join(format!("chaty-agent-workout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        set_ws(&tmp);
+        let file = tmp.join("f.txt");
+        std::fs::write(&file, "alpha\n\tbeta\ngamma\n").unwrap();
+        let cp = agent_checkpoint_begin();
+
+        type Change = Box<dyn Fn() -> Result<String, String>>;
+        let changes: Vec<Change> = vec![
+            Box::new(|| agent_edit_file("f.txt".into(), "alpha".into(), "one".into(), None)),
+            // Retyped with other blanks: placed all the same.
+            Box::new(|| agent_edit_file("f.txt".into(), "one\n    beta".into(), "one\n    two".into(), None)),
+            Box::new(|| agent_multi_edit("f.txt".into(), vec![EditOp { old_string: "gamma".into(), new_string: "three".into(), replace_all: false }])),
+            Box::new(|| agent_edit_lines("f.txt".into(), serde_json::json!([{ "op": "insert_after", "anchor": "EOF", "content": "four" }]))),
+            Box::new(|| agent_write_file("f.txt".into(), "whole".into())),
+        ];
+        for change in &changes {
+            let was = std::fs::read_to_string(&file).unwrap();
+            let (path, after) = worked_out(change).unwrap();
+            assert_eq!(path.file_name(), file.file_name());
+            assert_ne!(after, was);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), was);
+            change().unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        }
+        assert!(worked_out(|| agent_write_file("new/dir/g.txt".into(), "x".into())).is_some());
+        assert!(!tmp.join("new").exists());
+        assert!(worked_out(|| agent_edit_file("f.txt".into(), "nowhere".into(), "x".into(), None)).is_none());
+        let changed = agent_checkpoint_changes(cp);
+        assert_eq!(changed.len(), 1, "only what was written is in the checkpoint");
         std::fs::remove_dir_all(&tmp).ok();
     }
 

@@ -13,7 +13,7 @@ g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
 const { ragAddDocument, setModelsRoot, getModelsRoot } = await import("./ipc");
-const { defaultSettings } = await import("../components/SettingsPanel");
+const { defaultSettings } = await import("./settings");
 
 afterEach(() => clearMocks());
 

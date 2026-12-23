@@ -60,6 +60,10 @@ jobs:
       # release and runtime workflows pin the same one; move them together.
       - uses: dtolnay/rust-toolchain@1.99.1
         with: { components: clippy }
+      # The agent loop goes into chaty-headless as it is built (build.rs).
+      - uses: actions/setup-node@v5
+        with: { node-version: 20, cache: npm }
+      - run: npm ci && npm run build:acp
       - uses: Swatinem/rust-cache@v2
         # Don't cache target/: rust-cache prunes the ONNX Runtime dylib that
         # sherpa-rs places in target/release/, breaking the link (same gotcha as
@@ -94,6 +98,14 @@ jobs:
           OUT=$(printf '{"cmd":"quit"}\n' | "$D/chaty-llama")
           echo "$OUT"
           echo "$OUT" | head -1 | grep -q '"event":"ready"'
+      # So is the agent editors run (chaty-headless acp), from an archive of
+      # its own: set up, a session opened, a prompt taken to its engine.
+      - name: the agent answers on its own
+        working-directory: src-tauri
+        run: |
+          cargo build --release --bin chaty-headless
+          D=$(mktemp -d); cp target/release/chaty-headless target/release/chaty-llama "$D/"
+          python3 ../scripts/agent-check.py "$D"
 
   linux-check:
     name: Linux compile check (CPU)
@@ -127,10 +139,18 @@ jobs:
         run: |
           cargo build --no-default-features --bin chaty-llama
           D=$(mktemp -d); cp target/debug/chaty-llama "$D/"
-          ../scripts/llama-standalone.sh "$D/chaty-llama"
+          ../scripts/standalone.sh "$D/chaty-llama"
           OUT=$(printf '{"cmd":"quit"}\n' | "$D/chaty-llama")
           echo "$OUT"
           echo "$OUT" | head -1 | grep -q '"event":"ready"'
+      - uses: actions/setup-node@v5
+        with: { node-version: 20, cache: npm }
+      - name: the agent answers from its archive
+        run: |
+          npm ci && npm run build:acp
+          (cd src-tauri && cargo build --no-default-features --bin chaty-headless)
+          ./scripts/agent-archive.sh 0.0.0 src-tauri/target/debug out
+          python3 scripts/agent-check.py out/chaty-agent-0.0.0-linux-x86_64.tar.gz
 
   windows-check:
     name: Windows compile check (CPU)
@@ -177,6 +197,23 @@ jobs:
           $out = '{"cmd":"quit"}' | & "$d\chaty-llama.exe" | Select-Object -First 1
           Write-Host "ready: $out"
           if ("$out" -notmatch '"event":"ready"') { throw "chaty-llama did not answer from its own folder" }
+      - uses: actions/setup-node@v5
+        with: { node-version: 20, cache: npm }
+      - name: the agent answers on its own
+        shell: pwsh
+        run: |
+          npm ci
+          npm run build:acp
+          if ($LASTEXITCODE -ne 0) { throw "build:acp failed" }
+          Push-Location src-tauri
+          cargo build --no-default-features --bin chaty-headless
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          Pop-Location
+          $d = Join-Path $env:RUNNER_TEMP "agent-alone"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          Copy-Item C:\ct\debug\chaty-headless.exe, C:\ct\debug\chaty-llama.exe $d
+          python scripts\agent-check.py $d
+          if ($LASTEXITCODE -ne 0) { throw "the agent did not answer from its own folder" }
 
   sd-sidecar:
     name: Image engine sidecar (build + protocol smoke)

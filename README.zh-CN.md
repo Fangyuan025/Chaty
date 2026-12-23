@@ -69,6 +69,7 @@
 - **命令可以一直跑**——开发服务器和监听进程转到后台；会停下来问问题的命令（`[y/N]`、`Password:`、REPL、脚手架的菜单）会得到一个终端去回答。
 - **它记得**——项目记忆就是普通的 Markdown；它能搜索自己过去的会话，你也可以用 @ 把某一段拉进来。
 - **工具随你加**——MCP 服务器（附一份实测过的精选清单）、用 Markdown 写的技能，还有一个它能自己操作的浏览器。
+- **在别的应用里也能用**——同一个智能体可以跑在 [T3 Code](https://github.com/pingdotgg/t3code) 和其他支持 [Agent Client Protocol](https://agentclientprotocol.com) 的应用里，用的就是你在 Chaty 里的模型：把 `chaty-headless acp` 添加为本地命令即可（macOS 上它就在应用里：`/Applications/Chaty.app/Contents/MacOS/chaty-headless`；Windows 和 Linux 从[最新版本](https://github.com/Fangyuan025/Chaty/releases/latest)下载 `chaty-agent-*` 解压）。
 - **红着的构建不算完成**——每一轮结束前都有一道关：自上次测试通过以来的改动先验证。
 
 **实测。** 每一行都是同一个本地模型——Qwen3.5-35B-A3B（MoE，每 token 约 3B 激活），MLX mxfp8，关闭思考，同一台机器：
@@ -238,6 +239,7 @@ MLX、文生图与文生音乐引擎是单独的辅助程序——`scripts/build
 | 语言模型 | llama.cpp（Metal / Vulkan）跑在 `chaty-llama` 辅助进程中，经 `llama-cpp-2` 调用 · Apple Silicon 上 MLX 经 `mlx-swift-lm` 跑在 `chaty-mlx` 辅助进程中 · 模型自带模板与内置渲染不一致时用 minijinja 渲染 |
 | 文生图 | `chaty-sd` 辅助进程中的 stable-diffusion.cpp · Apple Silicon 上 MLX 文生图模型（mflux 存档）跑在 `chaty-mlx` 辅助进程中 |
 | 文生音乐 | `chaty-audio` 辅助进程中的 audio.cpp —— YuE2、MiniMax Music 3、ACE-Step 1.5、HeartMuLa、Stable Audio 3、Magenta RealTime 2、MiDashengLM-Gen |
+| 其他应用里的智能体 | 同一套智能体循环跑在 QuickJS（`rquickjs`）里，走 Agent Client Protocol：`chaty-headless acp`，每个会话一个进程，共用一个引擎宿主 |
 | 语音 | `sherpa-rs`（ONNX Runtime，CPU）——Whisper、Kokoro-82M，以及一个 VITS 中文音色 |
 | 知识库 | bge-m3 向量 + BM25 · RRF / MMR 混合检索 · SQLite 向量库 |
 | 存储 | SQLite——对话、会话、全文搜索 |

@@ -19,7 +19,8 @@ g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC } = await import("@tauri-apps/api/mocks");
 mockIPC(() => Promise.resolve(null));
-const { VOICES, VOICES_ZH, defaultSettings } = await import("../components/SettingsPanel");
+const { VOICES, VOICES_ZH } = await import("../components/SettingsPanel");
+const { defaultSettings } = await import("./settings");
 
 describe("English and Chinese voices are chosen separately", () => {
   test("the Chinese list is the model's own five speakers", () => {

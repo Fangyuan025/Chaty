@@ -129,5 +129,5 @@ until cargo build "${ARGS[@]}" 2>&1 | tee "$LOG"; do
   carry "$LEAVE"
 done
 BIN="${CARGO_TARGET_DIR:-$ROOT/src-tauri/target}/release/chaty-llama"
-"$ROOT/scripts/llama-standalone.sh" "$BIN"
+"$ROOT/scripts/standalone.sh" "$BIN"
 echo "built: $BIN"

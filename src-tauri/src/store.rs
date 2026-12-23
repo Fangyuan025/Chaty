@@ -290,12 +290,12 @@ fn lock_connection(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connecti
     })
 }
 
-fn lock<'a>(db: &'a State<'_, Db>) -> Result<std::sync::MutexGuard<'a, Connection>, String> {
+fn lock(db: &Db) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
     Ok(lock_connection(&db.0))
 }
 
 /// The connection the searches read through (see `Db`).
-fn lock_reader<'a>(db: &'a State<'_, Db>) -> std::sync::MutexGuard<'a, Connection> {
+fn lock_reader(db: &Db) -> std::sync::MutexGuard<'_, Connection> {
     lock_connection(db.1.as_ref().unwrap_or(&db.0))
 }
 
@@ -641,7 +641,14 @@ pub fn code_session_save(
     workspace: Option<String>,
     data: String,
 ) -> Result<(), String> {
-    let conn = lock(&db)?;
+    save_code_session(&db, &id, &title, workspace.as_deref(), &data)
+}
+
+/// The Code sessions' reads and writes below come in two: the command the
+/// window calls, and what it does, which an editor's session (acp) calls on
+/// a database of its own.
+pub(crate) fn save_code_session(db: &Db, id: &str, title: &str, workspace: Option<&str>, data: &str) -> Result<(), String> {
+    let conn = lock(db)?;
     let now = now_ms();
     conn.execute(
         "INSERT INTO code_sessions (id, title, workspace, data, created_at, updated_at)
@@ -722,7 +729,11 @@ fn stats_set(conn: &Connection, table: &str, id: &str, stats: &str) -> rusqlite:
 
 #[tauri::command]
 pub fn code_session_list(db: State<'_, Db>) -> Result<Vec<CodeSessionMeta>, String> {
-    let conn = lock(&db)?;
+    list_code_sessions(&db)
+}
+
+pub(crate) fn list_code_sessions(db: &Db) -> Result<Vec<CodeSessionMeta>, String> {
+    let conn = lock(db)?;
     let mut stmt = conn
         .prepare("SELECT id, title, workspace, updated_at FROM code_sessions ORDER BY updated_at DESC")
         .map_err(|e| e.to_string())?;
@@ -743,7 +754,11 @@ pub fn code_session_list(db: State<'_, Db>) -> Result<Vec<CodeSessionMeta>, Stri
 
 #[tauri::command]
 pub fn code_session_load(db: State<'_, Db>, id: String) -> Result<Option<String>, String> {
-    let conn = lock(&db)?;
+    load_code_session(&db, &id)
+}
+
+pub(crate) fn load_code_session(db: &Db, id: &str) -> Result<Option<String>, String> {
+    let conn = lock(db)?;
     conn.query_row("SELECT data FROM code_sessions WHERE id = ?1", params![id], |r| {
         r.get::<_, String>(0)
     })
@@ -1143,7 +1158,16 @@ pub fn code_session_read(
     turn: Option<usize>,
     text_cap: Option<usize>,
 ) -> Result<Option<HistoryRead>, String> {
-    let conn = lock(&db)?;
+    read_code_session(&db, &session_id, turn, text_cap)
+}
+
+pub(crate) fn read_code_session(
+    db: &Db,
+    session_id: &str,
+    turn: Option<usize>,
+    text_cap: Option<usize>,
+) -> Result<Option<HistoryRead>, String> {
+    let conn = lock(db)?;
     let row = conn
         .query_row(
             "SELECT id, title, updated_at, data FROM code_sessions WHERE id = ?1",
@@ -1177,8 +1201,17 @@ pub fn code_session_search(
     session_id: Option<String>,
     limit: Option<u32>,
 ) -> Result<Vec<SessionHit>, String> {
-    let conn = lock_reader(&db);
-    code_session_search_conn(&conn, &query, session_id.as_deref(), limit.unwrap_or(8).clamp(1, 30) as usize)
+    search_code_sessions(&db, &query, session_id.as_deref(), limit)
+}
+
+pub(crate) fn search_code_sessions(
+    db: &Db,
+    query: &str,
+    session_id: Option<&str>,
+    limit: Option<u32>,
+) -> Result<Vec<SessionHit>, String> {
+    let conn = lock_reader(db);
+    code_session_search_conn(&conn, query, session_id, limit.unwrap_or(8).clamp(1, 30) as usize)
 }
 
 fn code_session_search_conn(
@@ -1323,8 +1356,12 @@ pub fn code_step_text_put(
     step_id: String,
     text: String,
 ) -> Result<(), String> {
-    let conn = lock(&db)?;
-    put_step_text(&conn, &session_id, &step_id, &text).map_err(|e| e.to_string())
+    put_code_step_text(&db, &session_id, &step_id, &text)
+}
+
+pub(crate) fn put_code_step_text(db: &Db, session_id: &str, step_id: &str, text: &str) -> Result<(), String> {
+    let conn = lock(db)?;
+    put_step_text(&conn, session_id, step_id, text).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1333,8 +1370,27 @@ pub fn code_step_text_get(
     session_id: String,
     step_id: String,
 ) -> Result<Option<String>, String> {
-    let conn = lock(&db)?;
-    get_step_text(&conn, &session_id, &step_id).map_err(|e| e.to_string())
+    code_step_text(&db, &session_id, &step_id)
+}
+
+pub(crate) fn code_step_text(db: &Db, session_id: &str, step_id: &str) -> Result<Option<String>, String> {
+    let conn = lock(db)?;
+    get_step_text(&conn, session_id, step_id).map_err(|e| e.to_string())
+}
+
+/// What a Code session keeps beside its transcript, and the write of it: an
+/// editor's session keeps the options picked for it there.
+pub(crate) fn code_session_extra(db: &Db, id: &str) -> Result<String, String> {
+    stats_get(&*lock(db)?, "code_sessions", id).map_err(|e| e.to_string())
+}
+
+pub(crate) fn set_code_session_extra(db: &Db, id: &str, extra: &str) -> Result<(), String> {
+    stats_set(&*lock(db)?, "code_sessions", id, extra).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// A Code session's row and its steps' texts, gone.
+pub(crate) fn drop_code_session(db: &Db, id: &str) -> Result<(), String> {
+    delete_code_session_rows(&*lock(db)?, id).map_err(|e| e.to_string())
 }
 
 fn put_step_text(conn: &Connection, session_id: &str, step_id: &str, text: &str) -> rusqlite::Result<()> {

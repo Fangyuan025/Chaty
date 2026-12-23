@@ -8,7 +8,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { registerTool, unregisterTool, type ToolSpec } from "./toolRegistry";
-import { callFormat } from "./callFormat";
+import { callFormat, renderCall } from "./callFormat";
 
 export interface McpTransportCfg {
   transport: "stdio" | "http";
@@ -70,17 +70,57 @@ interface JsonSchemaish {
   required?: string[];
 }
 
+const typeOf = (p: { type?: string | string[] } | undefined): string => (Array.isArray(p?.type) ? p.type[0] : p?.type) ?? "any";
+
+/** A schema's arguments, those a call must have first. */
+function argsOf(s: JsonSchemaish): [string, { type?: string | string[]; description?: string }][] {
+  const required = new Set(s.required ?? []);
+  const all = Object.entries(s.properties ?? {});
+  return [...all.filter(([k]) => required.has(k)), ...all.filter(([k]) => !required.has(k))];
+}
+
+const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+function absent(args: Record<string, unknown>, s: JsonSchemaish): string[] {
+  return (s.required ?? []).filter((k) => args[k] === undefined || args[k] === "");
+}
+
+/** Names a model gives the whole of a call's arguments. */
+const WRAPPERS = new Set(["args", "arguments", "parameters", "params", "input"]);
+
+/** The arguments where the tool takes them. A tool may itself take an
+ *  `arguments` beside a `name` (T3 Code's tool_call), and Qwen3.5 9B put the
+ *  name inside it: eleven calls in a row came back `missing "name"`. What a
+ *  call must have and lacks is taken out of the one object that holds all of
+ *  it; a wrapper the tool does not know of is taken off. */
+export function fitMcpArgs(args: Record<string, unknown>, schema: Record<string, unknown>): Record<string, unknown> {
+  if (!plain(args)) return args;
+  const s = schema as JsonSchemaish;
+  const props = s.properties ?? {};
+  const missing = absent(args, s);
+  const fits = (v: unknown, type: string) =>
+    v !== undefined && v !== "" && (type === "any" || type === (Array.isArray(v) ? "array" : typeof v) || (type === "integer" && typeof v === "number"));
+  for (const [k, inner] of Object.entries(args)) {
+    if (!plain(inner)) continue;
+    const wraps = !(k in props) && WRAPPERS.has(k);
+    if (!missing.length && !wraps) continue;
+    if (!missing.every((m) => fits(inner[m], typeOf(props[m])))) continue;
+    const { [k]: _, ...rest } = args;
+    if (wraps || Object.keys(inner).every((i) => i in props)) return { ...inner, ...rest };
+    const found = Object.fromEntries(missing.map((m) => [m, inner[m]]));
+    const left = Object.fromEntries(Object.entries(inner).filter(([i]) => !missing.includes(i)));
+    return { ...rest, ...found, [k]: left };
+  }
+  return args;
+}
+
 /** Compact args signature from a JSON schema: required props bare, optionals
  *  marked `?`. `{ "query": string, "page"?: number }` — the shape the native
  *  tool docs already teach the model to read. */
 export function leanArgs(schema: Record<string, unknown>): string {
   const s = schema as JsonSchemaish;
-  const props = s.properties ?? {};
   const required = new Set(s.required ?? []);
-  const parts = Object.entries(props).map(([key, p]) => {
-    const t = Array.isArray(p.type) ? p.type[0] : (p.type ?? "any");
-    return `"${key}"${required.has(key) ? "" : "?"}: ${t}`;
-  });
+  const parts = argsOf(s).map(([key, p]) => `"${key}"${required.has(key) ? "" : "?"}: ${typeOf(p)}`);
   return parts.length ? `{ ${parts.join(", ")} }` : "{}";
 }
 
@@ -100,11 +140,23 @@ export function fullDoc(toolName: string, info: McpToolInfo): string {
   // list the arguments instead.
   const s = info.input_schema as JsonSchemaish;
   const required = new Set(s.required ?? []);
-  const lines = Object.entries(s.properties ?? {}).map(([key, p]) => {
+  const lines = argsOf(s).map(([key, p]) => {
     const t = Array.isArray(p.type) ? p.type.join("|") : (p.type ?? "any");
     return `- ${key}${required.has(key) ? "" : "?"}: ${t}${p.description ? ` — ${p.description}` : ""}`;
   });
   return head + `args:\n${lines.join("\n") || "(none)"}`;
+}
+
+/** What a call lacks, with the tool's full doc — for a DEFERRED tool this is
+ *  how it is loaded — and the call as it is to be made, in the model's own
+ *  form, its missing values left to fill in. */
+function lacking(name: string, info: McpToolInfo, args: Record<string, unknown>): string | null {
+  const s = info.input_schema as JsonSchemaish;
+  const missing = absent(args, s);
+  if (!missing.length) return null;
+  const blank: Record<string, unknown> = { array: [], object: {}, number: 0, integer: 0, boolean: true };
+  const shape = Object.fromEntries((s.required ?? []).map((k) => [k, missing.includes(k) ? (blank[typeOf(s.properties?.[k])] ?? "…") : args[k]]));
+  return `ERROR: missing ${missing.map((m) => `"${m}"`).join(", ")}. Tool reference:\n${fullDoc(name, info)}\nThe call, with your own values:\n${renderCall(name, shape)}`;
 }
 
 // ── Registration & dispatch ──────────────────────────────────────────────────
@@ -174,6 +226,8 @@ export async function syncMcpServers(
           untrusted: true,
           mutating: cfg.trusted !== true,
           requiredArgs: required.length ? required : undefined,
+          fitArgs: (args) => fitMcpArgs(args, info.input_schema),
+          lacks: (args) => lacking(name, info, args),
           hint: { zh: leanDescription(info.description, 40), en: leanDescription(info.description, 40) },
         };
         if (registerTool(spec)) active.set(name, { server: cfg.name, tool: info.name, info });
@@ -186,23 +240,16 @@ export async function syncMcpServers(
   return out;
 }
 
-/** Dispatch one MCP tool call (agentLoop's default branch routes here).
- *  Validates required args from the schema first: for a DEFERRED tool this
- *  doubles as the load path — the correction carries the full doc, and the
- *  model's retry pattern (trained by the native missing-arg guard) does the
- *  rest. */
+/** Dispatch one MCP tool call (agentLoop's default branch routes here, the
+ *  arguments checked against the schema before it). */
 export async function callMcpTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<string> {
   const entry = active.get(name);
   if (!entry) return `ERROR: MCP tool ${name} is not connected (its server may be disabled).`;
-  const missing = (entry.info.input_schema as JsonSchemaish).required?.filter(
-    (k) => args[k] === undefined || args[k] === "",
-  );
-  if (missing?.length) {
-    return `ERROR: missing "${missing[0]}". Tool reference:\n${fullDoc(name, entry.info)}`;
-  }
+  const lacks = lacking(name, entry.info, args);
+  if (lacks) return lacks;
   return await invoke<string>("mcp_call", {
     server: entry.server,
     tool: entry.tool,
