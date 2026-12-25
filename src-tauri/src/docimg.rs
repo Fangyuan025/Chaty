@@ -53,16 +53,11 @@ fn keep(bytes: &[u8]) -> bool {
 
 fn save(bytes: &[u8], ext: &str, to: &Path, out: &mut Vec<String>) {
     let p = to.join(crate::pictures::doc_name(content_hash(bytes), ext));
-    // Taken out again: as new, or tidying up would find it old and not named
-    // by any conversation yet.
-    let again = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&p)
-            .and_then(|f| f.set_modified(std::time::SystemTime::now()))
-            .is_ok()
-    };
-    if (p.is_file() && again()) || std::fs::write(&p, bytes).is_ok() {
+    let there = p.is_file();
+    if there {
+        crate::pictures::wanted_again(&p);
+    }
+    if there || std::fs::write(&p, bytes).is_ok() {
         out.push(p.to_string_lossy().to_string());
     }
 }

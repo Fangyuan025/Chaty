@@ -58,6 +58,17 @@ pub fn doc_name(hash: u64, ext: &str) -> String {
     format!("{DOC}{hash:016x}.{ext}")
 }
 
+/// A document's image taken out again: in use, for `tidy`, which would find it
+/// old and not named by any conversation yet. Said by the time it was last
+/// read, never the time it was written: the engines know a picture by its path,
+/// size and that time, and a conversation that has it already would be read
+/// again from there.
+pub fn wanted_again(path: &Path) {
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = f.set_times(std::fs::FileTimes::new().set_accessed(SystemTime::now()));
+    }
+}
+
 /// One of the app's own, which a tool may open without a folder being granted.
 /// `path` is canonical. Documents' images were in the temp folder before, and
 /// a session may still name one there.
@@ -162,7 +173,8 @@ fn tidy_in(dir: &Path, db: &Path, settled: Duration, most: u64) {
                 return None;
             }
             let m = e.metadata().ok().filter(|m| m.is_file())?;
-            Some((m.modified().ok()?, m.len(), name))
+            let written = m.modified().ok()?;
+            Some((m.accessed().map_or(written, |read| read.max(written)), m.len(), name))
         })
         .collect();
     if files.is_empty() {
@@ -203,7 +215,8 @@ mod tests {
         let p = dir.join(name);
         std::fs::write(&p, vec![1u8; len]).unwrap();
         let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+        let at = SystemTime::now() - Duration::from_secs(age);
+        f.set_times(std::fs::FileTimes::new().set_modified(at).set_accessed(at)).unwrap();
     }
 
     fn left(dir: &Path) -> Vec<String> {
@@ -273,6 +286,39 @@ mod tests {
         put(&dir, "chaty-shot-1.png", 10, 3 * DAY);
         tidy_in(&dir, &db, SETTLED, 30);
         assert_eq!(left(&dir), ["chaty-doc-aa.png", "chaty-doc-bb.png", "chaty-shot-3.png", "someone-elses.png"]);
+        std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+    }
+
+    /// The engines know a picture by the time it was written: a document
+    /// attached again must not change it, or every conversation that has the
+    /// image is read again from it.
+    #[test]
+    fn a_document_read_again_leaves_its_images_as_they_were() {
+        let (dir, db) = place("again");
+        let docx = dir.parent().unwrap().join("d.docx");
+        let img = image::RgbImage::from_fn(200, 160, |x, y| {
+            image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&docx).unwrap());
+        zip.start_file("word/media/image1.png", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, png.get_ref()).unwrap();
+        zip.finish().unwrap();
+        let take = || crate::docimg::extract_embedded_images(&docx.to_string_lossy(), 6, &dir);
+        let first = take();
+        assert_eq!(first.len(), 1);
+        let old = SystemTime::now() - Duration::from_secs(3 * DAY);
+        let f = std::fs::OpenOptions::new().write(true).open(&first[0]).unwrap();
+        f.set_times(std::fs::FileTimes::new().set_modified(old).set_accessed(old)).unwrap();
+        drop(f);
+        let written = || std::fs::metadata(&first[0]).unwrap().modified().unwrap();
+        let before = written();
+        assert_eq!(take(), first);
+        assert_eq!(written(), before, "the same picture, to the engines");
+        // Not named by a conversation yet, but just asked for.
+        tidy_in(&dir, &db, SETTLED, MOST_BYTES);
+        assert!(Path::new(&first[0]).is_file());
         std::fs::remove_dir_all(dir.parent().unwrap()).ok();
     }
 
