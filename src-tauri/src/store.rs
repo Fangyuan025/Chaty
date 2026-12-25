@@ -540,13 +540,30 @@ pub fn replace_messages(
 #[tauri::command]
 pub fn delete_conversation(app: tauri::AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
     let conn = lock(&db)?;
+    let pictures = pictures_named(
+        &conn,
+        "SELECT images FROM messages WHERE conversation_id = ?1 UNION ALL SELECT branches FROM conversations WHERE id = ?1",
+        params![id],
+    );
     conn.execute("DELETE FROM messages WHERE conversation_id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM conversations WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
-    // What the engine keeps of it goes too (kvkeep).
+    // What the engine keeps of it goes too (kvkeep), and its pictures.
     crate::commands::forget_kept(&app, vec![id]);
+    forget_pictures(&app, pictures);
     Ok(())
+}
+
+/// The kept pictures these rows name, read before the rows are deleted.
+fn pictures_named(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> std::collections::HashSet<String> {
+    crate::pictures::named_by(conn, sql, params).unwrap_or_default()
+}
+
+fn forget_pictures(app: &tauri::AppHandle, names: std::collections::HashSet<String>) {
+    if let Ok(dir) = tauri::Manager::path(app).app_data_dir() {
+        crate::pictures::forget(dir.join("chaty.db"), names);
+    }
 }
 
 /// Delete EVERY conversation and message. Powers Settings → "clear all chats".
@@ -557,11 +574,13 @@ pub fn clear_all_conversations(app: tauri::AppHandle, db: State<'_, Db>) -> Resu
         .prepare("SELECT id FROM conversations")
         .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
         .map_err(|e| e.to_string())?;
+    let pictures = pictures_named(&conn, "SELECT images FROM messages UNION ALL SELECT branches FROM conversations", []);
     conn.execute("DELETE FROM messages", [])
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM conversations", [])
         .map_err(|e| e.to_string())?;
     crate::commands::forget_kept(&app, ids);
+    forget_pictures(&app, pictures);
     Ok(())
 }
 
@@ -1331,9 +1350,11 @@ pub fn code_session_delete(app: tauri::AppHandle, db: State<'_, Db>, id: String)
     let owner = id.clone();
     std::thread::spawn(move || crate::browser::close_for(&owner));
     let conn = lock(&db)?;
+    let pictures = pictures_named(&conn, "SELECT data FROM code_sessions WHERE id = ?1", params![id]);
     delete_code_session_rows(&conn, &id).map_err(|e| e.to_string())?;
-    // And what the engine keeps of it (kvkeep).
+    // And what the engine keeps of it (kvkeep), and its screenshots.
     crate::commands::forget_kept(&app, vec![id]);
+    forget_pictures(&app, pictures);
     Ok(())
 }
 
@@ -1388,9 +1409,13 @@ pub(crate) fn set_code_session_extra(db: &Db, id: &str, extra: &str) -> Result<(
     stats_set(&*lock(db)?, "code_sessions", id, extra).map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// A Code session's row and its steps' texts, gone.
-pub(crate) fn drop_code_session(db: &Db, id: &str) -> Result<(), String> {
-    delete_code_session_rows(&*lock(db)?, id).map_err(|e| e.to_string())
+/// A Code session's row and its steps' texts, gone, and the names of the
+/// pictures it had.
+pub(crate) fn drop_code_session(db: &Db, id: &str) -> Result<std::collections::HashSet<String>, String> {
+    let conn = lock(db)?;
+    let pictures = pictures_named(&conn, "SELECT data FROM code_sessions WHERE id = ?1", params![id]);
+    delete_code_session_rows(&conn, id).map_err(|e| e.to_string())?;
+    Ok(pictures)
 }
 
 fn put_step_text(conn: &Connection, session_id: &str, step_id: &str, text: &str) -> rusqlite::Result<()> {

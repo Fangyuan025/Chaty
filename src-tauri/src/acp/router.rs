@@ -246,7 +246,8 @@ impl Front {
 
     fn delete(&self, session: &str) -> Answer {
         self.close(session)?;
-        crate::store::drop_code_session(&self.db, session).map_err(|e| (INTERNAL, e))?;
+        let pictures = crate::store::drop_code_session(&self.db, session).map_err(|e| (INTERNAL, e))?;
+        crate::pictures::forget(super::home().join("acp.db"), pictures);
         let _ = std::fs::remove_dir_all(super::session::files_dir(session));
         // What the engine keeps of it goes too, when there is one running;
         // on disk it is dropped with the model's oldest otherwise.

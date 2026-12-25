@@ -63,6 +63,8 @@ pub(crate) fn clear_kept() {
 fn database() -> rusqlite::Result<crate::store::Db> {
     let gate = std::fs::File::create(home().join("acp.db.opening")).ok();
     let _held = gate.as_ref().map(|g| g.lock());
+    // The threads' pictures are kept beside them.
+    crate::pictures::set_dir(home().join("pictures"));
     crate::store::init_db(&home().join("acp.db"))
 }
 

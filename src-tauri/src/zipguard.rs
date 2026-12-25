@@ -135,7 +135,7 @@ mod tests {
         assert!(crate::rag::extract_xlsx(&book).unwrap_err().contains("256 MB"));
         // An image the size of a part is skipped, not kept.
         let media = bomb(&dir, "media.docx", "word/media/image1.png", 300 << 20);
-        assert!(crate::docimg::extract_embedded_images(&media, 6).is_empty());
+        assert!(crate::docimg::extract_embedded_images(&media, 6, &crate::docimg::passing_dir()).is_empty());
         // Not a zip: left to the reader that opens it.
         let txt = dir.join("plain.xlsx");
         std::fs::write(&txt, b"not a zip").unwrap();
@@ -159,7 +159,7 @@ mod tests {
                 "xlsx" => crate::rag::extract_xlsx(path),
                 _ => continue,
             };
-            let images = crate::docimg::extract_embedded_images(path, 6).len();
+            let images = crate::docimg::extract_embedded_images(path, 6, &crate::docimg::passing_dir()).len();
             let tail: String = path.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
             match text {
                 Ok(t) => println!("ok   {ext} chars={} images={images} {:?}  …{tail}", t.chars().count(), t0.elapsed()),

@@ -8,7 +8,7 @@
 //! logos) are filtered out; extraction is best-effort and never fails the
 //! caller — a document with no extractable images just returns an empty list.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Skip graphics smaller than this many bytes (icons/bullets).
 const MIN_BYTES: usize = 6 * 1024;
@@ -22,7 +22,9 @@ const MIN_AREA: u64 = 16_384;
 const MEDIA_MAX: u64 = 64 << 20;
 const MAX_PIXELS: usize = 64 << 20;
 
-fn out_dir() -> PathBuf {
+/// For images looked at once and not kept by a conversation: the knowledge
+/// base's, described as a file is imported.
+pub fn passing_dir() -> PathBuf {
     let d = std::env::temp_dir().join("chaty-doc-imgs");
     let _ = std::fs::create_dir_all(&d);
     d
@@ -49,16 +51,25 @@ fn keep(bytes: &[u8]) -> bool {
     }
 }
 
-fn save(bytes: &[u8], ext: &str, out: &mut Vec<String>) {
-    let p = out_dir().join(format!("{:016x}.{ext}", content_hash(bytes)));
-    if p.is_file() || std::fs::write(&p, bytes).is_ok() {
+fn save(bytes: &[u8], ext: &str, to: &Path, out: &mut Vec<String>) {
+    let p = to.join(crate::pictures::doc_name(content_hash(bytes), ext));
+    // Taken out again: as new, or tidying up would find it old and not named
+    // by any conversation yet.
+    let again = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+            .is_ok()
+    };
+    if (p.is_file() && again()) || std::fs::write(&p, bytes).is_ok() {
         out.push(p.to_string_lossy().to_string());
     }
 }
 
 /// Extract up to `cap` embedded images from a document. Returns paths of
-/// cached copies in the temp dir (content-addressed — duplicates collapse).
-pub fn extract_embedded_images(path: &str, cap: usize) -> Vec<String> {
+/// copies in `to` (content-addressed — duplicates collapse).
+pub fn extract_embedded_images(path: &str, cap: usize, to: &Path) -> Vec<String> {
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|s| s.to_str())
@@ -66,8 +77,8 @@ pub fn extract_embedded_images(path: &str, cap: usize) -> Vec<String> {
         .to_lowercase();
     let mut out = Vec::new();
     match ext.as_str() {
-        "docx" | "xlsx" | "pptx" => extract_ooxml(path, cap, &mut out),
-        "pdf" => extract_pdf(path, cap, &mut out),
+        "docx" | "xlsx" | "pptx" => extract_ooxml(path, cap, to, &mut out),
+        "pdf" => extract_pdf(path, cap, to, &mut out),
         _ => {}
     }
     out
@@ -75,7 +86,7 @@ pub fn extract_embedded_images(path: &str, cap: usize) -> Vec<String> {
 
 /// OOXML: any zip entry under the container's media folder is a stored image
 /// file — read, filter, cache.
-fn extract_ooxml(path: &str, cap: usize, out: &mut Vec<String>) {
+fn extract_ooxml(path: &str, cap: usize, to: &Path, out: &mut Vec<String>) {
     let Ok(file) = std::fs::File::open(path) else { return };
     let Ok(mut zip) = zip::ZipArchive::new(file) else { return };
     let mut budget = crate::zipguard::Budget::default();
@@ -102,7 +113,7 @@ fn extract_ooxml(path: &str, cap: usize, out: &mut Vec<String>) {
             break;
         }
         if keep(&bytes) {
-            save(&bytes, img_ext, out);
+            save(&bytes, img_ext, to, out);
         }
     }
 }
@@ -110,7 +121,7 @@ fn extract_ooxml(path: &str, cap: usize, out: &mut Vec<String>) {
 /// PDF: walk image XObject streams. JPEG (DCTDecode) content is written as-is;
 /// Flate-encoded 8-bit RGB/Gray bitmaps are rebuilt into PNGs. Other encodings
 /// (JBIG2, CCITT, JPX) are rare in user documents and skipped.
-fn extract_pdf(path: &str, cap: usize, out: &mut Vec<String>) {
+fn extract_pdf(path: &str, cap: usize, to: &Path, out: &mut Vec<String>) {
     let Ok(doc) = lopdf::Document::load(path) else { return };
     for (_, obj) in doc.objects.iter() {
         if out.len() >= cap {
@@ -128,7 +139,7 @@ fn extract_pdf(path: &str, cap: usize, out: &mut Vec<String>) {
         }
         if let Some((bytes, ext)) = pdf_image_file(&stream.dict, &stream.content) {
             if keep(&bytes) {
-                save(&bytes, ext, out);
+                save(&bytes, ext, to, out);
             }
         }
     }
@@ -143,7 +154,7 @@ const PAGE_MAX_SIDE: u32 = 1600;
 /// The picture on each page of a PDF, in page order: the largest image each
 /// page draws — on a scan, the page itself. Up to `cap` pages; pages with no
 /// readable image are skipped, and oversized ones are scaled down.
-pub fn pdf_page_images(path: &str, cap: usize) -> Vec<String> {
+pub fn pdf_page_images(path: &str, cap: usize, to: &Path) -> Vec<String> {
     let Ok(doc) = lopdf::Document::load(path) else { return Vec::new() };
     let mut out = Vec::new();
     for (_, page_id) in doc.get_pages().into_iter().take(cap) {
@@ -164,7 +175,7 @@ pub fn pdf_page_images(path: &str, cap: usize) -> Vec<String> {
             .write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)
             .is_ok()
         {
-            save(&jpg, "jpg", &mut out);
+            save(&jpg, "jpg", to, &mut out);
         }
     }
     out
@@ -251,13 +262,13 @@ mod tests {
     #[test]
     fn docimg_probe() {
         let Ok(path) = std::env::var("CHATY_DOCIMG_PROBE") else { return };
-        let imgs = extract_embedded_images(&path, 6);
+        let imgs = extract_embedded_images(&path, 6, &passing_dir());
         println!("PROBE {} image(s) from {path}", imgs.len());
         for i in &imgs {
             let size = std::fs::metadata(i).map(|m| m.len()).unwrap_or(0);
             println!("PROBE   {i} ({size} bytes)");
         }
-        let pages = pdf_page_images(&path, 500);
+        let pages = pdf_page_images(&path, 500, &passing_dir());
         println!("PROBE {} page image(s)", pages.len());
         for p in &pages {
             let dims = image::open(p).map(|i| format!("{}×{}", i.width(), i.height())).unwrap_or_default();
@@ -291,7 +302,7 @@ mod tests {
         zip.write_all(&png_bytes(24, 24, [0, 0, 0])).unwrap();
         zip.finish().unwrap();
 
-        let imgs = extract_embedded_images(&docx.to_string_lossy(), 6);
+        let imgs = extract_embedded_images(&docx.to_string_lossy(), 6, &passing_dir());
         // The solid-color 600x400 PNG compresses below 6 KB — so accept either
         // 0 or 1 here and assert the FILTER property instead: nothing tiny.
         for p in &imgs {
@@ -313,7 +324,7 @@ mod tests {
             .unwrap();
         zip2.write_all(&buf).unwrap();
         zip2.finish().unwrap();
-        let imgs2 = extract_embedded_images(&docx2.to_string_lossy(), 6);
+        let imgs2 = extract_embedded_images(&docx2.to_string_lossy(), 6, &passing_dir());
         assert_eq!(imgs2.len(), 1, "the noisy 300x300 photo must be extracted");
         let im = image::open(&imgs2[0]).unwrap();
         assert_eq!((im.width(), im.height()), (300, 300));
@@ -366,7 +377,7 @@ mod tests {
         let pdf_path = dir.join("t.pdf");
         doc.save(&pdf_path).unwrap();
 
-        let imgs = extract_embedded_images(&pdf_path.to_string_lossy(), 6);
+        let imgs = extract_embedded_images(&pdf_path.to_string_lossy(), 6, &passing_dir());
         assert_eq!(imgs.len(), 1, "the JPEG XObject must be extracted");
         let im = image::open(&imgs[0]).unwrap();
         assert_eq!((im.width(), im.height()), (320, 240));
@@ -432,14 +443,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pdf = dir.join("scan.pdf");
         scan_pdf(&pdf, &[(400, 300), (300, 400), (2480, 3508)]);
-        let pages = pdf_page_images(&pdf.to_string_lossy(), 500);
+        let pages = pdf_page_images(&pdf.to_string_lossy(), 500, &passing_dir());
         let dims: Vec<(u32, u32)> = pages
             .iter()
             .map(|p| image::open(p).map(|i| (i.width(), i.height())).unwrap())
             .collect();
         assert_eq!(dims[..2], [(400, 300), (300, 400)]);
         assert_eq!(dims[2].1, PAGE_MAX_SIDE, "a 3508-pixel page is scaled to fit");
-        assert_eq!(pdf_page_images(&pdf.to_string_lossy(), 2).len(), 2, "the cap holds");
+        assert_eq!(pdf_page_images(&pdf.to_string_lossy(), 2, &passing_dir()).len(), 2, "the cap holds");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

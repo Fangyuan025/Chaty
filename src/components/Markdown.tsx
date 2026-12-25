@@ -18,6 +18,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import katex from "katex";
 import "katex/dist/katex.min.css";
+import { remarkBareLinks, runsOn } from "../lib/bareLinks";
 import { mdBlocks, type BlockCache } from "../lib/mdBlocks";
 import { detectLang, lookup, useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
@@ -33,6 +34,8 @@ import { GrowingHighlight, highlightTyping, splitTyping } from "../lib/highlight
 import { diagramCandidates, finishedDiagram, longestDrawableStart, repairDiagram, salvageDiagram, type Salvaged } from "../lib/mermaidStream";
 
 const remarkPlugins = [remarkGfm, remarkMath];
+const remarkRunOnPlugins = [remarkGfm, remarkMath, remarkBareLinks];
+const remarkFor = (src: string) => (runsOn(src) ? remarkRunOnPlugins : remarkPlugins);
 // `throwOnError: false` keeps partial LaTeX from crashing mid-stream;
 // `ignoreMissing` tolerates unknown code-fence languages.
 const rehypePlugins = [
@@ -1606,7 +1609,7 @@ const Block = memo(function Block({
     <FenceOpen.Provider value={openFence}>
     <FadeShown.Provider value={fade ? shown : null}>
     <ReactMarkdown
-      remarkPlugins={remarkPlugins}
+      remarkPlugins={remarkFor(src)}
       rehypePlugins={(fade ? [...base, rehypeStreamFade] : base) as never}
       components={
         openFence
@@ -1634,7 +1637,7 @@ const Block = memo(function Block({
  *  whole history was parsed again for each key typed and each word streamed. */
 const Whole = memo(function Whole({ src, plugins }: { src: string; plugins: unknown }) {
   return (
-    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={plugins as never} components={components}>
+    <ReactMarkdown remarkPlugins={remarkFor(src)} rehypePlugins={plugins as never} components={components}>
       {src}
     </ReactMarkdown>
   );

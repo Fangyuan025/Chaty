@@ -203,6 +203,7 @@ pub fn run() -> i32 {
             return 1;
         }
     };
+    std::thread::spawn(|| crate::pictures::tidy(&super::home().join("acp.db")));
     let lang = if crate::agent::lang_is_en() { "en" } else { "zh" };
     let here = Arc::new(Here { engine: Client::new(super::home(), lang), db, going: Mutex::default() });
     let (tx, rx) = channel();

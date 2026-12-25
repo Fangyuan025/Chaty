@@ -8,6 +8,7 @@ pub mod attach;
 pub mod awake;
 pub mod browser;
 pub mod docimg;
+pub mod pictures;
 pub mod mic;
 mod par;
 pub mod rag;
@@ -457,8 +458,10 @@ pub fn run() {
             // this database and the knowledge base's — in the background:
             // checking reads every page.
             let data = dir.clone();
+            pictures::set_dir(dir.join("pictures"));
             std::thread::spawn(move || {
                 store::rebuild_broken_indexes(&data.join("chaty.db"));
+                pictures::tidy(&data.join("chaty.db"));
                 let rag = data.join("rag").join("rag.db");
                 if rag.exists() {
                     store::rebuild_broken_indexes(&rag);
@@ -744,6 +747,7 @@ pub fn run() {
             agent::agent_edit_check,
             agent::agent_outline,
             agent::agent_resolve_image,
+            pictures::missing_pictures,
             agent::browser_navigate,
             agent::browser_refresh,
             agent::browser_screenshot,

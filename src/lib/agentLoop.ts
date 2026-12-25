@@ -72,6 +72,7 @@ import {
   messageTokens,
   rawMessageTokens,
 } from "./ctxBudget";
+import { failedOnPictures, withoutGonePictures } from "./gonePictures";
 import { dropOrphanThought, lastTextBlock, normalizeChannels, withoutToolCallSpans } from "./voiceText";
 import { asksAboutThePast, jitHintFor, missingArgLadder, type HintKey } from "./jitHints";
 import {
@@ -1238,14 +1239,6 @@ export function evictStaleImages(messages: ChatMessage[], force: boolean, keep =
     }
   }
   return gone.length;
-}
-
-/** The engine could not take the pictures in this prompt at all: a vision
- *  prefill that failed, or a tokenizer that refused one. */
-export function failedOnPictures(e: unknown): boolean {
-  return /图文预填充失败|多模态分词失败|multimodal prefill failed|multimodal tokenization failed/i.test(
-    e instanceof Error ? e.message : String(e),
-  );
 }
 
 /** The backend's out-of-workspace marker: `NEED_DIR_GRANT\t<dir>\t<message>`.
@@ -4111,7 +4104,8 @@ export async function runAgentTurn(
         opts.toolFormat ?? "json",
       ),
     },
-    ...history,
+    // Without the pictures whose files are gone: the engine refuses them.
+    ...(await withoutGonePictures(history, lang === "zh")),
     {
       role: "user",
       content:

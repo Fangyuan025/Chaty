@@ -438,7 +438,9 @@ jobs:
 
             While Code mode writes or edits a file, the folded line of tool calls and the status
             line over the input count the lines it has added and removed so far, the same number
-            as on the step's card. Small models call MCP servers' tools with fewer mistakes, and a call that lacks an
+            as on the step's card. A conversation with a picture whose file is gone goes on without
+            it, and screenshots are kept with their session instead of the system's temp folder.
+            Small models call MCP servers' tools with fewer mistakes, and a call that lacks an
             argument is put right before you are asked to allow it. A call sent back to the model
             for a word to you is no longer taken for one that ran. The caches threads in other apps
             keep count toward the same disk limit as Chaty's own.

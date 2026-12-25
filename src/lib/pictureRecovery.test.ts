@@ -15,7 +15,8 @@ g.localStorage ??= {
 g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
-const { runAgentTurn, refusedPromptTokens, failedOnPictures } = await import("./agentLoop");
+const { runAgentTurn, refusedPromptTokens } = await import("./agentLoop");
+const { failedOnPictures } = await import("./gonePictures");
 
 type Msg = { role: string; content: string; images?: string[] };
 type Chan = { onmessage?: (ev: { type: string; [k: string]: unknown }) => void };
@@ -72,6 +73,18 @@ describe("pictures the engine cannot take", () => {
     expect(sent.map(pictures)).toEqual([2, 1, 0]);
     // The model is told the picture left, so it can take another look.
     expect(sent[2].some((m) => m.content.includes("截图已过期"))).toBe(true);
+  });
+
+  it("a picture the engine cannot read does not end the session", async () => {
+    const history: Msg[] = [
+      { role: "user", content: "看看页面", images: ["/tmp/a.png", "/tmp/b.png"] },
+      { role: "assistant", content: "看到了。" },
+    ];
+    const { sent, errors, finals } = await turn(
+      (m) => (pictures(m) > 0 ? "无法读取图片 /tmp/a.png: Bitmap creation returned null" : null), history);
+    expect(errors).toEqual([]);
+    expect(finals).toBe(1);
+    expect(sent.map(pictures)).toEqual([2, 0]);
   });
 
   it("a prompt refused for its pictures, with nothing to summarise, lets them go", async () => {

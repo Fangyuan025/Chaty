@@ -3560,9 +3560,13 @@ fn prefill_media(
         // `placeholder: false` → decode the actual pixels.
         match MtmdBitmap::from_file(mtmd, &feed, false) {
             Ok(b) => bitmaps.push(b),
-            Err(e) => {
+            // The library's own word for it is "Bitmap creation returned null".
+            Err(_) => {
                 clear_all(ctx, media_cache);
-                bail!(trf!("无法读取图片 {p}: {e}", "failed to read image {p}: {e}"));
+                if crate::pictures::missing(vec![p.to_string()]).is_empty() {
+                    bail!(trf!("无法读取图片 {p}:文件损坏,或格式不受支持", "failed to read image {p}: it is damaged, or in a format not supported"));
+                }
+                bail!(trf!("无法读取图片 {p}:文件已不在", "failed to read image {p}: the file is no longer there"));
             }
         }
     }

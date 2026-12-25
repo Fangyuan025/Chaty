@@ -2154,17 +2154,7 @@ pub async fn browser_screenshot() -> Result<String, String> {
         tile.to_rgb8()
             .write_to(&mut buf, image::ImageFormat::Png)
             .map_err(|e| trf!("截图分段失败: {e}", "screenshot tiling failed: {e}"))?;
-        // Distinct suffix per tile — write_shot's nanosecond name can collide
-        // inside a tight loop.
-        let path = std::env::temp_dir().join(format!(
-            "chaty-browser-shot-{}-{}-t{}.png",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0),
-            i
-        ));
+        let path = crate::pictures::shot_path(Some(i));
         std::fs::write(&path, buf.into_inner())
             .map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
         paths.push(path.to_string_lossy().to_string());
@@ -2191,14 +2181,7 @@ pub async fn browser_scroll(to: Option<String>, by: Option<f64>) -> Result<Strin
 }
 
 fn write_shot(png: Vec<u8>) -> Result<String, String> {
-    let path = std::env::temp_dir().join(format!(
-        "chaty-browser-shot-{}-{}.png",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0)
-    ));
+    let path = crate::pictures::shot_path(None);
     std::fs::write(&path, png).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -2411,7 +2394,7 @@ pub(crate) async fn read_doc_core(
 
     let images = {
         let p = abs_str.clone();
-        tokio::task::spawn_blocking(move || crate::docimg::extract_embedded_images(&p, 8))
+        tokio::task::spawn_blocking(move || crate::docimg::extract_embedded_images(&p, 8, &crate::pictures::dir()))
             .await
             .unwrap_or_default()
     };
@@ -2465,13 +2448,10 @@ pub(crate) async fn read_doc_core(
 #[tauri::command(async)]
 pub fn agent_resolve_image(path: String) -> Result<String, String> {
     // Images extracted from documents (agent_read_doc / chat attachments)
-    // live in the app's own temp cache — no directory grant needed. Guard
+    // live in the app's own folder — no directory grant needed. Guard
     // against `..` escapes by re-checking the CANONICAL path's prefix.
-    let doc_cache = std::env::temp_dir().join("chaty-doc-imgs");
-    if let (Ok(canon), Ok(cache_canon)) =
-        (std::fs::canonicalize(&path), std::fs::canonicalize(&doc_cache))
-    {
-        if canon.starts_with(&cache_canon) && canon.is_file() {
+    if let Ok(canon) = std::fs::canonicalize(&path) {
+        if crate::pictures::is_ours(&canon) && canon.is_file() {
             return Ok(canon.to_string_lossy().to_string());
         }
     }
@@ -8403,7 +8383,7 @@ mod tests {
         assert!(out.contains("text layer and an embedded chart"), "pdf text layer missing: {out}");
         assert!(out.contains("内嵌图片"), "embedded image list missing: {out}");
         // The listed image paths must be viewable without a dir grant.
-        let img = out.lines().find(|l| l.contains("chaty-doc-imgs")).expect("image path");
+        let img = out.lines().find(|l| l.contains("chaty-doc-")).expect("image path");
         let resolved = agent_resolve_image(img.trim().to_string()).expect("cache whitelist");
         assert!(std::path::Path::new(&resolved).is_file());
 

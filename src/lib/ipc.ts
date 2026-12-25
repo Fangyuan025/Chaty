@@ -2188,6 +2188,10 @@ export async function agentOutline(path: string): Promise<string> {
 }
 
 /** Resolve a workspace image path to a confined absolute path for `view_image`. */
+/** Of these pictures, the ones whose files are no longer there. */
+export async function missingPictures(paths: string[]): Promise<string[]> {
+  return await invoke<string[]>("missing_pictures", { paths });
+}
 export async function agentResolveImage(path: string): Promise<string> {
   return await invoke<string>("agent_resolve_image", { path });
 }

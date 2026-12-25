@@ -315,6 +315,10 @@ pub async fn call(cmd: &str, args: &Value) -> Result<Value, String> {
             Ok(p) => res(ag::agent_resolve_image(p)),
             Err(e) => Err(e),
         },
+        "missing_pictures" => match serde_json::from_value(args.get("paths").cloned().unwrap_or_default()) {
+            Ok(paths) => ok(crate::pictures::missing(paths)),
+            Err(e) => Err(format!("bad paths: {e}")),
+        },
         _ => Err(format!("unsupported outside the app: {cmd}")),
     }
 }

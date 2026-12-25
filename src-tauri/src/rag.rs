@@ -1136,7 +1136,7 @@ async fn read_scanned_pdf(
         ));
     }
     let p = path.to_string();
-    let pages = tokio::task::spawn_blocking(move || crate::docimg::pdf_page_images(&p, MAX_SCAN_PAGES))
+    let pages = tokio::task::spawn_blocking(move || crate::docimg::pdf_page_images(&p, MAX_SCAN_PAGES, &crate::docimg::passing_dir()))
         .await
         .unwrap_or_default();
     if pages.is_empty() {
@@ -1287,7 +1287,7 @@ pub async fn rag_add_document(
         && matches!(ext.as_str(), "pdf" | "docx" | "xlsx" | "pptx")
     {
         let p2 = path.clone();
-        let imgs = tokio::task::spawn_blocking(move || crate::docimg::extract_embedded_images(&p2, 6))
+        let imgs = tokio::task::spawn_blocking(move || crate::docimg::extract_embedded_images(&p2, 6, &crate::docimg::passing_dir()))
             .await
             .unwrap_or_default();
         let mut caps = Vec::new();

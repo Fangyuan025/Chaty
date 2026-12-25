@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, useLayoutEffect } from "react";
 import { imeEnter } from "./lib/ime";
+import { failedOnPictures, withoutGonePictures } from "./lib/gonePictures";
 import { applyCodeTheme } from "./lib/codeTheme";
 import { platform } from "@tauri-apps/plugin-os";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -3450,7 +3451,7 @@ ${pdf ? ready : ""}
     // current turn gets its parts afresh below.
     const lastUserAt = history.map((m) => m.role).lastIndexOf("user");
     const shed = pictureShed.current.has(convId);
-    const historyForModel = history.map(({ role, content, images, modelContent }, i) => {
+    const asSent = history.map(({ role, content, images, modelContent }, i) => {
       const dropped = shed && i !== lastUserAt && role === "user" && !!images?.length;
       const pixels =
         role === "user" && images?.length && model?.visionReady && !dropped ? { images } : {};
@@ -3466,6 +3467,8 @@ ${pdf ? ready : ""}
         ? { role, content: turnAnswer(content).trim(), reasoning_content: reasoning }
         : { role, content };
     });
+    // Without the pictures whose files are gone: the engine refuses them.
+    const historyForModel = await withoutGonePictures(asSent, lang === "zh");
 
     // Near the context limit: summarise the older turns so the user can keep the
     // conversation going. This is non-destructive — the UI still shows every
@@ -3731,7 +3734,7 @@ ${pdf ? ready : ""}
             lastPromptTokens.current.set(convId, ev.stats.promptTokens);
             calibrate(sentRaw, ev.stats.promptTokens);
           } else if (ev.type === "error") {
-            if (/超出上下文窗口|exceeds the \d+-token context window|图文预填充失败|多模态分词失败|multimodal prefill failed|multimodal tokenization failed/i.test(ev.message))
+            if (/超出上下文窗口|exceeds the \d+-token context window/i.test(ev.message) || failedOnPictures(ev.message))
               pictureShed.current.add(convId);
             acc.text = withErrorNote(acc.text, ev.message);
             if (rafId != null) {

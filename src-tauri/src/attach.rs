@@ -67,7 +67,7 @@ pub(crate) async fn read(path: String, ocr_models: PathBuf) -> Result<Attachment
     // charts, photos and screenshots inside the document — not just the text.
     let images = if matches!(ext.as_str(), "pdf" | "docx" | "xlsx" | "pptx") {
         let p2 = path.clone();
-        tokio::task::spawn_blocking(move || crate::docimg::extract_embedded_images(&p2, 6))
+        tokio::task::spawn_blocking(move || crate::docimg::extract_embedded_images(&p2, 6, &crate::pictures::dir()))
             .await
             .unwrap_or_default()
     } else {

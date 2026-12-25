@@ -33,6 +33,18 @@
   and on the turn's changes. A file being rewritten no longer shows most of
   its lines as removed for a moment at a time, and a new one no longer counts
   a line too many until it is done.
+- **A picture that is gone no longer ends the conversation it is in.** A Code
+  session's screenshots, and the images taken out of a PDF, Word, Excel or
+  PowerPoint file, were kept in the system's temp folder, which macOS empties
+  when it restarts: after that every message in the session was answered with
+  "cannot read the picture". They are now kept with the conversations, up to
+  1 GB, and deleted with the last one that has them. One that is gone all the
+  same — an attached picture moved or deleted since — is left out, and the
+  model is told so; one that is damaged is left out as well.
+- **Addresses in Chinese text end where they should.** A link such as
+  `**http://localhost:5173**（…` or `http://localhost:5173，…` took the words
+  after it into the address and opened nowhere, and the bold around it was
+  lost.
 - **Small models and MCP servers.** An argument put a level too deep or too
   high in a call to an MCP server's tool is put where its schema has it. A
   call with one missing comes back with what the tool takes and an example,
