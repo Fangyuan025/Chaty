@@ -113,6 +113,38 @@ describe("TRAP_SHIM behavior (WebKit muzzle workaround)", () => {
   });
 });
 
+describe("SCROLL_SCHEME_SHIM (the previewed page, light or dark)", () => {
+  const run = (declared: string, background: string) => {
+    const posted: { __chatyCvScheme?: string }[] = [];
+    const style = { colorScheme: "", props: {} as Record<string, string>, setProperty(k: string, v: string) { this.props[k] = v; } };
+    const root = { style }, page = {};
+    const late: (() => void)[] = [];
+    const look = (el: unknown) =>
+      el === root
+        ? { colorScheme: style.colorScheme || declared, backgroundColor: "rgba(0, 0, 0, 0)", color: "rgb(0, 0, 0)" }
+        : { colorScheme: declared, backgroundColor: background, color: "rgb(0, 0, 0)" };
+    new Function("document", "window", "parent", "getComputedStyle", "setTimeout", body(PREVIEW_SHIMS.SCROLL_SCHEME_SHIM))(
+      { readyState: "complete", documentElement: root, body: page }, { __CV_NONCE: "n" },
+      { postMessage: (m: { __chatyCvScheme?: string }) => posted.push(m) }, look, (f: () => void) => late.push(f),
+    );
+    return { style, posted, late: () => { background = "rgb(20, 18, 16)"; late.forEach((f) => f()); } };
+  };
+
+  it("measures a page that declares its own scheme, and leaves the declaration alone", () => {
+    const { style, posted } = run("dark", "rgb(23, 18, 16)");
+    expect(style.colorScheme).toBe("");
+    expect(posted[posted.length - 1]?.__chatyCvScheme).toBe("dark");
+    expect(style.props["--cv-sb-track"]).toBe("rgb(23, 18, 16)");
+  });
+
+  it("infers one where none is declared, and again when late styles change it", () => {
+    const { style, posted, late } = run("normal", "rgb(250, 246, 239)");
+    expect([style.colorScheme, posted[posted.length - 1]?.__chatyCvScheme]).toEqual(["light", "light"]);
+    late();
+    expect([style.colorScheme, posted[posted.length - 1]?.__chatyCvScheme]).toEqual(["dark", "dark"]);
+  });
+});
+
 describe("withShims line offset invariant", () => {
   // The whole line-calibration scheme rests on ONE invariant: user-source
   // line L sits at srcdoc line L + __CV_LINEOFF. The storage shim used to be

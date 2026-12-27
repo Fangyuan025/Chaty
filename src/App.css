@@ -4583,6 +4583,10 @@ html[data-motion="reduce"] .sw.quick {
   border-left: 1px solid var(--border);
   transition: background 0.12s;
 }
+/* On the stage, whose backing is the previewed page's and not the app's. */
+.cv-divider.split {
+  background: var(--surface);
+}
 .cv-divider:hover,
 .canvas-body.dragging .cv-divider {
   background: var(--accent-soft);

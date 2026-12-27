@@ -379,6 +379,7 @@ const SCROLLBAR_PAINT_SHIM = `<style id="__cv_sb">
 </style>`;
 
 const SCROLL_SCHEME_SHIM = `<script>(function(){
+  var inferred=false; // the scheme on <html> is this shim's, not the page's
   function bright(c){
     var m=/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?/.exec(c||'');
     if(!m) return null;
@@ -388,8 +389,12 @@ const SCROLL_SCHEME_SHIM = `<script>(function(){
   function apply(){
     try{
       var de=document.documentElement, b=document.body; if(!b) return;
-      var declared=getComputedStyle(de).colorScheme;
-      if(declared && declared!=='normal') return;             // the page decides
+      // A page that declares its scheme keeps it, but is measured all the
+      // same: left out, a dark one had a white stage and scrollbar track.
+      if(!inferred){
+        var declared=getComputedStyle(de).colorScheme;
+        inferred = !declared || declared==='normal';
+      }
       var bg=bright(getComputedStyle(b).backgroundColor);
       if(bg===null) bg=bright(getComputedStyle(de).backgroundColor);
       var dark;
@@ -398,7 +403,7 @@ const SCROLL_SCHEME_SHIM = `<script>(function(){
         var t=bright(getComputedStyle(b).color);               // light text ⇒ dark page
         dark = t!==null && t > 128;
       }
-      de.style.colorScheme = dark ? 'dark' : 'light';
+      if(inferred) de.style.colorScheme = dark ? 'dark' : 'light';
       // Feed the deterministic scrollbar paint: track = the page's own
       // background, thumb = translucent ink for the page's brightness.
       var track=getComputedStyle(b).backgroundColor;
