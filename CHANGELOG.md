@@ -45,6 +45,9 @@
   `**http://localhost:5173**（…` or `http://localhost:5173，…` took the words
   after it into the address and opened nowhere, and the bold around it was
   lost.
+- **No white line beside a dark page in the canvas.** A page that says itself
+  that it is dark, as most of them do, was shown on white: a line of it ran
+  between the page and its source, and the page's scrollbar was white too.
 - **Small models and MCP servers.** An argument put a level too deep or too
   high in a call to an MCP server's tool is put where its schema has it. A
   call with one missing comes back with what the tool takes and an example,
