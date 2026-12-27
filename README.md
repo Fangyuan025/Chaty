@@ -114,10 +114,10 @@ Load a text-to-music model and the whole app becomes a music studio, the way an 
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/shot-music-light.jpg" />
-  <img src="docs/screenshots/shot-music.jpg" width="860" alt="Chaty's music studio: a YuE2 song rearranged in a new style, its lyrics as the request and the piece as a waveform to play" />
+  <img src="docs/screenshots/shot-music.jpg" width="860" alt="Chaty's music studio: a YuE2 song, its style and lyrics as the request and the piece as a waveform to play" />
 </picture>
 
-<sub>A YuE2 song rearranged on its own melody in a new style — the lyrics as your turn, the piece as a waveform to play, seek and select.</sub>
+<sub>A YuE2 song — the style and lyrics as your turn, the piece as a waveform to play, seek and select.</sub>
 
 - **The families audio.cpp runs** — YuE2 (lyrics to a whole song, voice and band together), MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, Magenta RealTime 2 and MiDashengLM-Gen, as [audio.cpp](https://github.com/0xShug0/audio.cpp)'s GGUF packages. Chaty finds a package's other files beside the model — a VAE, configs, a tokenizer, the parts of a multi-file model — or downloads the missing ones in one click.
 - **Your lyrics, or none** — write lyrics with section tags, leave them to the model, or ask for an instrumental; the style is a few words of description.

@@ -114,10 +114,10 @@ Carregue um modelo de texto para música e o app inteiro vira um estúdio de mú
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/shot-music-light.jpg" />
-  <img src="docs/screenshots/shot-music.jpg" width="860" alt="Estúdio de música do Chaty: uma canção do YuE2 rearranjada em outro estilo, a letra como pedido e a peça como uma forma de onda para tocar" />
+  <img src="docs/screenshots/shot-music.jpg" width="860" alt="Estúdio de música do Chaty: uma canção do YuE2, o estilo e a letra como pedido e a peça como uma forma de onda para tocar" />
 </picture>
 
-<sub>Uma canção do YuE2 rearranjada sobre a própria melodia num estilo novo — a letra como a sua vez, a peça como uma forma de onda para tocar, avançar e selecionar.</sub>
+<sub>Uma canção do YuE2 — o estilo e a letra como a sua vez, a peça como uma forma de onda para tocar, avançar e selecionar.</sub>
 
 - **As famílias que o audio.cpp roda** — YuE2 (letra virando uma música inteira, voz e banda juntas), MiniMax Music 3, ACE-Step 1.5, HeartMuLa, Stable Audio 3, Magenta RealTime 2 e MiDashengLM-Gen, como pacotes GGUF do [audio.cpp](https://github.com/0xShug0/audio.cpp). O Chaty encontra os outros arquivos do pacote ao lado do modelo — um VAE, configurações, um tokenizador, as partes de um modelo de vários arquivos — ou baixa os que faltam num clique.
 - **Sua letra, ou nenhuma** — escreva a letra com marcações de seção, deixe-a para o modelo ou peça uma instrumental; o estilo é uma descrição em poucas palavras.

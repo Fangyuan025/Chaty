@@ -114,10 +114,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/shot-music-zh-light.jpg" />
-  <img src="docs/screenshots/shot-music-zh.jpg" width="860" alt="Chaty 音乐工作室：一首 YuE2 歌曲换了曲风重新编排，歌词是你的请求，作品是可以播放的波形" />
+  <img src="docs/screenshots/shot-music-zh.jpg" width="860" alt="Chaty 音乐工作室：一首 YuE2 歌曲，曲风和歌词是你的请求，作品是可以播放的波形" />
 </picture>
 
-<sub>一首 YuE2 歌曲沿用原旋律、换了曲风重新编排——歌词是你这一轮的输入，作品是可以播放、拖动、框选的波形。</sub>
+<sub>一首 YuE2 歌曲——曲风和歌词是你这一轮的输入，作品是可以播放、拖动、框选的波形。</sub>
 
 - **audio.cpp 支持的家族** —— YuE2（歌词直接变成整首歌，人声和伴奏一起生成）、MiniMax Music 3、ACE-Step 1.5、HeartMuLa、Stable Audio 3、Magenta RealTime 2 和 MiDashengLM-Gen，使用 [audio.cpp](https://github.com/0xShug0/audio.cpp) 的 GGUF 包。Chaty 会在模型旁边找到包里的其他文件——VAE、配置、分词器、多文件模型的其余部分——缺的一键下载。
 - **自己写词，或者不写** —— 用段落标签写歌词，交给模型自由发挥，或者直接要纯音乐；曲风用几句话描述即可。
