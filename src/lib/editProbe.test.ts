@@ -25,19 +25,21 @@ function tokens(s: string): string[] {
   return out;
 }
 
-async function run(firstReply: string) {
+async function run(firstReply: string | string[]) {
+  const replies = [firstReply].flat();
   const sent: string[][] = [];
   let cancelled = 0;
   const checks: { old: string; done: boolean }[] = [];
   let emitted = "";
   let edits = 0;
+  let reads = 0;
   mockIPC(async (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
     if (cmd === "generate") {
       const req = a.request as { messages: { content: string }[] };
       sent.push(req.messages.map((m) => m.content));
       const ch = a.onEvent as Chan;
-      const reply = sent.length === 1 ? firstReply : "Done.";
+      const reply = replies[sent.length - 1] ?? "Done.";
       const before = cancelled;
       for (const t of tokens(reply)) {
         if (cancelled > before) break;
@@ -67,6 +69,10 @@ async function run(firstReply: string) {
       return "edited a.rs";
     }
     if (cmd === "agent_read_file_raw") return FILE;
+    if (cmd === "agent_read_file") {
+      reads++;
+      return FILE;
+    }
     return null;
   });
   const steps: { status: string; result?: string; name: string }[] = [];
@@ -77,7 +83,7 @@ async function run(firstReply: string) {
     "en",
     {
       thinkMode: "off",
-      maxSteps: 4,
+      maxSteps: 8,
       toolFormat: "xml",
       signal: { cancelled: false },
       approve: async () => true,
@@ -94,7 +100,7 @@ async function run(firstReply: string) {
       onFinal: () => {}, onStepText: () => {},
     } as never,
   );
-  return { sent, cancelled, checks, emitted, steps, edits };
+  return { sent, cancelled, checks, emitted, steps, edits, reads };
 }
 
 const BIG_NEW = Array.from({ length: 60 }, (_, i) => `    let v${i} = ${i};`).join("\n");
@@ -116,6 +122,29 @@ describe("edit probe", () => {
     const second = r.sent[1].join("\n");
     expect(second).toContain("closest place is lines 1-4");
     expect(second).toContain("class Widget extends Base {");
+  });
+
+  it("lets the file be read again after each miss, as the report asks", async () => {
+    const read = "<tool_call>\n<function=read_file>\n<parameter=path>\na.rs\n</parameter>\n</function>\n</tool_call>";
+    const miss = (first: string) =>
+      `<tool_call>\n<function=edit_file>\n<parameter=path>\na.rs\n</parameter>\n<parameter=old_string>\n${first}\n  render(props) {\n    return null;\n  }\n</parameter>\n` +
+      `<parameter=new_string>\n${BIG_NEW}\n</parameter>\n</function>\n</tool_call>`;
+    const r = await run([read, miss("class A {"), read, miss("class B {"), read]);
+    expect(r.reads).toBe(3);
+    expect(r.steps.map((s) => `${s.name} ${s.status}`)).toEqual([
+      "read_file done", "edit_file error", "read_file done", "edit_file error", "read_file done",
+    ]);
+  });
+
+  it("but not round and round, the same miss after the same read", async () => {
+    const read = "<tool_call>\n<function=read_file>\n<parameter=path>\na.rs\n</parameter>\n</function>\n</tool_call>";
+    const miss =
+      "<tool_call>\n<function=edit_file>\n<parameter=path>\na.rs\n</parameter>\n<parameter=old_string>\nclass A {\n  render(props) {\n    return null;\n  }\n</parameter>\n" +
+      `<parameter=new_string>\n${BIG_NEW}\n</parameter>\n</function>\n</tool_call>`;
+    const r = await run([read, miss, read, miss, read]);
+    expect(r.reads).toBe(2);
+    expect(r.steps[4].status).toBe("error");
+    expect(r.steps[4].result).toContain("twice exactly as they are");
   });
 
   it("never stops an edit that can land", async () => {

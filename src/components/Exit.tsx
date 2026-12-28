@@ -12,6 +12,7 @@
 // `away`: said rather than read from the children — going while still drawn
 // as it is now (its own parts changing as it folds), not as it last was.
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Leaving } from "../lib/focus";
 import { animateHeight, noteShrink, prefersStill } from "../lib/smoothHeight";
 
 /** Whether a conditional's result draws anything: `text && <X/>` is "" when
@@ -127,7 +128,7 @@ export function Exit({
   if (!present && gone) return null;
   return (
     <div ref={wrap} className={`exit-wrap${present ? "" : " leaving"}${collapse ? " collapse" : ""}`}>
-      {present || away !== undefined ? children : last.current}
+      <Leaving.Provider value={!present}>{present || away !== undefined ? children : last.current}</Leaving.Provider>
     </div>
   );
 }

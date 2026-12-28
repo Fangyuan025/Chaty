@@ -1,0 +1,100 @@
+// Where the keyboard goes.
+//
+// A dialog takes it as it opens and gives it back as it closes: left in the
+// message box behind, what was typed over the settings went into it unseen,
+// and Enter sent it. And a conversation opened, or the app, is ready to be
+// typed in: nothing had the keyboard until the box was clicked.
+import { createContext, type RefObject, useContext, useLayoutEffect, useRef } from "react";
+
+/** Whether what is drawn here is on its way out (see Exit). */
+export const Leaving = createContext(false);
+
+/** Dialogs with the keyboard, now. */
+let dialogs = 0;
+
+/** Whether a dialog has the keyboard. */
+export const dialogOpen = (): boolean => dialogs > 0;
+
+/** The message box of what is on screen: the chat's, Code's or a studio's. */
+export function composer(): HTMLTextAreaElement | null {
+  return [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-composer]")].find((el) => el.offsetParent !== null && !el.disabled) ?? null;
+}
+
+/** The keyboard to the message box, unless a field or a dialog has it. */
+export function toComposer(): void {
+  if (dialogs > 0) return;
+  const at = document.activeElement as HTMLElement | null;
+  // One gone from the screen with the mode it was in has it only by name.
+  if (at?.offsetParent && at.matches("input, textarea, select, iframe, [contenteditable]")) return;
+  composer()?.focus({ preventScroll: true });
+}
+
+/** A button beside the message box — thinking, the tools, the effort — leaves
+ *  the keyboard in it: in the Mac's web view a click on one took it away, and
+ *  what was typed next went nowhere. For `mousedown`, before the default. */
+export function keepComposer(e: MouseEvent): void {
+  const box = document.activeElement;
+  const at = e.target as Element | null;
+  if (!box?.matches("[data-composer]") || !at?.closest?.("button")) return;
+  if (box.closest(".composer, .code-composer")?.contains(at)) e.preventDefault();
+}
+
+/** The keyboard to `ref`'s dialog while it is `open`, unless a field in it
+ *  took it already, and then back to what had it: the message box, where
+ *  that was nothing (a button clicked has none in the Mac's web view). The
+ *  element needs `tabIndex={-1}`. */
+export function useDialogFocus(ref: RefObject<HTMLElement | null>, open = true): void {
+  const here = open && !useContext(Leaving);
+  const held = useRef<{ before: Element | null } | null>(null);
+  // Before its own field takes the keyboard, as it is put in the page.
+  const before = useRef<Element | null>(null);
+  if (here && !held.current) before.current = document.activeElement;
+  const giveBack = () => {
+    const was = held.current;
+    if (!was) return;
+    held.current = null;
+    dialogs--;
+    const at = document.activeElement;
+    if (at && at !== document.body && !ref.current?.contains(at)) return;
+    const back = was.before as HTMLElement | null;
+    if (back && back !== document.body && back.isConnected) back.focus({ preventScroll: true });
+    else if (dialogs === 0) composer()?.focus({ preventScroll: true });
+  };
+  useLayoutEffect(() => {
+    if (!here) {
+      giveBack();
+      return;
+    }
+    const el = ref.current;
+    if (!el || held.current) return;
+    held.current = { before: before.current };
+    dialogs++;
+    if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+  });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => giveBack, []);
+}
+
+/** How long a question is on screen, and the keys at rest, before a key
+ *  answers it. */
+const SETTLE_MS = 600;
+
+/** When the last key was typed, and the one before it. */
+let typed = -Infinity;
+let typedBefore = -Infinity;
+
+/** For the window's `keydown`, before anything else has it. */
+export function noteTyping(e: KeyboardEvent): void {
+  if (e.metaKey || e.ctrlKey || (e.key.length !== 1 && e.key !== "Enter" && e.key !== "Backspace" && e.keyCode !== 229)) return;
+  typedBefore = typed;
+  typed = e.timeStamp;
+}
+
+/** Whether a key answers a question on screen since `since`, or is the end of
+ *  what was being typed as it came up: an Enter that sent a message, or put
+ *  in the word an input method had, also allowed the command that had just
+ *  been asked about. `before` is when the last key before it was typed. */
+export function answers(e: Pick<KeyboardEvent, "repeat" | "isComposing" | "keyCode" | "timeStamp">, since: number, before = typedBefore): boolean {
+  if (e.repeat || e.isComposing || e.keyCode === 229) return false;
+  return e.timeStamp - since > SETTLE_MS && e.timeStamp - before > SETTLE_MS;
+}

@@ -998,6 +998,7 @@ export function MusicStudio({
           <div className="ms-fields">
             <textarea
               ref={promptRef}
+              data-composer
               value={d.prompt}
               onChange={(e) => studio.patchDraft({ prompt: e.target.value })}
               onKeyDown={onKeyDown}

@@ -1,12 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
 import { copyToClipboard, readFromClipboard } from "../lib/clipboard";
-
-interface MenuItem {
-  label: string;
-  action: () => void;
-  disabled?: boolean;
-}
+import { itemsOffered, type MenuItem } from "../lib/contextItems";
 
 interface MenuState {
   x: number;
@@ -53,8 +48,11 @@ export function ContextMenu() {
       const field = asField(target.closest("input, textarea") as HTMLElement | null);
       const selection = window.getSelection()?.toString() ?? "";
       const items: MenuItem[] = [];
+      const own = itemsOffered(e);
 
-      if (field) {
+      if (own && !field) {
+        items.push(...own);
+      } else if (field) {
         const hasSel = field.selectionStart !== field.selectionEnd;
         items.push({
           label: t("ctxCut"),

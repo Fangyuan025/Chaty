@@ -39,6 +39,12 @@ export interface GenParams {
    *  model still holds a conversation's cache). A chat turn given `save` is
    *  tagged with its conversation. */
   keepTag?: string;
+  /** How much of the system message every new conversation of its kind begins
+   *  with too, in UTF-8 bytes (`utf8Length`): the engine keeps what it read
+   *  of that, and the next one's first word does not wait for it. */
+  opening?: number;
+  /** Read the opening and write nothing — see `primeOpening`. */
+  prime?: boolean;
   /** Native reasoning-effort rung for models whose chat template takes a
    *  `reasoning_effort` kwarg (Qwen3.8: "low" | "medium" | "xhigh"). Ignored
    *  by every other model. */
@@ -1791,6 +1797,30 @@ export async function generate(
     },
     { show: false },
   );
+}
+
+export function utf8Length(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
+/** Have the engine read what the next new conversation begins with (`opening`,
+ *  the start of its system message) while nothing else is asked of it, so that
+ *  its first word does not wait for that. It steps aside for whatever is asked
+ *  next, keeping what it had read. `params`: what the reply will be asked for
+ *  with, as far as it changes how the prompt is written (thinking, effort).
+ *  Says nothing, and fails quietly: it is only ever a head start. */
+export async function primeOpening(opening: string, params: Pick<GenParams, "think" | "effort">): Promise<void> {
+  if (!opening.trim()) return;
+  await invoke("prime_opening", {
+    request: {
+      messages: [
+        { role: "system", content: opening },
+        { role: "user", content: "." },
+      ],
+      // An engine that does not know what `prime` asks writes one token.
+      params: { ...params, prime: true, opening: utf8Length(opening), maxTokens: 1, temperature: 0 },
+    },
+  }).catch(() => {});
 }
 
 /** A conversation's cache that a model's engine saved: `model` holds the

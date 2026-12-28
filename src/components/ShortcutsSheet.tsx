@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { createPortal } from "react-dom";
 import { useI18n, type TKey } from "../lib/i18n";
 import { Icon } from "./Icon";
@@ -7,6 +8,8 @@ import { Icon } from "./Icon";
  *  computer writes them. */
 export function ShortcutsSheet({ mac, onClose }: { mac: boolean; onClose: () => void }) {
   const { t } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   const mod = mac ? "⌘" : "Ctrl";
   const shift = mac ? "⇧" : "Shift";
   const alt = mac ? "⌥" : "Alt";
@@ -58,12 +61,13 @@ export function ShortcutsSheet({ mac, onClose }: { mac: boolean; onClose: () => 
     },
     {
       title: "skAnywhere",
-      rows: [[["Ctrl", shift, "Space"], "skSummon"]],
+      // ⌘ on a Mac, where lib.rs registers it so.
+      rows: [[[mod, shift, "Space"], "skSummon"]],
     },
   ];
   return createPortal(
     <div className="kb-overlay" onMouseDown={onClose}>
-      <div className="kb-sheet" role="dialog" aria-label={t("skTitle")} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="kb-sheet" ref={box} tabIndex={-1} role="dialog" aria-label={t("skTitle")} onMouseDown={(e) => e.stopPropagation()}>
         <div className="kb-head">
           <span>{t("skTitle")}</span>
           <button className="kb-close" type="button" title={t("close")} aria-label={t("close")} onClick={onClose}>

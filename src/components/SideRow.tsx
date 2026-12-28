@@ -1,5 +1,6 @@
 import { memo, useRef, type MouseEvent, type MutableRefObject } from "react";
-import { useI18n } from "../lib/i18n";
+import { useI18n, type TKey } from "../lib/i18n";
+import { offerItems } from "../lib/contextItems";
 import { imeEnter } from "../lib/ime";
 import { Icon } from "./Icon";
 import { IconEdit, IconPin, IconPinFilled } from "./icons";
@@ -68,10 +69,23 @@ function RenameInput<T extends Row>({ row, draft, actions }: Pick<SideRowProps<T
   );
 }
 
+/** A right click on a row offers what its own buttons do: they show only
+ *  under the pointer, and the menu had nothing but a greyed-out Copy. */
+function offerRow<T extends Row>(e: MouseEvent, { row, selecting, draft, actions }: SideRowProps<T>, t: (k: TKey) => string) {
+  if (selecting || draft !== null) return;
+  const a = actions.current;
+  offerItems(e, [
+    ...(a.togglePin ? [{ label: t(row.pinned ? "unpinConv" : "pinConv"), action: () => actions.current.togglePin?.(row) }] : []),
+    { label: t("renameConv"), action: () => actions.current.rename(row) },
+    { label: t("deleteConv"), action: () => actions.current.remove(row) },
+  ]);
+}
+
 /** A conversation in the chat sidebar. Drawn again only when something about
  *  it changes: a long history is thousands of these beside a reply that
  *  renders on every frame. */
-function ConvRowInner<T extends Row>({ row, active, selecting, picked, state, draft, actions }: SideRowProps<T>) {
+function ConvRowInner<T extends Row>(props: SideRowProps<T>) {
+  const { row, active, selecting, picked, state, draft, actions } = props;
   const { t } = useI18n();
   return (
     <div
@@ -81,6 +95,7 @@ function ConvRowInner<T extends Row>({ row, active, selecting, picked, state, dr
       onClick={(e) => {
         if (draft === null) actions.current.click(row, e);
       }}
+      onContextMenu={(e) => offerRow(e, props, t)}
     >
       {selecting && <SelectCheck on={picked} />}
       {draft !== null ? (
@@ -140,7 +155,8 @@ function ConvRowInner<T extends Row>({ row, active, selecting, picked, state, dr
 export const ConvRow = memo(ConvRowInner) as typeof ConvRowInner;
 
 /** A session in Code's rail, drawn again as rarely. */
-function SessionRowInner<T extends Row>({ row, active, selecting, picked, state, draft, actions }: SideRowProps<T>) {
+function SessionRowInner<T extends Row>(props: SideRowProps<T>) {
+  const { row, active, selecting, picked, state, draft, actions } = props;
   const { t } = useI18n();
   return (
     <div
@@ -148,6 +164,7 @@ function SessionRowInner<T extends Row>({ row, active, selecting, picked, state,
         state ? `is-${state}` : ""
       }`}
       onClick={(e) => actions.current.click(row, e)}
+      onContextMenu={(e) => offerRow(e, props, t)}
     >
       {selecting && <SelectCheck on={picked} />}
       {draft !== null ? (

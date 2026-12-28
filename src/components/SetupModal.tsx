@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { createPortal } from "react-dom";
 import { platform } from "@tauri-apps/plugin-os";
 import { useI18n } from "../lib/i18n";
@@ -79,6 +80,8 @@ export function SetupModal({
   onOpenStore: () => void;
 }) {
   const { t, lang } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   const [hw, setHw] = useState<HardwareInfo | null>(null);
   const [mac] = useState(() => {
     try {
@@ -230,7 +233,7 @@ export function SetupModal({
     // Only the close button closes it: a click beside the cards dismissed the
     // dialog mid-download (issue #18).
     <div className="preview-overlay">
-      <div className="su-modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="su-modal" ref={box} tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
         <div className="su-head">
           <div>
             <div className="setup-title">{t("setupTitle")}</div>

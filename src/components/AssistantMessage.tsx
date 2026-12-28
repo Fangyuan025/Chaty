@@ -3,7 +3,7 @@ import { useHeightOnChange } from "../lib/smoothHeight";
 import { Markdown, StreamingContext } from "./Markdown";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
-import { PrefillRing } from "./PrefillRing";
+import { PrefillRing, usePrefill } from "./PrefillRing";
 import { dropOrphanThought, normalizeChannels, withoutToolCallSpans } from "../lib/voiceText";
 import { parseThinking } from "../lib/reasoning";
 
@@ -32,7 +32,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   streaming,
   searching,
   composing,
-  prefill,
+  prefill: reading,
   hideThinking,
   sources,
   onSkipThink,
@@ -50,6 +50,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   onSkipThink?: () => void;
 }) {
   const { t } = useI18n();
+  const prefill = usePrefill(reading);
   const busyHint = composing
     ? t("composing")
     : searching

@@ -587,6 +587,9 @@ void fetch("/bench/ui/probe/heavy-page.html")
 // Which model the preview has "loaded": ?model=image starts in the image
 // studio, ?model=music in the music studio.
 const START_MODEL = new URLSearchParams(window.location.search).get("model");
+/** ?models=none: nothing downloaded yet. ?load=fail: a model that won't load. */
+const NO_MODELS = new URLSearchParams(window.location.search).get("models") === "none";
+const LOAD_FAILS = new URLSearchParams(window.location.search).get("load") === "fail";
 // ?ws=none starts Code mode without a workspace; ?os=windows draws the
 // Windows window controls.
 const NO_WORKSPACE = new URLSearchParams(window.location.search).get("ws") === "none";
@@ -749,6 +752,11 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
         const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
         MOCK_LOAD.cancelled = false;
         MOCK_LOAD.active = true;
+        if (LOAD_FAILS) {
+          await wait(600);
+          MOCK_LOAD.active = false;
+          throw "无法加载模型：unknown model architecture: 'newarch3'";
+        }
         if (CURRENT) {
           ch?.onmessage?.({ phase: "eject", frac: 0 });
           await wait(400);
@@ -856,8 +864,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "image_output_dir":
       return "/Users/dev/Library/Application Support/com.chaty.desktop/images";
     case "image_data_url":
-      if (String(args?.path ?? "").startsWith("/mock/")) return mockPicture(String(args?.path));
-      return null;
+      return mockPicture(String(args?.path ?? ""));
     // A generation: prompt, a few denoising steps with sharpening previews,
     // decode, then the pictures — the whole progress UI, in the browser.
     case "image_generate": {
@@ -1089,6 +1096,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       })();
     }
     case "list_models":
+      if (NO_MODELS) return [];
       return [
         { name: MODEL.name, path: MODEL.path, sizeMb: MODEL.sizeMb, format: "gguf" },
         { name: "chaty-qwen3.5-4b-design-v3-Q4_K_M.gguf", path: "/models/chaty-4b.gguf", sizeMb: 2600, format: "gguf" },
@@ -1804,11 +1812,11 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       return (async () => {
         emit({ type: "started" });
         if (opened) emit({ type: "token", text: opened });
-        for (let done = 0; done <= total; done += 512) {
+        for (let done = 0; done <= total && !mockGenStop; done += 512) {
           emit({ type: "prefill", processed: Math.min(done, total), total });
           await new Promise((r) => setTimeout(r, fast ? 15 : 140));
         }
-        const pieceRe = wantsHeavy || wantsLongPage || wantsBigBad || wantsVeryBad ? /[\s\S]{1,24}/g : wantsRich && wantsFast ? /[\s\S]{1,12}/g : wantsLong || wantsRich || wantsPage ? /[\s\S]{1,3}/g : /.{1,6}/g;
+        const pieceRe = wantsHeavy || wantsLongPage || wantsBigBad || wantsVeryBad ? /[\s\S]{1,24}/g : wantsRich && wantsFast ? /[\s\S]{1,12}/g : wantsLong || wantsRich || wantsPage ? /[\s\S]{1,3}/g : /[\s\S]{1,6}/g;
         // Skip, as the engines take it: the thought is closed where it
         // stands and the reply goes on with its answer.
         let skipTo = -1;
@@ -1836,7 +1844,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
         }
         emit({
           type: "done",
-          stats: { promptTokens: total, completionTokens: 64, tokensPerSecond: 42.5, stopReason: "eos" },
+          stats: { promptTokens: total, completionTokens: 64, tokensPerSecond: 42.5, stopReason: mockGenStop ? "cancelled" : "eos" },
         });
       })();
     }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { BusyNote } from "./BusyNote";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
@@ -90,6 +91,8 @@ export function PodcastPanel({
   onLockChange: (locked: boolean) => void;
 }) {
   const { t, lang } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   const [phase, setPhase] = useState<Phase>("idle");
   const [transcript, setTranscript] = useState("");
   const [lines, setLines] = useState<Line[]>([]);
@@ -277,7 +280,7 @@ export function PodcastPanel({
 
   return createPortal(
     <div className="preview-overlay" onMouseDown={busy ? undefined : onClose}>
-      <div className="setup-modal podcast-modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="setup-modal podcast-modal" ref={box} tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
         <div className="setup-head">
           <div>
             <div className="setup-title"><IconMic size={18} /> {t("podcastTitle")}</div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { imeEnter } from "../lib/ime";
 
 import { useI18n } from "../lib/i18n";
+import { offerItems } from "../lib/contextItems";
 import { Icon } from "./Icon";
 import { IconEdit, IconPin, IconPinFilled } from "./icons";
 import { useConfirm } from "./ConfirmModal";
@@ -154,6 +155,20 @@ export function StudioSidebar<S extends StudioSessionItem>({
                 if (renamingId === s.id) return;
                 if (selectClick(sel, s.id, e)) return;
                 if (!busy) void studio.openSession(s.id);
+              }}
+              onContextMenu={(e) => {
+                if (sel.selecting || renamingId === s.id) return;
+                offerItems(e, [
+                  { label: t(s.pinned ? "unpinConv" : "pinConv"), action: () => void studio.togglePin(s).catch(console.error) },
+                  {
+                    label: t("renameConv"),
+                    action: () => {
+                      setRenamingId(s.id);
+                      setRenameDraft(s.title);
+                    },
+                  },
+                  { label: labels.deleteTitle, action: () => void del(s) },
+                ]);
               }}
             >
               {sel.selecting && <SelectCheck on={sel.selected.has(s.id)} />}

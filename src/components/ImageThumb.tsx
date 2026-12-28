@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { imageThumb } from "../lib/ipc";
+import { useI18n } from "../lib/i18n";
 
 /** Module-level thumbnail cache: path → data URL (survives re-renders). */
 const thumbCache = new Map<string, string>();
@@ -18,6 +19,7 @@ export function ImageThumb({
   onOpen?: () => void;
   className?: string;
 }) {
+  const { t } = useI18n();
   const [src, setSrc] = useState<string | null>(thumbCache.get(path) ?? null);
   useEffect(() => {
     let live = true;
@@ -44,8 +46,17 @@ export function ImageThumb({
     <span
       className={`${onOpen ? "img-thumb img-thumb-open" : "img-thumb"}${className ? ` ${className}` : ""}`}
       style={{ maxWidth: size, maxHeight: size }}
-      role={onOpen ? "button" : undefined}
-      onClick={onOpen}
+      {...(onOpen && {
+        role: "button",
+        tabIndex: 0,
+        "aria-label": t("viewPicture"),
+        onClick: onOpen,
+        onKeyDown: (e: KeyboardEvent) => {
+          if (e.key !== "Enter" && e.key !== " ") return;
+          e.preventDefault();
+          onOpen();
+        },
+      })}
     >
       {src ? <img src={src} alt="" /> : <span className="img-thumb-ph" />}
     </span>

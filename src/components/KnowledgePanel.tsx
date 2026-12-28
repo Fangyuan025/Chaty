@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { BusyNote } from "./BusyNote";
 import { createPortal } from "react-dom";
 import { open } from "../lib/dialog";
@@ -47,6 +48,8 @@ export function KnowledgePanel({
   dropRef?: MutableRefObject<((paths: string[]) => void) | null>;
 }) {
   const { t } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   const confirm = useConfirm();
   const [status, setStatus] = useState<RagStatus | null>(null);
   const [docs, setDocs] = useState<RagDoc[]>([]);
@@ -234,7 +237,7 @@ export function KnowledgePanel({
 
   return createPortal(
     <div className="preview-overlay" onMouseDown={onClose}>
-      <div className="setup-modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="setup-modal" ref={box} tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
         <div className="setup-head">
           <div>
             <div className="setup-title"><IconKb size={18} /> {t("kbTitle")}</div>

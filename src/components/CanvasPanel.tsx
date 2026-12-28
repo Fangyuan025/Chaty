@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { imeEnter } from "../lib/ime";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
@@ -531,6 +532,8 @@ export function CanvasPanel({
   onClose: () => void;
 }) {
   const { t, lang } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   const [instruction, setInstruction] = useState("");
   const [error, setError] = useState<CanvasError | null>(null);
   // How many DISTINCT errors this page generation produced (the banner shows
@@ -858,7 +861,7 @@ export function CanvasPanel({
 
   return createPortal(
     <div className={`canvas-overlay ${full ? "full" : ""}`}>
-      <div className="canvas">
+      <div className="canvas" ref={box} tabIndex={-1}>
         <div className="canvas-head" data-tauri-drag-region>
           <span className="canvas-title">{t("canvasTitle")}</span>
           <span className="canvas-ver-label">

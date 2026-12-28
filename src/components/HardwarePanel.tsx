@@ -45,6 +45,10 @@ export function HardwarePanel({
     };
   }, []);
 
+  // The GPU is named in its own row above; here only where the model's is
+  // another one.
+  const otherGpu = model?.gpuName && model.gpuName !== hw?.gpu?.name ? model.gpuName : null;
+
   const accel = () => {
     if (!model) return <span className="hw-accel off">{t("hwNoModel")}</span>;
     // The image engine places whole components, not layers: all of it on the
@@ -55,7 +59,7 @@ export function HardwarePanel({
       ) : (
         <span className="hw-accel on">
           {t("hwImageGpu")}
-          {model.gpuName ? <small> · {model.gpuName}</small> : null}
+          {otherGpu ? <small> · {otherGpu}</small> : null}
         </span>
       );
     }
@@ -65,7 +69,7 @@ export function HardwarePanel({
       ) : (
         <span className="hw-accel on">
           {t("hwImageGpu")}
-          {model.gpuName ? <small> · {model.gpuName}</small> : null}
+          {otherGpu ? <small> · {otherGpu}</small> : null}
         </span>
       );
     }
@@ -73,7 +77,7 @@ export function HardwarePanel({
       return (
         <span className="hw-accel on">
           {t("hwLayersOn", { a: model.gpuLayers, b: model.nLayer ?? "?" })}
-          {model.gpuName ? <small> · {model.gpuName}</small> : null}
+          {otherGpu ? <small> · {otherGpu}</small> : null}
         </span>
       );
     }

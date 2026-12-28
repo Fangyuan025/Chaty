@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { useExitTransition } from "../lib/useExit";
+import { useDialogFocus } from "../lib/focus";
 
 export interface ConfirmOptions {
   message: string;
@@ -63,6 +64,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const { mounted, closing } = useExitTransition(opts != null);
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box, opts != null && mounted);
   const lastOpts = useRef<ConfirmOptions | null>(null);
   if (opts) lastOpts.current = opts;
   const shown = opts ?? lastOpts.current;
@@ -71,7 +74,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     if (!opts) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") close(null);
-      else if (e.key === "Enter") close("ok");
+      // Held down, it is the Enter that asked.
+      else if (e.key === "Enter" && !e.repeat) close("ok");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -87,7 +91,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             className={`confirm-overlay ${closing ? "closing" : ""}`}
             onMouseDown={() => close(null)}
           >
-            <div className="confirm-modal" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="confirm-modal" ref={box} tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
               {shown.title && <div className="confirm-title">{shown.title}</div>}
               <div className="confirm-msg">{shown.message}</div>
               <div className="confirm-actions">

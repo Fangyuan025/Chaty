@@ -7,6 +7,7 @@ import { CAT_LABEL_KEY, flashSetting, searchSettings, settingsCatGroups } from "
 import { chatyFacts, chatyPrompt } from "../lib/chatyPrompt";
 import { startUpdateDownload, useUpdateDownload } from "../lib/updateDownload";
 import { useExitTransition } from "../lib/useExit";
+import { useDialogFocus } from "../lib/focus";
 import { Icon } from "./Icon";
 import {
   agentSetShell,
@@ -612,6 +613,7 @@ export function SettingsPanel({
 
   // Mounted through the exit animation; fully unmounted after.
   const { mounted, closing } = useExitTransition(open);
+  useDialogFocus(modalRef, open && mounted);
 
   // ---- Data-category statistics ----
   const [stats, setStats] = useState<StatsView | null>(null);
@@ -1055,7 +1057,7 @@ export function SettingsPanel({
   return createPortal(
     <>
     <div className={`settings-overlay ${closing ? "closing" : ""}`} onMouseDown={onClose}>
-      <div className="settings-modal" ref={modalRef} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="settings-modal" ref={modalRef} tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
         <aside className="settings-nav">
           <div className="settings-nav-title">{t("settingsTitle")}</div>
           <div className="settings-search">

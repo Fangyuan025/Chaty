@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { imeEnter } from "../lib/ime";
 import { createPortal } from "react-dom";
 import { useI18n, type TKey } from "../lib/i18n";
@@ -72,9 +73,13 @@ export function CommandPalette({
     if (!open) return;
     setQuery("");
     setActive(0);
-    const id = requestAnimationFrame(() => inputRef.current?.focus());
-    return () => cancelAnimationFrame(id);
   }, [open]);
+
+  // Stay mounted briefly after close so the exit animation can play.
+  const { mounted, closing } = useExitTransition(open);
+  // As the field is put in, not a frame after it was asked for: it was not
+  // always there by then, and what was typed next went nowhere.
+  useDialogFocus(inputRef, open && mounted);
 
   /** In display order, group by group. */
   const filtered = useMemo(() => {
@@ -113,8 +118,6 @@ export function CommandPalette({
     activeRef.current?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
-  // Stay mounted briefly after close so the exit animation can play.
-  const { mounted, closing } = useExitTransition(open);
   if (!mounted) return null;
 
   const run = (c?: Command) => {

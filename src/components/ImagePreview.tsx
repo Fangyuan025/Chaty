@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { imageDataUrl, saveImageAs } from "../lib/ipc";
@@ -21,7 +22,11 @@ export function ImagePreview({
   // it is ready, at its size: it opened as a spinner and then grew to the
   // picture's height, both ways from the middle, which read as a jolt.
   const [img, setImg] = useState<{ src: string; w: number; h: number } | "failed" | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   const [saved, setSaved] = useState(false);
+  /** Across the viewer's width, as the user last clicked it. */
+  const [across, setAcross] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
     // Full-resolution (crisp) — not a downscaled thumbnail.
@@ -55,6 +60,12 @@ export function ImagePreview({
       console.error(e);
     }
   };
+  // Shown whole; a click shows it across the viewer's width, to scroll. One as
+  // long as a page's screenshot starts that way: whole, nothing in it reads.
+  const shown = img && img !== "failed" ? img : null;
+  const acrossHeight = shown ? shown.h * Math.min(1, (Math.min(1100, 0.92 * window.innerWidth) - 30) / shown.w) : 0;
+  const tooTall = acrossHeight > Math.min(0.9 * window.innerHeight, window.innerHeight - 104) - 81;
+  const wide = across ?? (!!shown && shown.h > 2.4 * shown.w);
   if (img === null) {
     return createPortal(
       <div className="preview-overlay" onMouseDown={onClose}>
@@ -65,7 +76,7 @@ export function ImagePreview({
   }
   return createPortal(
     <div className="preview-overlay" onMouseDown={onClose}>
-      <div className="cm-preview" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="cm-preview" ref={box} tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
         <div className="cm-preview-bar">
           <span className="cm-preview-title">{title ?? t("cmScreenshot")}</span>
           <button className="cm-preview-btn" onClick={() => void save()}>
@@ -80,7 +91,14 @@ export function ImagePreview({
           {img === "failed" ? (
             <span className="muted">{t("imagePreviewFailed")}</span>
           ) : (
-            <img src={img.src} width={img.w} height={img.h} alt="" />
+            <img
+              src={img.src}
+              width={img.w}
+              height={img.h}
+              alt=""
+              className={tooTall ? (wide ? "is-wide" : "is-whole") : undefined}
+              onClick={tooTall ? () => setAcross(!wide) : undefined}
+            />
           )}
         </div>
       </div>

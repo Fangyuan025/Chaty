@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "../lib/modKey";
 import { imeEnter } from "../lib/ime";
+import { answers, dialogOpen, toComposer } from "../lib/focus";
 import { createPortal, flushSync } from "react-dom";
 import { RECENCY_LABEL, recencyGroups } from "../lib/recency";
 import { ImagePreview } from "./ImagePreview";
@@ -86,6 +87,7 @@ import {
 } from "../lib/ipc";
 import { buildCodeTrace } from "../lib/codeTrace";
 import {
+  primeCode,
   AgentSignal,
   argContent,
   argEdits,
@@ -107,12 +109,12 @@ import { allowKeyFor, historyOf, loadProjectDoc, rungOf, toolSummary, type CodeM
 import { PERM_MODES, isFileEdit, isPermMode, permVerdict, type PermMode } from "../lib/permMode";
 import { syncMcpServers } from "../lib/mcp";
 import { localSave } from "../lib/localSave";
-import { loadSkills } from "../lib/skillFiles";
+import { loadSkills, type SkillFile } from "../lib/skillFiles";
 import { loadMemoryIndex, sessionMemoryIndex } from "../lib/memoryFiles";
 import { homeDir } from "@tauri-apps/api/path";
 import { fmtBytes } from "../lib/fmt";
 import { JumpBottom } from "./JumpBottom";
-import { PrefillRing } from "./PrefillRing";
+import { PrefillRing, usePrefill } from "./PrefillRing";
 import { DiffStat } from "./DiffStat";
 import { prefillPct } from "../lib/prefill";
 import { ContextRing } from "./ContextRing";
@@ -1260,7 +1262,8 @@ export function CodeMode({
   const autoRunReadOnlyRef = useRef(autoRunReadOnly);
   autoRunReadOnlyRef.current = autoRunReadOnly;
   /** Prompt-processing progress (0..1) for the current step, null = not prefilling. */
-  const [prefill, setPrefill] = useState<number | null>(null);
+  const [reading, setPrefill] = useState<number | null>(null);
+  const prefill = usePrefill(reading);
 
   /** What the mode makes of a call, with this session's allowances. */
   const verdictFor = useCallback(
@@ -1560,9 +1563,36 @@ export function CodeMode({
   // Keyboard shortcuts: approval Enter/Esc, ask-user number keys, Esc to stop.
   // Only on the running session's own screen: reading another, Enter in its
   // box must not answer a question you cannot see, nor Esc stop a turn there.
+  // Before the message box has the key: its Enter queues what is typed there,
+  // and both were done. And an answer is one to a question seen (`answers`).
+  const asked = !!(sudoAsk || dirAsk || approval || ask);
+  const askedAt = useRef(0);
+  useLayoutEffect(() => {
+    if (asked) askedAt.current = performance.now();
+  }, [asked]);
   useEffect(() => {
-    if (!active || (running && runSid !== null && runSid !== sid)) return;
+    if (!active || !asked || (running && runSid !== null && runSid !== sid)) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || dialogOpen()) return;
+      const digit = /^[1-9]$/.test(e.key);
+      if (e.key !== "Enter" && e.key !== "Escape" && !digit) return;
+      const at = e.target as HTMLElement | null;
+      const inCard = !!at?.closest?.(".cm-approve-backdrop");
+      const field = at?.closest?.<HTMLInputElement>("input, textarea, select, [contenteditable]");
+      const box = !!field?.matches("[data-composer]");
+      // Another field's key is that field's: a session renamed, a search.
+      if (field && !box && !(inCard && e.key === "Escape")) return;
+      if (e.key !== "Escape") {
+        if (inCard && !digit) return; // the button it is on
+        const draft = box && !!field?.value.trim();
+        if (digit && draft) return;
+        // Longer over a message half written, whose Enter would send it.
+        if (!answers(e, askedAt.current + (draft ? 900 : 0))) return;
+      }
+      answerKey(e);
+      if (e.defaultPrevented) e.stopPropagation();
+    };
+    const answerKey = (e: KeyboardEvent) => {
       if (sudoAsk) {
         // High-risk: require an explicit click to allow; Esc denies.
         if (e.key === "Escape") { e.preventDefault(); sudoAsk.resolve({ ok: false }); setSudoAsk(null); setSudoPw(""); }
@@ -1580,21 +1610,33 @@ export function CodeMode({
       }
       if (ask) {
         if (e.key === "Escape") { e.preventDefault(); stop(); return; } // never trap the user
-        if ((e.target as HTMLElement | null)?.tagName === "INPUT") return; // typing a custom answer
         const n = Number(e.key);
         if (Number.isInteger(n) && n >= 1 && n <= ask.options.length) {
           e.preventDefault();
           ask.resolve(ask.options[n - 1]);
           setAsk(null);
         }
-        return;
       }
-      if (running && e.key === "Escape") stop();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, asked, approval, ask, dirAsk, sudoAsk, running, runSid, sid]);
+  useEffect(() => {
+    if (!active || asked || !running || (runSid !== null && runSid !== sid)) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") stop();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, approval, ask, dirAsk, sudoAsk, running, runSid, sid]);
+  }, [active, asked, running, runSid, sid]);
+
+  // A session opened is ready to be typed in.
+  const canType = !!model && !!workspace;
+  useEffect(() => {
+    if (active && canType) toComposer();
+  }, [active, canType, sid]);
 
   /** Model-generated session titles by session id — once one exists it wins
    *  over the first-message fallback on every later persist. */
@@ -1679,6 +1721,49 @@ export function CodeMode({
   );
 
 
+  /** Skills: official + ~/.chaty/skills + <workspace>/.chaty/skills. Re-read
+   *  each turn so a skill the user just wrote is live immediately. A missing
+   *  home dir (or a glob that can't reach it) just means no global skills. */
+  async function skillsNow(): Promise<SkillFile[]> {
+    const home = await homeDir().catch(() => undefined);
+    return loadSkills(agentGlob, (fp) => agentReadFile(fp), home ? home.replace(/[/\\]$/, "") : undefined).catch(() => []);
+  }
+
+  // The words every session begins with, read by the engine ahead of the
+  // next one: once per model load and way of asking, when nothing runs.
+  const primedCode = useRef<{ model: ModelInfo; keys: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!active || !workspace || !model || model.kind === "image" || model.kind === "music" || running || engineHeld) return;
+    const ask = {
+      thinkMode: runThink,
+      supportsThinking: model.supportsThinking,
+      thinkSwitch: model.thinkSwitch,
+      effort: nativeEffort && runThink !== "off" ? rung : undefined,
+      visionReady: model.visionReady,
+      browserTextMode: !model.visionReady,
+      toolFormat: resolveToolFormat(toolFormat, model.toolFormat, toolFallback),
+    };
+    if (primedCode.current?.model !== model) primedCode.current = { model, keys: new Set() };
+    const { keys } = primedCode.current;
+    let gone = false;
+    const wait = setTimeout(async () => {
+      const skills = await skillsNow();
+      const key = JSON.stringify([lang, ask, memoryEnabled, skills.map((s) => s.name)]);
+      if (gone || keys.has(key)) return;
+      keys.add(key);
+      void primeCode(agentLang(lang) === "zh", {
+        ...ask,
+        skills,
+        memoryIndex: memoryEnabled ? "" : undefined,
+        sessionId: "next",
+      });
+    }, 400);
+    return () => {
+      gone = true;
+      clearTimeout(wait);
+    };
+  }, [active, workspace, model, running, engineHeld, runThink, nativeEffort, rung, toolFormat, toolFallback, lang, memoryEnabled]);
+
   /** Ask the model for a concise session title after the first turn —
    *  mirrors the chat side's makeTitle (no-think, low temperature). */
   async function makeSessionTitle(id: string, firstMsg: string, pictures = 0) {
@@ -1707,8 +1792,7 @@ export function CodeMode({
             topP: 0.9,
             maxTokens: 512,
             think: model.supportsThinking && !model.thinkSwitch ? false : undefined,
-            // The title's own cache: the system prompt every session shares
-            // stays warm for the session's first turn.
+            // The title's own cache: the session's stays as its turn left it.
             scratch: true,
           },
         },
@@ -2341,20 +2425,12 @@ export function CodeMode({
     // so the user can rewind to "before this message".
     const checkpointId = await agentCheckpointBegin().catch(() => undefined);
     const projectDoc = await loadProjectDoc();
-    // Skills: official + ~/.chaty/skills + <workspace>/.chaty/skills. Re-read
-    // each turn so a skill the user just wrote is live immediately. A missing
-    // home dir (or a glob that can't reach it) just means no global skills.
-    const home = await homeDir().catch(() => undefined);
     const memoryIndex = memoryEnabled
       ? await sessionMemoryIndex(memoryPinsRef.current, bodyRef.current.sid, () =>
           loadMemoryIndex({ readFile: (fp) => agentReadFile(fp) }).catch(() => ""),
         )
       : undefined;
-    const skills = await loadSkills(
-      agentGlob,
-      (fp) => agentReadFile(fp),
-      home ? home.replace(/[/\\]$/, "") : undefined,
-    ).catch(() => []);
+    const skills = await skillsNow();
     const visionImgs = codeAttachments.flatMap((a) =>
       a.kind === "vision" && a.path ? [a.path] : (a.images ?? []),
     );
@@ -2469,12 +2545,6 @@ export function CodeMode({
     setCodeAttachments([]);
     setRefSessions([]);
     const modelInput = [refCtx, attachCtx, text].filter(Boolean).join("\n\n");
-    // A fresh session's title, asked for BEFORE its first turn. The engine keeps
-    // one cache, and a title is a prompt of its own: asked after the turn, as it
-    // used to be, it replaced everything the first turn had built, and the
-    // second turn re-read the whole of it — the one turn boundary in a session
-    // that never resumed. Before the first turn there is nothing yet to lose.
-    if (isFirstTurn) await makeSessionTitle(turnSid, text, visionImgs.length);
     await runAgentTurn(modelInput, history, workspace, agentLang(lang), {
       thinkMode: runThink,
       // Consumed once: this turn resumes the escape, the one after it starts clean.
@@ -2758,6 +2828,12 @@ export function CodeMode({
         });
       } else persist(box.msgs, box.ws, turnSid);
     }
+
+    // A fresh session is named once its first turn is over, on a cache of the
+    // engine's own (`scratch`), as a chat is. Named before it, as it was while
+    // the engine had one cache for everything, the first word waited for the
+    // title to be thought up.
+    if (isFirstTurn && !gone) void makeSessionTitle(turnSid, text, visionImgs.length);
 
     if (queued) {
       if (onScreen) {
@@ -3327,6 +3403,11 @@ export function CodeMode({
                       {copyButton(m)}
                     </div>
                   )}
+                  {/* A turn stopped before it said or did anything says so. */}
+                  {!(runningHere && m === msgs[msgs.length - 1]) &&
+                    !m.text && !m.thinking && !m.liveThinking && !m.steps.length && !m.plan?.length && !m.said?.length && (
+                      <div className="reply-stopped">{t("replyStopped")}</div>
+                    )}
                   {m.changes && m.changes.length > 0 && (
                     <TurnChangesCard
                       changes={m.changes}
@@ -3542,6 +3623,7 @@ export function CodeMode({
             )}
             <textarea
               ref={inputRef}
+              data-composer
               className="cm-input"
               onPaste={(e) => {
                 void pastedFile(e)

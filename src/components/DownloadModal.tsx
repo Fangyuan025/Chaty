@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { dlCancel, dlDismiss, useDownloads, type DlTask } from "../lib/downloads";
 import { runStoreDownload, storeNeedBytes, storeTaskId } from "../lib/storeDownload";
 import { Exit } from "./Exit";
@@ -141,6 +142,8 @@ export function DownloadModal({
   initialFile?: string;
 }) {
   const { t } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   // -- browse state --
   const [query, setQuery] = useState("");
   const [format, setFormat] = useState<"gguf" | "mlx">("gguf");
@@ -297,7 +300,7 @@ export function DownloadModal({
   return (
     <>
       <div className="dl-backdrop" onClick={onClose} style={{ zIndex: 90 }} />
-      <div className="dl-modal store-modal">
+      <div className="dl-modal store-modal" ref={box} tabIndex={-1}>
         <div className="dl-head">
           <span className="dl-title">{t("dlTitle")}</span>
           {/* Closing leaves downloads going: they are the app's, and show

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
@@ -21,6 +22,8 @@ export function DiagramViewer({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   const stage = useRef<HTMLDivElement>(null);
   const art = useRef<HTMLDivElement>(null);
   /** The drawing's own size, from its viewBox. */
@@ -157,7 +160,7 @@ export function DiagramViewer({
   };
 
   return createPortal(
-    <div className="dv-overlay" role="dialog" aria-label={t("diagramViewer")}>
+    <div className="dv-overlay" ref={box} tabIndex={-1} role="dialog" aria-label={t("diagramViewer")}>
       <div
         ref={stage}
         className={`dv-stage ${drag.current ? "dragging" : ""}`}

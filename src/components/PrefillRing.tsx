@@ -1,4 +1,21 @@
+import { useEffect, useState } from "react";
 import { prefillPct } from "../lib/prefill";
+
+/** How far the read is, once it has gone on long enough to be worth showing:
+ *  a short one was over as its ring appeared, a flicker before each reply. */
+export function usePrefill(frac: number | null | undefined): number | null {
+  const reading = frac != null;
+  const [lasting, setLasting] = useState(false);
+  useEffect(() => {
+    if (!reading) return;
+    const wait = setTimeout(() => setLasting(true), 350);
+    return () => {
+      clearTimeout(wait);
+      setLasting(false);
+    };
+  }, [reading]);
+  return lasting && reading ? frac : null;
+}
 
 /** Circular prompt-processing progress: a small ring that fills 0→100% while a
  *  long prompt is prefilling (the silent gap before tokens stream), plus the

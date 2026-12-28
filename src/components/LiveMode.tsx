@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useDialogFocus } from "../lib/focus";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
@@ -89,6 +90,8 @@ export function LiveMode({
   chineseVoice: boolean;
 }) {
   const { t } = useI18n();
+  const box = useRef<HTMLDivElement>(null);
+  useDialogFocus(box);
   const [status, setStatus] = useState<Status>("listening");
   const [caption, setCaption] = useState("");
   const [error, setError] = useState("");
@@ -476,7 +479,7 @@ export function LiveMode({
     status === "listening" ? t("liveListening") : status === "thinking" ? t("liveThinking") : t("liveSpeaking");
 
   return createPortal(
-    <div className={`live-overlay live-${status}`}>
+    <div className={`live-overlay live-${status}`} ref={box} tabIndex={-1}>
       <canvas ref={canvasRef} className="live-glow" aria-hidden="true" />
       <div className="live-top">
         <span className="live-label">{t("liveStart")}</span>

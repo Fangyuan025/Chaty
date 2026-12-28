@@ -389,9 +389,14 @@ export function ImageStudio({
     return watchContentHeight(el, row, 200);
   }, [studio.prompt]);
 
+  // An empty studio rests at its top, as the music one does.
+  const emptyRef = useRef(false);
+  emptyRef.current = rounds.length === 0 && !shownRun;
   const toBottom = useCallback((smooth: boolean) => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : ("instant" as ScrollBehavior) });
+    if (!el) return;
+    const top = emptyRef.current ? 0 : el.scrollHeight;
+    el.scrollTo({ top, behavior: smooth ? "smooth" : ("instant" as ScrollBehavior) });
   }, []);
 
   // A session opens at its end, as a conversation does.
@@ -685,6 +690,7 @@ export function ImageStudio({
           </button>
           <textarea
             ref={inputRef}
+            data-composer
             value={studio.prompt}
             onChange={(e) => studio.setPrompt(e.target.value)}
             onKeyDown={onKeyDown}

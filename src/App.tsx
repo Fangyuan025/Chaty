@@ -7,6 +7,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { attachmentName, pastedFile } from "./lib/paste";
 import { liveRate } from "./lib/liveRate";
+import { useMedia } from "./lib/useMedia";
+import { keepComposer, noteTyping, toComposer } from "./lib/focus";
 import { ConvOutline, type OutlineItem } from "./components/ConvOutline";
 import { SUGGEST_KIND_KEY, drawSuggestions } from "./lib/suggestions";
 import VersionNav from "./components/VersionNav";
@@ -166,6 +168,8 @@ import {
   type SearchResult,
   type StreamEvent,
   type UpdateInfo,
+  primeOpening,
+  utf8Length,
 } from "./lib/ipc";
 import { turnMessage } from "./lib/turnPrompt";
 import "./App.css";
@@ -195,6 +199,8 @@ interface UiMessage extends ChatMessage {
    *  so every later prompt repeats the turn exactly as the cache holds it —
    *  after the conversation is opened again as well. */
   modelContent?: string;
+  /** A reply stopped before its first word. On screen only: it is not saved. */
+  stoppedEmpty?: boolean;
 }
 
 // Host OS, resolved once at startup. Drives native window chrome on macOS
@@ -941,6 +947,32 @@ export default function App() {
    *  not to think, whatever the switch was left at for the others — which
    *  keeps its own setting for when one of them is loaded again. */
   const thinkOn = thinkEnabled || !!model?.thinkOnly;
+  // The app as it starts, a conversation opened, a mode turned to, a model
+  // picked: ready to be typed in.
+  useEffect(() => {
+    if (!showModelMenu) toComposer();
+  }, [conversationId, appMode, studioMode, showModelMenu]);
+  useEffect(() => {
+    window.addEventListener("mousedown", keepComposer, true);
+    window.addEventListener("keydown", noteTyping, true);
+    return () => {
+      window.removeEventListener("mousedown", keepComposer, true);
+      window.removeEventListener("keydown", noteTyping, true);
+    };
+  }, []);
+  /** No room in the input for the hint about its keys. */
+  const narrow = useMedia("(max-width: 800px)");
+
+  /** How the engine is asked for thinking. Switch-less reasoning models are
+   *  driven through its flag; the native rung goes only to a model whose
+   *  template declares the ladder, and only while it reasons. */
+  const askThinking = useMemo(
+    () => ({
+      think: model?.supportsThinking && !model.thinkSwitch ? thinkOn : undefined,
+      effort: thinkOn && model?.effortLevels?.includes(effortRung) ? effortRung : undefined,
+    }),
+    [model, thinkOn, effortRung],
+  );
 
   const [webDesign, setWebDesign] = useState(() => {
     try {
@@ -1725,6 +1757,14 @@ export default function App() {
       showJumpRef.current = false;
       setShowJump(false);
     }
+    // The welcome page is read from its top: in a small window it is longer
+    // than the view, and opened at its end, its greeting under the bar.
+    if (messages.length === 0) {
+      followRef.current = false;
+      pinnedTop.current = -1;
+      if (structural) el.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
     // Another conversation opens at its end. The transcript scrolls smoothly
     // (CSS), which turned opening a long one into a ride from its first message
     // to its last every time (issue #18).
@@ -2075,6 +2115,33 @@ export default function App() {
    *  reasoning. `undefined` for everything else (no effect). */
   const noThinkFlag = (): boolean | undefined =>
     model?.supportsThinking && !model.thinkSwitch ? false : undefined;
+
+  /** What a chat's system message begins with, the same for every new one:
+   *  Chaty's own words, web design's while it is on, the user's own. A
+   *  document attached, or a summary of older turns, comes after. */
+  async function chatOpening(earlier: string[] = []): Promise<string> {
+    const own = settings.chatyPrompt && model ? chatyPrompt(await chatyFacts(model, agentLang(lang), earlier)) : "";
+    return [own, webDesign ? WEBDESIGN_PROMPT : "", settings.systemPrompt.trim()].filter(Boolean).join("\n\n");
+  }
+
+  // Read by the engine ahead of the next chat, once per model load and way of
+  // asking, while nothing runs: its first word then waits for the question
+  // alone. Code does the same for its sessions.
+  const primedChat = useRef<{ model: ModelInfo; keys: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!model || studioMode || engineBusy || appMode !== "chat") return;
+    if (primedChat.current?.model !== model) primedChat.current = { model, keys: new Set() };
+    const { keys } = primedChat.current;
+    // After a pause: the user's own prompt is typed a letter at a time.
+    const wait = setTimeout(async () => {
+      const text = await chatOpening();
+      const key = JSON.stringify([text, askThinking]);
+      if (keys.has(key) || !text) return;
+      keys.add(key);
+      void primeOpening(text, askThinking);
+    }, 400);
+    return () => clearTimeout(wait);
+  }, [model, studioMode, engineBusy, appMode, askThinking, webDesign, settings.chatyPrompt, settings.systemPrompt, lang]);
 
   /** Ask the model for a concise title for a freshly created conversation. */
   async function makeTitle(convId: string, firstMsg: string, pictures = 0) {
@@ -3503,20 +3570,12 @@ ${pdf ? ready : ""}
     //    empty <think></think> block via the `think` param below.
     // Web search no longer switches thinking off: the two used to exclude each
     // other, and issue #14 asked for a searched answer the model reasons over.
+    const { think: thinkParam, effort: effortParam } = askThinking;
     const wantNoThink = !thinkOn;
     if (modelHistory.length > 0 && model?.thinkSwitch && wantNoThink) {
       const last = modelHistory[modelHistory.length - 1];
       last.content = `${last.content}\n/no_think`;
     }
-    // For switch-less reasoning models, drive thinking through the backend flag.
-    const thinkParam =
-      model?.supportsThinking && !model.thinkSwitch ? !wantNoThink : undefined;
-    // Native effort rung: only for models whose template declares the ladder,
-    // and only when they are actually reasoning.
-    const levels = model?.effortLevels ?? [];
-    const effortParam =
-      levels.length > 0 && !wantNoThink && levels.includes(effortRung) ? effortRung : undefined;
-
     // Only tell the model today's date when the question is actually time-related,
     // otherwise short prompts can trigger the model to recite the date.
     const needsDate =
@@ -3525,15 +3584,12 @@ ${pdf ? ready : ""}
         text,
       );
 
-    const sys = settings.systemPrompt.trim();
     // Chaty's own words to the model open the message, before the user's:
     // the same every turn of a load, so they never cost a re-read.
     // A conversation can pass through several models: the one answering now
     // is told which others wrote replies above its own.
-    const appPrompt =
-      settings.chatyPrompt && model
-        ? chatyPrompt(await chatyFacts(model, agentLang(lang), earlierModels(prior, writer ?? "")))
-        : "";
+    const earlier = earlierModels(prior, writer ?? "");
+    const opening = await chatOpening(earlier);
     // ONE system message, always. Qwen3.5/3.6 chat templates assert the
     // system turn is single and first — stacking fragments as separate
     // system messages threw TemplateException("System message must be at
@@ -3552,9 +3608,7 @@ ${pdf ? ready : ""}
     // transcript afterwards, which is the more honest arrangement: the answer
     // that cited them keeps its sources instead of standing alone.
     const sysParts = [
-      ...(appPrompt ? [appPrompt] : []),
-      ...(webDesign ? [WEBDESIGN_PROMPT] : []),
-      ...(sys ? [sys] : []),
+      ...(opening ? [opening] : []),
       ...(attachment && attachment.kind !== "vision"
         ? [t("attachInstruction", { name: attachment.name }) + attachment.text.slice(0, 9000)]
         : []),
@@ -3688,6 +3742,9 @@ ${pdf ? ready : ""}
             stop: parseStops(settings.stop),
             think: thinkParam,
             effort: effortParam,
+            // What a new chat begins with too — not where this one names the
+            // models before it.
+            opening: opening && !earlier.length ? utf8Length(opening) : undefined,
             // The think limit and floor only mean something while the model
             // thinks, and only one of them is ever set (Settings keeps it so;
             // the floor wins should an old file say both).
@@ -3713,6 +3770,10 @@ ${pdf ? ready : ""}
             if (shownConvRef.current === convId) {
               prefilling = true;
               ringDone = false;
+              // The opened thought came as a token before the read: it is
+              // not one of the reply's yet to be counted on the line.
+              liveTokens = 0;
+              setLiveStats(null);
               setPrefill(ev.total > 0 ? ev.processed / ev.total : 0);
             }
           } else if (ev.type === "done") {
@@ -3758,6 +3819,9 @@ ${pdf ? ready : ""}
         rafId = null;
       }
       setPrefill(null);
+      // Stopped with a thought opened and nothing in it: nothing was said.
+      const stoppedHere = turnStop.stopped || final.stats?.stopReason === "cancelled";
+      if (stoppedHere && !answerOnly(acc.text).trim() && !turnReasoning(acc.text).trim()) acc.text = "";
       renderMsg();
       // Over, however it ended: the line goes back to the reply's own numbers.
       if (shownConvRef.current === convId) setLiveStats(null);
@@ -3782,6 +3846,9 @@ ${pdf ? ready : ""}
             : "emptyThoughtOnly";
         acc.text += (acc.text ? "\n\n" : "") + t(key);
         renderMsg();
+      }
+      if (stoppedHere && !acc.text.trim()) {
+        setMessages((cur) => cur.map((m) => (m.id === asstId ? { ...m, stoppedEmpty: true } : m)));
       }
       setBusy(false);
       setStreamingId(null);
@@ -3824,7 +3891,7 @@ ${pdf ? ready : ""}
    *  succession both used to get past it. */
   const sendingRef = useRef(false);
   /** The latest send, for the development autorun (debugProbe) — a handler
-   *  captured at mount would see no model and open the folder picker. */
+   *  captured at mount would see no model and open the model menu. */
   const autorunSend = useRef<(text: string) => void>(() => {});
   autorunSend.current = (text: string) => {
     if (model) void handleSend(text);
@@ -3832,7 +3899,7 @@ ${pdf ? ready : ""}
   async function handleSend(override?: string) {
     const text = (override ?? input).trim();
     // A load holds the engine as a turn does: nothing is sent until the
-    // model is in (with none loaded yet, sending used to open the picker).
+    // model is in.
     if (!text || busy || loadingModel || sendingRef.current || codeRunRef.current) return;
     // Slash command: `/webdesign` toggles web-design mode (no message sent).
     if (!override && /^\/webdesign\s*$/i.test(text)) {
@@ -3840,8 +3907,11 @@ ${pdf ? ready : ""}
       setInput("");
       return;
     }
+    // Nothing to answer yet: the models there are, to pick from. (It was the
+    // system's folder picker, out of nowhere.)
     if (!model) {
-      await handleLoadFolder();
+      void refreshModels();
+      setShowModelMenu(true);
       return;
     }
 
@@ -4619,8 +4689,21 @@ ${pdf ? ready : ""}
                 </button>
               </div>
             ) : (
-              messages.map((m, i) =>
-                m.role === "assistant" ? (
+              messages.map((m, i) => {
+                const regen = m.role === "assistant" && (
+                  <button
+                    className="user-edit"
+                    title={t("regenTitle")}
+                    aria-label={t("regenerate")}
+                    onClick={() => regenerate(i)}
+                    disabled={busy || !!codeAct.run}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4v5h-5" />
+                    </svg>
+                  </button>
+                );
+                return m.role === "assistant" ? (
                   <div key={m.id} className="msg assistant" data-mid={m.id}>
                     <AssistantMessage
                       content={m.content}
@@ -4632,6 +4715,14 @@ ${pdf ? ready : ""}
                       sources={m.sources}
                       onSkipThink={streamingId === m.id ? skipThought : undefined}
                     />
+                    {/* It says so, with the way to ask again beside it, where
+                        there was only an empty line. */}
+                    {m.stoppedEmpty && (
+                      <div className="reply-stopped">
+                        {t("replyStopped")}
+                        {regen}
+                      </div>
+                    )}
                     {m.sources && m.sources.length > 0 && <Sources sources={m.sources} />}
                     <div className="msg-foot">
                     {(() => {
@@ -4644,17 +4735,7 @@ ${pdf ? ready : ""}
                       <div className="msg-actions">
                         {/* Drawn as the question's are, the copy turning to a tick. */}
                         <UserCopy content={() => stripThink(m.content)} title={t("copyTitle")} />
-                        <button
-                          className="user-edit"
-                          title={t("regenTitle")}
-                          aria-label={t("regenerate")}
-                          onClick={() => regenerate(i)}
-                          disabled={busy || !!codeAct.run}
-                        >
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4v5h-5" />
-                          </svg>
-                        </button>
+                        {regen}
                         <button
                           className="user-edit"
                           title={t("forkTitle")}
@@ -4688,7 +4769,7 @@ ${pdf ? ready : ""}
                       </div>
                     )}
                     {/* Once it is written, like the actions beside it. */}
-                    {m.model && streamingId !== m.id && (
+                    {m.model && streamingId !== m.id && !m.stoppedEmpty && (
                       <span className="msg-model" title={m.model}>
                         {m.model}
                       </span>
@@ -4773,8 +4854,8 @@ ${pdf ? ready : ""}
                       </>
                     )}
                   </div>
-                ),
-              )
+                );
+              })
             )}
             </BeforeCommit>
           </main>
@@ -5234,6 +5315,7 @@ ${pdf ? ready : ""}
               </div>
               <textarea
                 ref={inputRef}
+                data-composer
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={onKeyDown}
@@ -5251,9 +5333,11 @@ ${pdf ? ready : ""}
                       ? t("inputPhDesign")
                       : webEnabled
                         ? t("inputPhWeb")
-                        : settings.sendKey === "modEnter"
-                          ? t("inputPhMod", { mod: MOD })
-                          : t("inputPh")
+                        : narrow
+                          ? t("inputPhShort")
+                          : settings.sendKey === "modEnter"
+                            ? t("inputPhMod", { mod: MOD })
+                            : t("inputPh")
                 }
                 rows={1}
               />

@@ -18,9 +18,9 @@
 
   /* ---- text ---- */
   --text: #eceae6;
-  --text-dim: #a5a199;
-  --faint: #716d65;
-  --text-faint: #716d65;
+  --text-dim: #aaa69e;
+  --faint: #8f8b83;
+  --text-faint: #8f8b83;
   --scroll-thumb: #4a4a4a;
   --scroll-thumb-hover: #5a5a5a;
 
@@ -142,9 +142,9 @@
   --border: rgba(60, 50, 35, 0.1);
   --border-strong: rgba(60, 50, 35, 0.2);
   --text: #23211c;
-  --text-dim: #6b675f;
-  --faint: #9c978e;
-  --text-faint: #9c978e;
+  --text-dim: #5f5b53;
+  --faint: #746f66;
+  --text-faint: #746f66;
   --scroll-thumb: #c9c5be;
   --scroll-thumb-hover: #b5b1a9;
   --accent: #357557;
@@ -178,9 +178,9 @@
     --border: rgba(60, 50, 35, 0.1);
     --border-strong: rgba(60, 50, 35, 0.2);
     --text: #23211c;
-    --text-dim: #6b675f;
-    --faint: #9c978e;
-    --text-faint: #9c978e;
+    --text-dim: #5f5b53;
+    --faint: #746f66;
+    --text-faint: #746f66;
     --scroll-thumb: #c9c5be;
     --scroll-thumb-hover: #b5b1a9;
     --accent: #357557;
@@ -219,9 +219,9 @@
   --border: rgba(255, 255, 255, 0.07);
   --border-strong: rgba(255, 255, 255, 0.14);
   --text: #edeef0;
-  --text-dim: #8a9099;
-  --faint: #5d636b;
-  --text-faint: #5d636b;
+  --text-dim: #959ba4;
+  --faint: #7b8189;
+  --text-faint: #7b8189;
   --scroll-thumb: #3d4249;
   --scroll-thumb-hover: #4d535c;
   /* The same juniper as the warm palette, tuned for the colder ground — the
@@ -250,9 +250,9 @@
     --border: rgba(60, 50, 35, 0.1);
     --border-strong: rgba(60, 50, 35, 0.2);
     --text: #23211c;
-    --text-dim: #6b675f;
-    --faint: #9c978e;
-    --text-faint: #9c978e;
+    --text-dim: #5f5b53;
+    --faint: #746f66;
+    --text-faint: #746f66;
     --scroll-thumb: #c9c5be;
     --scroll-thumb-hover: #b5b1a9;
     --accent: #357557;
@@ -281,9 +281,9 @@
   --border: rgba(62, 50, 26, 0.12);
   --border-strong: rgba(62, 50, 26, 0.22);
   --text: #2b261d;
-  --text-dim: #6e6656;
-  --faint: #a2987f;
-  --text-faint: #a2987f;
+  --text-dim: #5f5747;
+  --faint: #716956;
+  --text-faint: #716956;
   --scroll-thumb: #c6bca6;
   --scroll-thumb-hover: #b3a88f;
 }
@@ -297,9 +297,9 @@
     --border: rgba(62, 50, 26, 0.12);
     --border-strong: rgba(62, 50, 26, 0.22);
     --text: #2b261d;
-    --text-dim: #6e6656;
-    --faint: #a2987f;
-    --text-faint: #a2987f;
+    --text-dim: #5f5747;
+    --faint: #716956;
+    --text-faint: #716956;
     --scroll-thumb: #c6bca6;
     --scroll-thumb-hover: #b3a88f;
   }
@@ -317,6 +317,10 @@
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+/* A dialog holding the keyboard for what is in it is not itself a control. */
+[tabindex="-1"]:focus-visible {
+  outline: none;
 }
 
 /* Icons inside buttons/labels sit on the text baseline by default and look
@@ -1722,6 +1726,42 @@ body.resizing-x {
 .suggestion:nth-child(2) { animation-delay: 150ms; }
 .suggestion:nth-child(3) { animation-delay: 190ms; }
 .suggestion:nth-child(4) { animation-delay: 230ms; }
+/* A short window: the greeting, the ideas and the input, without scrolling. */
+@media (max-height: 720px) {
+  .empty,
+  .empty.is-empty {
+    margin-top: 7vh;
+  }
+  .ms-empty .ms-hero-icon {
+    display: none;
+  }
+  .empty-greeting {
+    font-size: 38px;
+  }
+  .suggestions {
+    margin-top: 26px;
+  }
+  .cmdk-hint-chip {
+    display: none;
+  }
+}
+@media (max-height: 600px) {
+  .empty,
+  .empty.is-empty {
+    margin-top: 6px;
+  }
+  .empty-greeting {
+    font-size: 30px;
+  }
+  .empty-sub {
+    margin-top: 6px;
+    font-size: 14px;
+  }
+  .suggestions {
+    margin-top: 16px;
+    gap: 8px;
+  }
+}
 @keyframes rise-in {
   from {
     opacity: 0;
@@ -1804,6 +1844,19 @@ body.resizing-x {
 /* A reply's foot: its actions on the left (on hover), and on the right, the
    model that wrote it — a conversation can pass through several, and which
    said what could not be told (issue #25). */
+/* A reply stopped before its first word. */
+.reply-stopped {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.reply-stopped .user-edit {
+  position: static;
+  transform: none;
+  opacity: 1;
+}
 .msg-foot {
   display: flex;
   align-items: center;
@@ -3167,6 +3220,8 @@ html[data-motion="reduce"] .sw.quick {
   gap: 7px;
   margin: 0 2px 10px;
   padding: 0 8px 0 10px;
+  /* The list under it scrolls in a short window; the field keeps its height. */
+  flex: none;
   height: 32px;
   color: var(--text-dim);
   background: var(--bg);
@@ -5008,7 +5063,7 @@ html[data-motion="reduce"] .sw.quick {
 button:focus-visible,
 a:focus-visible,
 [role="button"]:focus-visible,
-[tabindex]:focus-visible {
+[tabindex]:not([tabindex="-1"]):focus-visible {
   outline: 2px solid var(--accent-bright);
   outline-offset: 2px;
   border-radius: var(--r-sm);
@@ -5544,8 +5599,13 @@ a:focus-visible,
   outline: none;
 }
 
+/* One line, however narrow the window: over two, it made the box taller. */
 .input-row textarea::placeholder {
   color: var(--faint);
+  white-space: nowrap;
+}
+.ms-fields textarea::placeholder {
+  white-space: pre-wrap;
 }
 
 .tool-toggle {
@@ -10534,6 +10594,13 @@ body,
 .cm-preview-close:hover { color: var(--text); border-color: var(--border); }
 .cm-preview-stage { overflow: auto; padding: 14px; display: grid; place-items: center; background: var(--bg); }
 .cm-preview-stage img { max-width: 100%; height: auto; display: block; border-radius: 8px; }
+/* The viewer's height less its bar and the stage's padding. */
+.cm-preview-stage img.is-whole {
+  width: auto;
+  max-height: calc(min(90vh, 100vh - 104px) - 81px);
+  cursor: zoom-in;
+}
+.cm-preview-stage img.is-wide { cursor: zoom-out; }
 
 /* ---- HF model store (download modal v2) ---- */
 .store-modal {
