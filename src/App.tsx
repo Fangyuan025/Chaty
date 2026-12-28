@@ -1478,6 +1478,18 @@ export default function App() {
         }
         return;
       }
+      // Esc in the sidebar's search clears it, and then leaves it.
+      const search = e.key === "Escape" && !e.defaultPrevented && !e.isComposing && (e.target as HTMLElement | null)?.closest?.(".conv-search");
+      if (search) {
+        e.preventDefault();
+        const clear = search.querySelector<HTMLButtonElement>(".conv-search-clear");
+        if (clear) clear.click();
+        else {
+          (e.target as HTMLElement).blur();
+          toComposer();
+        }
+        return;
+      }
       if (e.key === "Escape" && !e.defaultPrevented && s.stop) {
         // Not from a field with an Esc of its own, nor under a dialog.
         const t = e.target as HTMLElement | null;
