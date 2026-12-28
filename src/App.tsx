@@ -1919,7 +1919,29 @@ export default function App() {
       followRef.current = false;
       el.scrollTo({ top: el.scrollTop + at.top - box.top - el.clientHeight / 3, behavior: "instant" });
     }
+    // Not under the find bar: down past it, with room made above the first
+    // message, which has nothing over it to scroll to.
+    const bar = document.querySelector(".find-bar")?.getBoundingClientRect();
+    const now = r.getBoundingClientRect();
+    if (!bar || now.right < bar.left - 8 || now.top > bar.bottom + 8 || now.bottom < bar.top) return;
+    followRef.current = false;
+    const down = Math.ceil(bar.bottom + 14 - now.top);
+    const room = down - el.scrollTop;
+    if (room > 0) el.style.paddingTop = `${parseFloat(getComputedStyle(el).paddingTop) + room}px`;
+    el.scrollTo({ top: Math.max(0, el.scrollTop - down), behavior: "instant" });
   }, [find.open, find.at, find.n]);
+  // The room goes with the bar, and what is on screen stays where it is.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !find.open) return;
+    return () => {
+      if (!el.style.paddingTop) return;
+      const had = parseFloat(el.style.paddingTop);
+      const at = el.scrollTop;
+      el.style.paddingTop = "";
+      el.scrollTop = Math.max(0, at - (had - parseFloat(getComputedStyle(el).paddingTop)));
+    };
+  }, [find.open, conversationId]);
   const stepFind = (dir: 1 | -1) => setFind((f) => (f.n ? { ...f, at: (f.at + dir + f.n) % f.n } : f));
   const closeFind = () => {
     setFind({ open: false, q: "", at: -1, n: 0 });

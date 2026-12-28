@@ -60,6 +60,9 @@
   changed a value in a three-line JSON file in 9 tries of 10, from 4 of 12.
 - **Sending with no model loaded** opens the list of your models, where it had
   opened the system's folder picker. What you typed stays.
+- **Find in a chat** no longer covers the match it is on, as it did in the
+  first message. Esc in the sidebar's search clears it, and once more goes back
+  to the message box.
 - **Small windows.** The welcome page opens at its top and fits, the hint in
   the message box keeps to one line, and the settings' search has its height.
 - **What you delete leaves the disk.** The text of a deleted conversation or
