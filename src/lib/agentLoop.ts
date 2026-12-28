@@ -2502,14 +2502,51 @@ export function pageUnchanged(page: string, lang: "zh" | "en"): string {
     : `The page is exactly as it was when last read; reading it again shows nothing new. To click, use ${click}, with only the words in quotes from the list as text; for the page's source, read its file with read_file; if you are waiting for it to change, do something else first; if everything is done, answer in words.`;
 }
 
+/** The lines two readings of a page differ on, where all that changed is the
+ *  numbers in a few of them: a clock running. Null for anything else.
+ *  Exported for tests. */
+export function ticking(before: string, now: string): Set<number> | null {
+  const a = before.split("\n");
+  const b = now.split("\n");
+  if (a.length !== b.length) return null;
+  const still = (l: string) => l.replace(/\d+/g, "0");
+  const moved = new Set<number>();
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    if (still(a[i]) !== still(b[i]) || moved.size === 4) return null;
+    moved.add(i);
+  }
+  return moved.size ? moved : null;
+}
+
+/** A page whose clock is all that moves, watched until something else on it
+ *  does, or the clock stops, or the time is up. */
+async function watchPage(page: string, clock: Set<number>, ms: number, read: () => Promise<string>, over: () => boolean): Promise<string> {
+  const until = Date.now() + ms;
+  let last = page;
+  let stood = 0;
+  while (Date.now() < until && !over()) {
+    await new Promise((r) => setTimeout(r, 1000));
+    const now = await read().catch(() => "");
+    if (!now) break;
+    const moved = now === last ? null : ticking(last, now);
+    stood = now === last ? stood + 1 : 0;
+    last = now;
+    // Two looks alike: it is not running any more.
+    if (stood >= 2 || (!stood && ![...(moved ?? [-1])].every((i) => clock.has(i)))) break;
+  }
+  return last;
+}
+
 /** What a typing call says of its field under a name that is none of ours —
  *  `text_field`, `input`, `element` — when that is the only argument over.
  *  Qwen3.5 9B wrote the field's right name as `text_field` four times; it was
  *  dropped without a word, and answered as if no field had been named.
  *  Exported for tests. */
 export function otherArg(a: Record<string, unknown>): string {
-  const known = new Set(["text", "value", "label", "field", "placeholder", "selector", "sel", "note", "steps"]);
-  const rest = Object.entries(a).filter(([k, v]) => !known.has(k) && typeof v === "string" && v.trim());
+  const known = new Set(["text", "value", "label", "field", "placeholder", "selector", "sel", "note", "steps", "url"]);
+  // The page's address, written along by some, names no field.
+  const rest = Object.entries(a).filter(([k, v]) => !known.has(k) && typeof v === "string" && v.trim() && !/^(?:https?|file):/.test(v.trim()));
   return rest.length === 1 ? (rest[0][1] as string).trim() : "";
 }
 
@@ -4508,6 +4545,11 @@ export async function runAgentTurn(
    *  was. */
   let bgSeen = "";
   let bgLooks = 0;
+  /** The page as last read, while nothing but reading it has been done, and
+   *  how often in a row only its clock had moved. */
+  let pageRead: { sel: string; text: string } | null = null;
+  let pageWaits = 0;
+  let clockTold = false;
   /** The last few UI-action results, to catch a CYCLE rather than a repeat.
    *  Alternating between two dead controls (click A, click B, click A …)
    *  never produces two identical calls in a row, so the repeat counter above
@@ -4522,7 +4564,7 @@ export async function runAgentTurn(
   /** The steps a cycle was pointed out on, and how many calls of them since. */
   let cycleWarned: { keys: string[] } | null = null;
   let cycleSince = 0;
-  const UI_CYCLE_WINDOW = 8;
+  const UI_CYCLE_WINDOW = 6;
   /** …and once it has been pointed out, how many more of the same. */
   const UI_CYCLE_AGAIN = 4;
   let uiCycleTold = false;
@@ -6128,7 +6170,7 @@ export async function runAgentTurn(
       if (
         PAGE_TOOLS.has(call.name) &&
         uiResultRing.length >= (uiCycleTold ? UI_CYCLE_AGAIN : UI_CYCLE_WINDOW) &&
-        new Set(uiResultRing).size <= 2
+        new Set(uiResultRing.filter(Boolean)).size <= 2
       ) {
         const times = uiResultRing.length;
         uiResultRing.length = 0;
@@ -6150,8 +6192,8 @@ export async function runAgentTurn(
         hotNext = true;
         const note =
           lang === "zh"
-            ? `调用被拦截:最近 ${times} 次操作里,页面只在同样的一两个状态之间来回,再点一次也不会有新的结果。该验证的都验证过了,现在就直接用文字答复用户,没验证到的如实说明。要等很久才会出现的结果(比如倒计时走完),用 browser_eval 把页面里的剩余时间改小再看;元素不起作用,就去看页面代码。`
-            : `Call intercepted: over the last ${times} actions the page has only gone back and forth between the same one or two states; another click shows nothing new. If what needed trying has been tried, answer the user in words now, and say what you could not check. For something that takes long to come (a countdown running out), shorten what is left of it in the page with browser_eval and look again; if an element does nothing, read the page's code.`;
+            ? `调用被拦截:最近 ${times} 次操作里,页面只在同样的一两个状态之间来回,再点一次也不会有新的结果。该验证的都验证过了,现在就直接用文字答复用户,没验证到的如实说明。在等页面上的时间走完,就别再点:用 browser_read 接着读,会自动等一会儿再返回;要等很久的,用 browser_eval 把页面里的剩余时间改小再看。元素不起作用,就去看页面代码。`
+            : `Call intercepted: over the last ${times} actions the page has only gone back and forth between the same one or two states; another click shows nothing new. If what needed trying has been tried, answer the user in words now, and say what you could not check. If you are waiting for a clock on the page to run out, stop clicking: read it with browser_read, and again, which waits a while by itself; for one with long to go, shorten what is left of it in the page with browser_eval. If an element does nothing, read the page's code.`;
         stepObj.status = "error";
         stepObj.result = note;
         cb.onStep(stepObj);
@@ -6903,6 +6945,32 @@ export async function runAgentTurn(
             insteadOf(thinking, "bg_output", devServerUrl);
         }
       }
+      // A page read over and over while its clock runs is being waited for:
+      // Qwen3.5 9B had tried out everything in its timer, set it to a minute
+      // to see it end, and spent its last five steps reading it every four
+      // seconds. The look itself waits, longer each time.
+      let watched = 0;
+      if (call.name === "browser_read" && !resultText.startsWith("ERROR")) {
+        const sel = asStr(call.args?.selector);
+        const clock = pageRead?.sel === sel ? ticking(pageRead.text, resultText) : null;
+        pageWaits = clock ? pageWaits + 1 : 0;
+        if (clock) {
+          const from = Date.now();
+          resultText = await watchPage(
+            resultText,
+            clock,
+            Math.min(30, 8 * 2 ** (pageWaits - 1)) * 1000,
+            () => browserRead(sel.trim() || undefined),
+            () => opts.signal.cancelled,
+          );
+          watched = Math.round((Date.now() - from) / 1000);
+          stepObj.result = resultText;
+        }
+        pageRead = { sel, text: resultText };
+      } else {
+        pageRead = null;
+        pageWaits = 0;
+      }
       // The page read again and found as it was: said, with what to do about
       // it, in place of the page once more. A 4B whose click had missed read
       // the page seven times over for the button's HTML, until it was paused.
@@ -6911,13 +6979,35 @@ export async function runAgentTurn(
       // stateful-UI repeat allowance above (pagination yes, dead submit no).
       uiUnchangedStreak = resultText === lastResultText ? uiUnchangedStreak + 1 : 0;
       if (PAGE_TOOLS.has(call.name)) {
-        uiResultRing.push(resultText);
+        // By its state: a clock at another minute is the same page, and a
+        // click that found nothing is none.
+        uiResultRing.push(resultText.startsWith("ERROR") ? "" : resultText.replace(/\d{1,2}\s*:\s*\d{2}/g, "0:00"));
         if (uiResultRing.length > UI_CYCLE_WINDOW) uiResultRing.shift();
       } else {
         uiResultRing.length = 0; // anything else breaks the cycle
       }
       lastResultText = resultText;
       if (pageSame) resultText = pageUnchanged(resultText, lang);
+      // Asked to see a minute run out, it had no way it knew of to wait, and
+      // clicked: said once, where there is a clock on a page of its own.
+      if (
+        !clockTold &&
+        call.name === "browser_click" &&
+        /(?:https?:\/\/(?:localhost|127\.0\.0\.1)|file:\/\/)/.test(resultText) &&
+        /(?<!\d)\d{1,2}\s*:\s*[0-5]\d(?!\d)/.test(resultText.replace(/https?:\S+/g, ""))
+      ) {
+        clockTold = true;
+        resultText +=
+          lang === "zh"
+            ? "\n\n(要等页面上的时间走,不用再点:用 browser_read 读,接着再读,会自动等一会儿再返回。)"
+            : "\n\n(To let the time on the page run, there is no need to click: read it with browser_read, and again, which waits a while by itself.)";
+      }
+      if (watched) {
+        resultText +=
+          lang === "zh"
+            ? `\n\n(读之前替你等了 ${watched} 秒。${pageWaits >= 3 ? "还要等很久的话不必一直读:用 browser_eval 把页面里剩余的时间改小再看,或者直接答复用户,说明这一点没有等到结果。" : "还没等到就再读一次,会等得更久。"})`
+            : `\n\n(Waited ${watched} s for you before this reading. ${pageWaits >= 3 ? "If there is long to go yet, do not keep reading: shorten what is left of the time in the page with browser_eval and look again, or answer the user and say that this was not waited for." : "If it is not there yet, read again: the wait will be longer."})`;
+      }
       if (!REPEAT_EXEMPT.has(call.name) && !PAGE_TOOLS.has(call.name)) {
         cycleRing.push({
           key: `${call.name}:${JSON.stringify(call.args)}`,

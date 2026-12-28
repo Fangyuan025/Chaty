@@ -4509,6 +4509,8 @@ struct BgJob {
     cleared: bool,
     /// The Code session the job was started for.
     session: String,
+    /// The workspace it was started in.
+    root: Option<PathBuf>,
     /// Where typed input goes (bg_input), for a job that takes it.
     input: Option<JobInput>,
     /// A job whose output is read as a terminal screen: the buffer, and
@@ -4594,6 +4596,7 @@ impl BgJob {
             killed: false,
             cleared: false,
             session: current_session(),
+            root: workspace().ok(),
             input: None,
             screen: None,
             seen: Arc::new(AtomicU64::new(0)),
@@ -4904,10 +4907,20 @@ fn port_taken_note(port: u16, own: Option<u32>) -> Option<String> {
         let job = BG_JOBS.lock().unwrap().as_ref().and_then(|jobs| {
             jobs.iter()
                 .find(|(_, j)| j.code.is_none() && j.pid as i32 == group)
-                .map(|(id, j)| (*id, j.command.clone()))
+                .map(|(id, j)| (*id, j.command.clone(), j.root.clone()))
         });
+        let here = workspace().ok();
         Some(match job {
-            Some((id, cmd)) => trf!(
+            // Another project's server, still up: what it serves is not this
+            // one's page, and told it could be used a 4B tested that instead.
+            Some((id, cmd, Some(root))) if here.as_ref().is_some_and(|h| *h != root) => {
+                let root = root.display();
+                trf!(
+                    "\n\n[端口 {port} 已被占用] 占着它的是后台任务 #{id}({cmd}),它是在另一个文件夹({root})里启动的,那里打开的不是这个工作区的页面。换一个端口启动,不要用它。",
+                    "\n\n[port {port} is taken] Background job #{id} ({cmd}) holds it. It was started in another folder ({root}), so what it serves is not this workspace's page. Start on another port; do not use that one."
+                )
+            }
+            Some((id, cmd, _)) => trf!(
                 "\n\n[端口 {port} 已被占用] 占着它的是后台任务 #{id}({cmd})。如果那就是你要的服务器,它还在运行,直接用即可;要重启就先 bg_kill {id} 再启动。",
                 "\n\n[port {port} is taken] Background job #{id} ({cmd}) holds it. If that is the server you want, it is still running — use it; to restart it, bg_kill {id} first."
             ),
@@ -6576,6 +6589,36 @@ mod tests {
             .unwrap_or(false);
         assert!(!still, "port 29613 must be free after bg_kill");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The port wanted is another project's server's: said as it starts, and
+    /// that its page is not this one's.
+    #[cfg(unix)]
+    #[test]
+    fn a_port_held_from_another_folder_is_not_offered() {
+        let _g = serial();
+        let base = std::env::temp_dir().join(format!("chaty-two-{}", std::process::id()));
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let serve = "python3 -m http.server 29617";
+        set_ws(&a);
+        let first = agent_bash_bg(serve.into(), None).expect("start");
+        let up = (0..40).any(|_| {
+            std::thread::sleep(Duration::from_millis(200));
+            agent_bg_output(first).is_ok_and(|j| j.listening == Some(29617))
+        });
+        assert!(up, "the first server never came up");
+        // In its own folder it is the server to use…
+        let same = agent_bg_output(agent_bash_bg(serve.into(), None).expect("start")).expect("job").tail;
+        assert!(same.contains(&format!("#{first}")) && !same.contains(&*a.to_string_lossy()), "{same}");
+        // …and from another it is not.
+        set_ws(&b);
+        let other = agent_bg_output(agent_bash_bg(serve.into(), None).expect("start")).expect("job").tail;
+        assert!(other.contains(&format!("#{first}")) && other.contains("two-"), "{other}");
+        assert!(other.contains("do not use that one") || other.contains("不要用它"), "{other}");
+        bg_kill_all();
+        std::fs::remove_dir_all(&base).ok();
     }
 
     /// The live-app catch: `python3 -m http.server` block-buffers its banner

@@ -131,6 +131,8 @@ describe("calls that mix the two XML styles", () => {
   it("takes a field's name from an argument of the model's own making", () => {
     expect(otherArg({ text: "30", text_field: "专注时长 (分钟)", note: "测试" })).toBe("专注时长 (分钟)");
     expect(otherArg({ text: "30", note: "测试" })).toBe("");
+    expect(otherArg({ text: "20", url: "http://localhost:3000" })).toBe("");
+    expect(otherArg({ text: "20", page: "http://localhost:3000", input: "时长" })).toBe("时长");
     // Two over: which is the field is a guess.
     expect(otherArg({ text: "30", input: "a", form: "b" })).toBe("");
   });

@@ -203,7 +203,8 @@ pub(crate) fn parse_key(spec: &str) -> Option<KeyStroke> {
 /// right above it, which is all a page written in one go often has: a timer
 /// page of a 4B's own making said "工作时长 (分钟)" over a bare number box, the
 /// list of fields said `number = "25"`, and it tried six names for it.
-const FIELD_NAME_JS: &str = r#"function fieldName(f){
+const FIELD_NAME_JS: &str = r#"function gist(s){return ((s||'')+'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,'');}
+  function fieldName(f){
     var F='input:not([type=hidden]),textarea,select,[contenteditable=""],[contenteditable=true]';
     function c(s){return ((s||'')+'').replace(/\s+/g,' ').trim().replace(/[\s:\uFF1A*]+$/,'');}
     function own(e){var k=e.cloneNode(true);[].forEach.call(k.querySelectorAll('input,select,textarea,button,script,style'),function(x){x.remove();});return c(k.textContent);}
@@ -2745,6 +2746,11 @@ impl BrowserSession {
     /// hits the button labelled exactly "Save", not "Save All"), scrolls it into
     /// view and reports its center; then a REAL mouse click lands on that point.
     fn click_once(&mut self, selector: Option<&str>, text: Option<&str>) -> Result<String, String> {
+        if text.is_none_or(str::is_empty) {
+            if let Some(words) = self.words_instead(selector) {
+                return self.click_once(None, Some(&words));
+            }
+        }
         let js = if let Some(txt) = text.filter(|t| !t.is_empty()) {
             format!(
                 r#"(function(){{
@@ -2794,6 +2800,9 @@ impl BrowserSession {
                         var kind=t.replace(/^the\s+/,'').replace(/^["'“「](.*)["'”」]/,'$1').replace(/\s*(按钮|链接|选项卡|标签页|复选框|开关|button|link|tab|checkbox|toggle|switch)$/,'').replace(/^["'“「](.*)["'”」]$/,'$1').trim();
                         if(kind&&kind!==t){{t=kind;hit=find(t);}}
                     }}
+                    // The same words, spaced or bracketed otherwise.
+                    var g=gist(t);
+                    if(!hit&&g)hit=pick(function(e){{return txts(e).some(function(s){{return gist(s)===g;}});}});
                     // A field goes by the words beside it, here as in the
                     // listing: a click on them is a click into it. Words that
                     // belong to no field of their own swallowed the click, and
@@ -2802,7 +2811,8 @@ impl BrowserSession {
                         var w=hit?txts(hit)[0]:t;
                         var fs=cand.filter(function(e){{return /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)||e.isContentEditable;}})
                             .map(function(e){{return {{e:e,n:((fieldName(e)||e.placeholder||'')+'').replace(/\s+/g,' ').trim().toLowerCase()}};}});
-                        var f=fs.find(function(x){{return x.n===w;}})||fs.find(function(x){{return x.n&&x.n.indexOf(w)>=0;}});
+                        var f=fs.find(function(x){{return x.n===w;}})||fs.find(function(x){{return x.n&&x.n.indexOf(w)>=0;}})
+                            ||fs.find(function(x){{return gist(w)&&gist(x.n)===gist(w);}});
                         if(f){{if(f.e.tagName==='SELECT')return 'IS_SELECT';hit=f.e;}}
                     }}
                     if(!hit)return 'NOT_FOUND';
@@ -2830,7 +2840,7 @@ impl BrowserSession {
             let sel = selector.unwrap_or("");
             format!(
                 r#"(function(){{
-                    var el=document.querySelector({sel});
+                    var el=null;try{{el=document.querySelector({sel});}}catch(_){{}}
                     if(!el)return 'NOT_FOUND';
                     if(el.tagName==='SELECT')return 'IS_SELECT';
                     window.__chatyLast=el;
@@ -2998,11 +3008,34 @@ impl BrowserSession {
     /// Set one field's value (no digest). Returns the field label on success.
     /// Matches by CSS selector, label/placeholder text, or the page's single
     /// obvious text field; supports contenteditable.
+    /// The words a selector names its element by, where it finds nothing as
+    /// it is written.
+    fn words_instead(&mut self, selector: Option<&str>) -> Option<String> {
+        let sel = selector.filter(|s| !s.trim().is_empty())?;
+        let words = words_in_selector(sel)?;
+        (!self.selects(sel)).then_some(words)
+    }
+
+    /// Whether a selector finds anything; one that is no CSS does not.
+    fn selects(&mut self, selector: &str) -> bool {
+        let js = format!("(function(){{try{{return document.querySelector({})?'yes':'no'}}catch(_){{return 'no'}}}})()", json!(selector));
+        self.eval(&js).unwrap_or_default().contains("yes")
+    }
+
     fn type_once(&mut self, selector: Option<&str>, text: &str, label: Option<&str>) -> Result<String, String> {
+        if let Some(words) = self.words_instead(selector) {
+            return self.type_once(None, text, Some(&words));
+        }
+        // Both given and the selector finds nothing: the name may.
+        if let (Some(sel), Some(_)) = (selector.filter(|s| !s.is_empty()), label.filter(|l| !l.is_empty())) {
+            if !self.selects(sel) {
+                return self.type_once(None, text, label);
+            }
+        }
         // The finder also considers contenteditable regions (rich editors,
         // some game/note inputs) alongside form fields.
         let finder = if let Some(sel) = selector.filter(|s| !s.is_empty()) {
-            format!("document.querySelector({})", json!(sel))
+            format!("(function(){{try{{return document.querySelector({})}}catch(_){{return null}}}})()", json!(sel))
         } else if let Some(lbl) = label.filter(|l| !l.is_empty()) {
             format!(
                 r##"(function(){{
@@ -3022,6 +3055,12 @@ impl BrowserSession {
                     // "工作时长输入框", "the email field": what it is, after its name.
                     var bare=l.replace(/^(the|a)\s+/,'').replace(/\s*(输入框|文本框|搜索框|下拉框|选择框|input|text ?box|text ?field|field|box|dropdown)$/,'').trim();
                     if(!hit&&bare&&bare!==l)hit=by(bare);
+                    // The same words, spaced or bracketed otherwise. Where the page
+                    // says "专注(分钟)" Qwen3.5 9B writes "专注 (分钟)", and was
+                    // refused until the turn was paused.
+                    [l,bare].forEach(function(w){{var g=gist(w);if(hit||!g)return;
+                        hit=fields.find(function(f){{return hints(f).some(function(h){{return gist(h)===g;}});}})
+                            ||fields.find(function(f){{return hints(f).some(function(h){{return gist(h).indexOf(g)>=0;}});}});}});
                     // A selector in the label's place.
                     if(!hit&&/^[a-z]*[#.\[]/i.test(l))try{{var q=document.querySelector({lbl}.trim());if(q&&fields.indexOf(q)>=0)hit=q;}}catch(_){{}}
                     return hit||null;
@@ -3109,6 +3148,9 @@ impl BrowserSession {
                 text,
                 opts.replace("\\|", "|")
             ))
+        } else if let Some(words) = label.filter(|_| selector.is_none_or(str::is_empty)).and_then(|l| words_in_selector(l).filter(|w| w != l.trim())) {
+            // A made-up selector where the name goes.
+            self.type_once(None, text, Some(&words))
         } else if named.is_none() {
             // "No field matched: (none)" left it to guess what was missing:
             // Qwen3.5 9B put the right name under an argument of its own
@@ -3122,8 +3164,8 @@ impl BrowserSession {
         } else {
             let d = self.digest().unwrap_or_default();
             Err(trf!(
-                "未找到输入框:{}。可用输入框见清单:\n{}",
-                "No input field matched: {}. Available fields:\n{}",
+                "未找到输入框:{}。用 label 参数(不用 selector),值写下面清单里输入框的名字:\n{}",
+                "No input field matched: {}. Use the label argument (not selector), with the field's name from this list:\n{}",
                 what,
                 d
             ))
@@ -3579,6 +3621,25 @@ fn find_by_name(ws: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
         }
     }
     hits
+}
+
+/// The words a made-up selector goes by: `text:Focus`, `text=Focus`,
+/// `button:has-text("Save")`, `input[placeholder="City"]`, `专注时长`. Qwen3.5 9B
+/// knew the field's name and wrote it three such ways, none of which finds
+/// anything in a page.
+fn words_in_selector(selector: &str) -> Option<String> {
+    let sel = selector.trim();
+    let quoted = |s: &str| s.trim().trim_matches(['"', '\'', '“', '”', '「', '」']).trim().to_string();
+    let find = |re: &str| regex::Regex::new(re).unwrap().captures(sel).map(|c| quoted(&c[1]));
+    find(r"(?i):(?:has-text|contains|text|text-is)\(\s*(.+?)\s*\)")
+        .or_else(|| find(r"(?i)^(?:text|label|placeholder|name|aria-label)\s*[:=]\s*(.+)$"))
+        .or_else(|| find(r"(?i)\[(?:placeholder|aria-label|title|label|name|value|text)\s*[*^$~|]?=\s*([^\]]+)\]"))
+        // No CSS in it, and no tag's name: the words themselves.
+        .or_else(|| {
+            (!sel.contains(['#', '.', '[', '>', ':', '=', '*', ',']) && (sel.contains(' ') || !sel.is_ascii()))
+                .then(|| quoted(sel))
+        })
+        .filter(|w| !w.is_empty())
 }
 
 /// Turn a model-supplied navigation target into a real URL. Resolution order
@@ -4205,6 +4266,19 @@ mod tests {
         shutdown();
     }
 
+    #[test]
+    fn a_made_up_selector_still_says_its_words() {
+        let w = |s: &str| words_in_selector(s);
+        for s in ["text:专注时长", "text=专注时长", "input[placeholder=\"专注时长\"]", "label:has-text('专注时长')", "专注时长", "input[aria-label=专注时长]"] {
+            assert_eq!(w(s).as_deref(), Some("专注时长"), "{s}");
+        }
+        assert_eq!(w("button:contains(Save as)").as_deref(), Some("Save as"));
+        assert_eq!(w("Save as").as_deref(), Some("Save as"));
+        for s in ["#go", ".card > button", "button", "input[type=\"number\"]:nth-of-type(2)", "", "div.a span"] {
+            assert_eq!(w(s), None, "{s}");
+        }
+    }
+
     // Run: cargo test -p chaty a_field_goes_by -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -4237,6 +4311,9 @@ mod tests {
             ("工作时长输入框", "45", "#work-min"),
             ("工作时长 (分钟)", "46", "#work-min"),
             ("input#work-min", "47", "#work-min"),
+            ("工作时长（分钟）", "48", "#work-min"),
+            ("工作时长(分钟)输入框", "49", "#work-min"),
+            ("input[placeholder=\"工作时长(分钟)\"]", "50", "#work-min"),
             ("the email field", "a@example.invalid", "#mail"),
             ("City", "Lima", "select"),
             ("Second", "two", ".b"),
@@ -4246,12 +4323,24 @@ mod tests {
             type_text(None, Some(label.into()), text.into()).unwrap_or_else(|e| panic!("{label}: {e}"));
             assert!(val(sel).contains(text), "{label} went elsewhere: {}", val(sel));
         }
+        // A selector of the model's own making, by the words in it.
+        for (sel, text) in [("text:休息时长", "11"), ("input[placeholder=\"休息时长\"]", "12"), ("input[type=\"number\"]:nth-of-type(2)", "13")] {
+            let r = type_text(Some(sel.into()), Some("休息时长".into()).filter(|_| sel.contains("nth")), text.into());
+            r.unwrap_or_else(|e| panic!("{sel}: {e}"));
+            assert!(val("#rest").contains(text), "{sel} went elsewhere: {}", val("#rest"));
+        }
+        let lost = type_text(Some("input[type=\"number\"]:nth-of-type(2)".into()), None, "14".into()).unwrap_err();
+        assert!(lost.contains("label") && lost.contains("休息时长"), "{lost}");
         // What a control is, after the words on it.
         eval("(function(){var b=document.createElement('button');b.textContent='开始';b.onclick=function(){window.__went=(window.__went||0)+1};document.body.prepend(b);return 1})()").unwrap();
         for name in ["开始按钮", "「开始」按钮", "the 开始 button"] {
             click(None, Some(name.into())).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        assert_eq!(eval("window.__went").unwrap_or_default(), "3");
+        click(Some("button:has-text(\"开始\")".into()), None).expect("by the words in a selector");
+        assert_eq!(eval("window.__went").unwrap_or_default(), "4");
+        eval("(function(){var b=document.createElement('button');b.textContent='▶ 下一段(25分钟)';b.onclick=function(){window.__next=1};document.body.prepend(b);return 1})()").unwrap();
+        click(None, Some("下一段 （25 分钟）".into())).expect("the same words, spaced otherwise");
+        assert_eq!(eval("window.__next").unwrap_or_default(), "1");
         // A button nothing is bound to says so; one that something hears does not.
         eval("(function(){var a=document.createElement('button');a.type='button';a.textContent='Add it';document.body.prepend(a);var d=document.createElement('div');d.innerHTML='<button type=button>Kept <b>here</b></button>';d.onclick=function(){};document.body.prepend(d);return 1})()").unwrap();
         let dead = click(None, Some("Add it".into())).expect("clicked all the same");

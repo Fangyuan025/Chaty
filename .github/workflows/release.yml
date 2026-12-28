@@ -439,17 +439,25 @@ jobs:
             the settings went into the message box behind, and Enter sent it. In Code, an Enter that
             ended your message as a question came up no longer allows the command it asked about.
 
+            ## Code gets to the end of a job
+
+            Small models went on after the work was done until they ran out of steps. A finished job now
+            ends with its answer, a question is answered and not fixed, and "no change needed" is kept
+            to. A page Code has made is tried out for real before it is called done: fields and buttons
+            go by the words you see on them, a button with nothing behind it is said to have nothing
+            behind it, and a server started in the background tells where it is. An edit that differs
+            from the file only in its line breaks or spaces lands at the first try.
+
             ## Easier to read, easier to reach
 
             A picture opens whole, and a click shows it across the full width.
             Labels, dates, hints and placeholders have more contrast in every theme. Right-click a
             conversation to pin, rename or delete it, in chat, Code and the picture and music studios.
             A reply stopped before its first word says so, with the button to ask again beside it.
+            Changing a message you sent opens with all of its text on show, and Esc in an input method
+            only puts its candidates away.
 
             ## Smaller things
-
-            Small models put a missed edit right more often: reading the file again is no longer refused
-            after one, and an edit that differs only in its line breaks is told so.
 
             What you delete now leaves the disk: the text is cleared from Chaty's database as it is
             deleted, and the file is trimmed when Chaty quits. Security updates for the libraries that

@@ -34,7 +34,9 @@
   one that ended your message, or a word in Chinese input, as the question
   came up also answered it. A key now answers a question that has been on
   screen a moment, with nothing being typed.
-
+- **Tab stays in the dialog that is open**, where it went on into the page
+  behind. And with Cancel reached by Tab, Enter cancels: a deletion was gone
+  through with.
 - **Changing a message you sent** opens with all of its text on show and the
   caret at the end of it; a long one had two lines and a half, and the caret
   before its first word. What cannot be sent yet, with a reply still being
@@ -44,23 +46,9 @@
 - After renaming a conversation, changing a message or closing find, the
   message box has the keyboard again. A name being changed comes selected.
 
-### Easier to read, easier to reach
+### Code gets to the end of a job
 
-- **A picture opens whole**, where a tall one was cut at the bottom of the
-  viewer. A click shows it across the full width, to scroll.
-- **Small text has more contrast.** Labels, dates, hints and placeholders were
-  too faint against the page, most of all in the light theme and on the
-  sidebar.
-- **Right-click a conversation** to pin, rename or delete it — in chat, in
-  Code and in the picture and music studios. The menu there had a greyed-out
-  Copy and nothing else.
-- **No flicker before a short read.** The ring that shows how much of a prompt
-  has been read appears once that takes a moment, and tokens are counted from
-  the reply's first.
-- Pictures in a conversation can be opened from the keyboard, and the shortcut
-  list shows the Mac's own keys for bringing Chaty to the front.
-
-### Smaller things
+Most of all with small models, which this version was tried on.
 
 - **A small job in Code ends when it is done.** Asked to make one folder,
   Qwen3.5 9B made it and then listed it again and again until the turn was
@@ -84,7 +72,8 @@
 - **A page Code has made gets tried out for real.** Before it says a page is
   done, the model opens it and uses it, and there it often got stuck. A field
   now goes by the words you see beside it; clicking a field and then typing
-  works as it does for you; "开始按钮" finds the button that says 开始; and
+  works as it does for you; "开始按钮" finds the button that says 开始, and a
+  name spaced or bracketed another way finds its field; and
   Qwen3.5 9B, whose way of ending a button's name was read as no name at all,
   can press buttons. A button with nothing behind it is said to have nothing
   behind it, where the model saw no change and took it for the browser's
@@ -92,14 +81,41 @@
 - **A server started in the background says where it is.** One that prints
   nothing, like Python's, was "running, no output yet" for as long as the model
   asked, and it asked until the turn was paused. A server whose port was taken
-  says that at once, and none is left running with no way to stop it.
+  says that at once, and whether another project's server has it, whose page
+  was tried out in place of this one's. None is left running with no way to
+  stop it.
+- **A page being waited for is waited for.** A countdown was read every few
+  seconds until the turn was out of steps; reading it again now waits, longer
+  each time, until something else on the page changes.
 - **A command that prints nothing says so**, so that it is not run again to
   see what it printed.
+
+### Easier to read, easier to reach
+
+- **A picture opens whole**, where a tall one was cut at the bottom of the
+  viewer. A click shows it across the full width, to scroll.
+- **Small text has more contrast.** Labels, dates, hints and placeholders were
+  too faint against the page, most of all in the light theme and on the
+  sidebar.
+- **Right-click a conversation** to pin, rename or delete it — in chat, in
+  Code and in the picture and music studios. The menu there had a greyed-out
+  Copy and nothing else.
+- **No flicker before a short read.** The ring that shows how much of a prompt
+  has been read appears once that takes a moment, and tokens are counted from
+  the reply's first.
+- Pictures in a conversation can be opened from the keyboard, and the shortcut
+  list shows the Mac's own keys for bringing Chaty to the front.
+
+### Smaller things
+
 - **Sending with no model loaded** opens the list of your models, where it had
   opened the system's folder picker. What you typed stays.
 - **Find in a chat** no longer covers the match it is on, as it did in the
   first message. Esc in the sidebar's search clears it, and once more goes back
   to the message box.
+- **Two questions at once** come one after the other, where the second took the
+  first one's place. A conversation that could not be saved says so in Chaty's
+  own box.
 - **Small windows.** The welcome page opens at its top and fits, the hint in
   the message box keeps to one line, and the settings' search has its height.
 - **What you delete leaves the disk.** The text of a deleted conversation or
