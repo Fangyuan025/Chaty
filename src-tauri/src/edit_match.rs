@@ -876,6 +876,32 @@ pub fn prefix_viable(text: &str, partial_old: &str) -> bool {
     false
 }
 
+/// The one stretch of lines (first and last, 0-based) with the very text of
+/// `old`, spacing aside: three lines of JSON written as one matched no window
+/// of lines, and "line 2 is 50% alike" did not say what was wrong, so a small
+/// model sent the same line again and again.
+fn lines_but_for_spacing(file: &FileLines, old: &str) -> Option<(usize, usize)> {
+    let want: String = old.chars().filter(|c| !c.is_whitespace()).collect();
+    if want.chars().count() < 8 {
+        return None;
+    }
+    let mut text = String::new();
+    // Where each line's text ends, in what is left of the file.
+    let mut ends = Vec::with_capacity(file.raw.len());
+    for line in &file.raw {
+        text.extend(line.chars().filter(|c| !c.is_whitespace()));
+        ends.push(text.len());
+    }
+    let at = text.find(&want)?;
+    let next = at + want.chars().next().map_or(1, char::len_utf8);
+    if text[next..].contains(&want) {
+        return None;
+    }
+    let line_of = |byte: usize| ends.partition_point(|&e| e <= byte);
+    let (a, b) = (line_of(at), line_of(at + want.len() - 1));
+    (b - a < 40).then_some((a, b))
+}
+
 /// What to tell the model when nothing matched: the closest place, line by
 /// line, with the lines that differ marked — enough to write the next attempt
 /// without another read.
@@ -897,6 +923,17 @@ fn report(file: &FileLines, vs: &[(String, String, Tier)]) -> String {
         } else {
             "old_string not found — it must match the file content exactly".to_string()
         };
+    }
+    if let Some((a, b)) = lines_but_for_spacing(file, o) {
+        let rows: Vec<String> = (a..=b)
+            .map(|f| format!(" {:>5}  {}", f + 1, file.raw[f].trim_end_matches('\r').chars().take(200).collect::<String>()))
+            .collect();
+        let head = if zh {
+            format!("未找到 old_string:它和第 {}-{} 行是同样的字,只是换行或空格不同。文件里是这样的,照原样抄(不要带行号),new_string 也按同样的换行来写:", a + 1, b + 1)
+        } else {
+            format!("old_string not found: it has the same text as lines {}-{}, with the line breaks or spaces different. The file has it like this; copy it as it is (without the line numbers), and break new_string into lines the same way:", a + 1, b + 1)
+        };
+        return format!("{head}\n{}", rows.join("\n"));
     }
     // Rank windows cheaply, then measure the leader exactly.
     let file_bi: Vec<HashSet<(char, char)>> = file.norm.iter().map(|l| bigrams(l)).collect();
@@ -991,6 +1028,26 @@ mod tests {
         assert!(locate("re = /\\s+/;\nx = 1;\n", "x\\s=\\s2", "y").is_err());
         // A new_string written as a pattern cannot be written into the file.
         assert!(locate(file, old, "if (x)\\s{").is_err());
+    }
+
+    #[test]
+    fn lines_run_together_are_told_so() {
+        let miss = |text: &str, old: &str| match locate(text, old, "x") {
+            Err(Miss::NotFound(said)) => said,
+            other => panic!("expected no match, got {other:?}"),
+        };
+        // chaty-qwen3.5-4b, on a three-line config.json.
+        let file = "{\n  \"name\": \"demo\",\n  \"port\": 3000\n}\n";
+        let said = miss(file, "{\"name\": \"demo\", \"port\": 3000}");
+        assert!(said.contains("1-4"), "{said}");
+        assert!(said.contains("    3    \"port\": 3000"), "{said}");
+        // In two places, it says nothing of the one.
+        let twice = format!("{file}{file}");
+        let said = miss(&twice, "{\"name\": \"demo\", \"port\": 3000}");
+        assert!(!said.contains("1-4 行是同样的字") && !said.contains("same text as lines"), "{said}");
+        // Different text is not spacing.
+        let said = miss(file, "{\"name\": \"demo\", \"port\": 3001}");
+        assert!(!said.contains("同样的字") && !said.contains("same text"), "{said}");
     }
 
     #[test]

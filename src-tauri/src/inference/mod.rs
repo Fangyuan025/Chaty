@@ -730,6 +730,14 @@ pub struct GenParams {
     /// which model still holds a conversation's cache). Not sampling.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_tag: Option<String>,
+    /// How much of the system message every new conversation of its kind
+    /// begins with too, in bytes: Chaty's own words, before what is this
+    /// one's (a workspace, a document). The engine keeps what it read of them
+    /// for the next. 0 = nothing is said to be shared.
+    pub opening: u32,
+    /// Only read the opening (`opening`), so that the next conversation's
+    /// first words do not wait for it, and write nothing.
+    pub prime: bool,
 }
 
 impl Default for GenParams {
@@ -749,6 +757,8 @@ impl Default for GenParams {
             think_budget: 0,
             think_floor: 0,
             keep_tag: None,
+            opening: 0,
+            prime: false,
         }
     }
 }

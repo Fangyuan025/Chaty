@@ -894,6 +894,8 @@ fn run_generation(
                 "effort": p.effort,
                 "scratch": p.scratch,
                 "keepTag": p.keep_tag,
+                "opening": p.opening,
+                "prime": p.prime,
             },
         }),
     )?;

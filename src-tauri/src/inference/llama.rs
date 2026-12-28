@@ -2067,6 +2067,42 @@ fn point_stops(points: &[kvkeep::Point<Saved>], from: usize, n_prompt: usize, n_
     stops
 }
 
+/// How many of the prompt's tokens are the opening every new conversation of
+/// this kind begins with (`GenParams::opening`): those up to where the words
+/// said to be shared end, less the last, which the text after it may spell
+/// otherwise. 0 when none is said, or its words are not in the prompt as they
+/// are (a template that rewrites them), or too few to be worth keeping.
+fn opening_tokens(messages: &[ChatMessage], opening: u32, tokens: &[LlamaToken], piece: impl Fn(LlamaToken) -> Vec<u8>) -> usize {
+    let Some(head) = messages.first().filter(|m| matches!(m.role, Role::System)).and_then(|m| m.content.get(..opening as usize)) else {
+        return 0;
+    };
+    // Looked for by its last words: a template may trim what comes before.
+    let head = head.trim_end();
+    let mut from = head.len().saturating_sub(120);
+    while !head.is_char_boundary(from) {
+        from += 1;
+    }
+    let tail = &head.as_bytes()[from..];
+    if tail.is_empty() {
+        return 0;
+    }
+    let mut text: Vec<u8> = Vec::with_capacity(head.len() + 1024);
+    for (i, &t) in tokens.iter().enumerate() {
+        let seen = text.len();
+        text.extend_from_slice(&piece(t));
+        // Only what this token brought, and enough before it to hold the tail.
+        let back = seen.saturating_sub(tail.len());
+        if text[back..].windows(tail.len()).any(|w| w == tail) {
+            return if i >= kvkeep::LOSE_MIN { i } else { 0 };
+        }
+        // Well past where it should have ended: it is not in there.
+        if text.len() > 2 * head.len() + 4096 {
+            break;
+        }
+    }
+    0
+}
+
 /// How far a state holding `held` can be resumed for `prompt`: their common
 /// prefix — or all of `held`, where the rest of it spells what the prompt says
 /// there (`respelled_len`), with the tokens to decode then.
@@ -2228,6 +2264,23 @@ fn set_aside(dec: &mut Decoder, k: &mut Kept, cached: &[LlamaToken], media: Opti
     }
 }
 
+/// Keep what the cache holds — `tokens`, the opening of a new conversation, and
+/// nothing past it — for the next one of its kind, if there is room to spare.
+fn keep_opening(dec: &mut Decoder, k: &mut Kept, tokens: &[LlamaToken], steer: f32, log: bool) {
+    let size = state_size(dec);
+    let budget = aside_budget(k.keep.aside_bytes());
+    let mut kept = false;
+    if size <= budget / 4 {
+        match copy_state(dec, LlamaStateSeqFlags::empty()) {
+            Ok(state) => kept = k.keep.keep_opening(tokens.to_vec(), state, steer, budget),
+            Err(e) => eprintln!("llama-keep: could not keep the opening ({e})"),
+        }
+    }
+    if log {
+        eprintln!("llama-keep: {} the opening, {} tokens ({} MiB)", if kept { "kept" } else { "no room for" }, tokens.len(), size >> 20);
+    }
+}
+
 /// What is set aside on disk, with `more` to come, fits the room the store
 /// has for this model: the oldest goes until it does.
 fn fit_disk(keep: &mut kvkeep::Keep<LlamaToken, Saved>, st: &kvkeep::Store, more: u64) {
@@ -2338,8 +2391,35 @@ fn keep_before_cut(
     if lost >= kvkeep::LOSE_MIN && (found.is_some() || live * 4 < cached.len() * 3) {
         set_aside(dec, k, cached, None, steer, live);
     }
-    if let Some(i) = found {
-        let a = k.keep.take_aside(i);
+    if let Some(found) = found.filter(|f| f.stays) {
+        // Copied: it stays set aside, for the conversation it is of, or for
+        // the next one that begins as this does.
+        let t0 = Instant::now();
+        if let Some(a) = k.keep.lend_aside(found) {
+            let opening = a.opening;
+            let (held, points) = (a.tokens.clone(), a.points.clone());
+            dec.clear_kv_cache();
+            cached.clear();
+            let put = put_state(dec, &a.state, LlamaStateSeqFlags::empty());
+            k.keep.points = points;
+            if let Err(e) = put {
+                eprintln!("llama-keep: could not copy what is set aside into the cache ({e}); reading it again");
+                k.keep.points.clear();
+                dec.clear_kv_cache();
+                return 0;
+            }
+            *cached = held;
+            prefix = resume_len(model, cached, tokens, n_ctx).0.min(tokens.len() - 1);
+            if log {
+                eprintln!(
+                    "llama-keep: copied {} tokens of {}, resuming at {prefix} ({} ms)",
+                    cached.len(),
+                    if opening { "an opening" } else { "a conversation set aside" },
+                    t0.elapsed().as_millis()
+                );
+            }
+        }
+    } else if let Some(a) = found.and_then(|f| k.keep.take_aside(f)) {
         let file = a.state.file().cloned();
         let t0 = Instant::now();
         dec.clear_kv_cache();
@@ -2468,9 +2548,30 @@ fn keep_before_media(
     if held >= kvkeep::LOSE_MIN && (found.is_some() || live == 0) {
         set_aside(dec, k, cached, media_cache.as_ref(), steer, 0);
     }
-    let Some(i) = found else { return live };
-    let a = k.keep.take_aside(i);
+    let Some(found) = found else { return live };
     let t0 = Instant::now();
+    if found.stays {
+        // What a new conversation begins with, or one it only begins like:
+        // copied, it stays for the next.
+        let Some(a) = k.keep.lend_aside(found).filter(|a| a.media.is_none()) else { return 0 };
+        let held = a.tokens.clone();
+        dec.clear_kv_cache();
+        cached.clear();
+        *media_cache = None;
+        let put = put_state(dec, &a.state, LlamaStateSeqFlags::empty());
+        k.keep.points.clear();
+        if let Err(e) = put {
+            eprintln!("llama-keep: could not copy what is set aside into the cache ({e}); reading it again");
+            dec.clear_kv_cache();
+            return 0;
+        }
+        *cached = held;
+        if log {
+            eprintln!("llama-keep: copied {} tokens set aside for a prompt with pictures ({} ms)", cached.len(), t0.elapsed().as_millis());
+        }
+        return cached.len();
+    }
+    let Some(a) = k.keep.take_aside(found) else { return 0 };
     dec.clear_kv_cache();
     cached.clear();
     *media_cache = None;
@@ -2516,31 +2617,36 @@ fn keep_before_media(
     }
 }
 
-/// Decode `tokens[from..]` into the context in `n_batch`-sized chunks, setting
-/// logits on the final token. `n_batch` must be ≥ 1.
-///
-/// At each position in `stops`, before decoding on from it, `at_stop` runs —
-/// it takes a point there (kvkeep), so the batches are cut at them.
+/// Decode `tokens[from..]` into the context, `step` at a time, setting logits
+/// on the final token. Where it got to: short of the end when `stopped` says
+/// so, asked before each step. `step` is the micro-batch — what llama.cpp cuts
+/// a bigger batch into anyway: handed four at once, a long prompt could not be
+/// stopped until all of it was read (18 s for 6 400 tokens on a 9B model, and
+/// minutes on a slow machine), and the ring moved every 2048 tokens.
 #[allow(clippy::too_many_arguments)]
 fn decode_prompt(
     dec: &mut Decoder,
     batch: &mut LlamaBatch,
     tokens: &[LlamaToken],
     from: usize,
-    n_batch: usize,
+    step: usize,
     mut on_batch: impl FnMut(usize, usize),
     stops: &[usize],
     mut at_stop: impl FnMut(&mut Decoder, usize),
-) -> Result<()> {
+    stopped: impl Fn() -> bool,
+) -> Result<usize> {
     let n_prompt = tokens.len();
     let mut pos = from;
     on_batch(pos, n_prompt); // initial position (KV-reused prefix counts as done)
     while pos < n_prompt {
+        if stopped() {
+            return Ok(pos);
+        }
         if stops.contains(&pos) {
             at_stop(dec, pos);
         }
         let next_stop = stops.iter().copied().filter(|&s| s > pos).min().unwrap_or(usize::MAX);
-        let end = (pos + n_batch).min(n_prompt).min(next_stop);
+        let end = (pos + step.max(1)).min(n_prompt).min(next_stop);
         batch.clear();
         for (j, tok) in tokens[pos..end].iter().enumerate() {
             batch.add(*tok, (pos + j) as i32, &[0], pos + j == n_prompt - 1)?;
@@ -2549,7 +2655,7 @@ fn decode_prompt(
         pos = end;
         on_batch(pos, n_prompt);
     }
-    Ok(())
+    Ok(pos)
 }
 
 /// Where generated events go. Production streams them over a Tauri IPC channel;
@@ -2863,6 +2969,7 @@ fn run_turn(
         // unset on this path made the media cache invisible and, worse, made
         // it look broken.
         let (pos, reused_media) = prefill_media(
+            model,
             dec.ctx_mut(),
             mtmd,
             media_cache,
@@ -2977,6 +3084,30 @@ fn run_turn(
             );
         }
 
+        // The words every new conversation of this kind begins with.
+        let opening = if req.params.opening > 0 && prefix < req.params.opening as usize {
+            opening_tokens(&req.messages, req.params.opening, &tokens, |t| piece_bytes(model, t))
+        } else {
+            0
+        };
+        // Asked to read those and no more, while nothing else is asked: so
+        // the next new conversation's first words do not wait for them.
+        if req.params.prime {
+            let needed = opening > prefix
+                && kept.as_deref_mut().is_some_and(|k| {
+                    // Read already; or it would cost the conversation in the
+                    // cache, memory having no room for both.
+                    !k.keep.has_opening(&tokens[..opening], *steer)
+                        && (cached.len() < kvkeep::LOSE_MIN
+                            || state_size(dec) + kvkeep::points_bytes(&k.keep.points) + k.keep.aside_bytes() <= aside_budget(k.keep.aside_bytes()))
+                });
+            if !needed {
+                return done_event_reused(sink, opening as u32, 0, 0.0, "primed", opening as u32);
+            }
+            tokens.truncate(opening);
+            n_prompt = opening;
+        }
+
         // A conversation set aside that this prompt goes on from, the one in
         // the cache set aside before it is lost, a point to go back to.
         if let Some(k) = kept.as_deref_mut() {
@@ -3013,10 +3144,11 @@ fn run_turn(
         }
 
         // Report prompt-processing progress, but only when the new tail spans
-        // more than one batch — short prefills would just flash a ring.
+        // more than one micro-batch — less than that is over in one step.
+        let n_ubatch = (dec.ctx().n_ubatch() as usize).clamp(1, n_batch);
         let progress = |from: usize| {
             move |done: usize, total: usize| {
-                if total.saturating_sub(from) > n_batch {
+                if total.saturating_sub(from) > n_ubatch {
                     let _ = sink.emit(StreamEvent::Prefill {
                         processed: done as u32,
                         total: total as u32,
@@ -3029,29 +3161,71 @@ fn run_turn(
         // tolerate partial KV reuse (llama.cpp's decode returns an error); if so,
         // clear the KV and decode the whole prompt fresh. If that still fails, reset
         // state so the next turn / new chat starts clean instead of staying broken.
-        let stops = match kept.as_deref() {
-            Some(k) if k.stuck => point_stops(&k.keep.points, prefix, n_prompt, n_batch, dec.ctx().n_ubatch() as usize),
+        // The opening is kept where the read reaches its end, and the text
+        // after it read on from there, as the next conversation will read it.
+        let open_at = if opening > prefix
+            && kept.as_deref().is_some_and(|k| !k.keep.has_opening(&tokens[..opening], *steer))
+        {
+            opening
+        } else {
+            0
+        };
+        let mut stops = match kept.as_deref() {
+            Some(k) if k.stuck => point_stops(&k.keep.points, prefix.max(open_at), n_prompt, n_batch, n_ubatch),
             _ => Vec::new(),
         };
+        if open_at > 0 && prefix > 0 {
+            stops.push(prefix);
+        }
+        if open_at > 0 {
+            stops.push(open_at);
+        }
+        let steer_now = *steer;
         let taken = |dec: &mut Decoder, n: usize| {
-            if let Some(k) = kept.as_deref_mut() {
+            let Some(k) = kept.as_deref_mut() else { return };
+            if n == open_at && n > 0 {
+                keep_opening(dec, k, &tokens[..n], steer_now, dump_reuse);
+            }
+            if k.stuck {
                 match copy_state(dec, LlamaStateSeqFlags::PARTIAL_ONLY) {
                     Ok(state) => k.keep.add_point(n, state, points_cap()),
                     Err(e) => eprintln!("llama-keep: no point at {n} ({e})"),
                 }
             }
         };
-        if let Err(e) = decode_prompt(dec, &mut batch, &tokens, prefix, n_batch, progress(prefix), &stops, taken) {
+        let stopped = || cancel.load(Ordering::Relaxed);
+        let mut read = decode_prompt(dec, &mut batch, &tokens, prefix, n_ubatch, progress(prefix), &stops, taken, stopped);
+        if let Err(e) = &read {
             eprintln!("prompt decode (reuse from {prefix}) failed: {e:#}; retrying from a clean KV");
             dec.clear_kv_cache();
             if let Some(k) = kept.as_mut() {
                 k.keep.points.clear();
             }
-            if let Err(e2) = decode_prompt(dec, &mut batch, &tokens, 0, n_batch, progress(0), &[], |_: &mut Decoder, _| {}) {
+            prefix = 0;
+            read = decode_prompt(dec, &mut batch, &tokens, 0, n_ubatch, progress(0), &[], |_: &mut Decoder, _| {}, stopped);
+        }
+        let read = match read {
+            Ok(n) => n,
+            Err(e) => {
                 dec.clear_kv_cache();
                 cached.clear();
-                return Err(e2).context(trf!("提示词解码失败", "prompt decode failed"));
+                return Err(e).context(trf!("提示词解码失败", "prompt decode failed"));
             }
+        };
+        // Stopped partway: what was read stays, for the prompt sent next —
+        // the same document, asked about otherwise — to go on from.
+        if read < n_prompt {
+            tokens.truncate(read);
+            *cached = tokens;
+            return done_event_reused(sink, n_prompt as u32, 0, 0.0, "cancelled", prefix as u32);
+        }
+        if req.params.prime {
+            // Read to its end, where no stop falls: kept here.
+            if let Some(k) = kept.as_deref_mut() {
+                keep_opening(dec, k, &tokens, *steer, dump_reuse);
+            }
+            *cached = tokens;
+            return done_event_reused(sink, n_prompt as u32, 0, 0.0, "primed", prefix as u32);
         }
         kv_reused = prefix as u32;
         *cached = tokens; // KV now holds the full prompt
@@ -3455,6 +3629,7 @@ fn run_turn(
 /// number of positions resident after the prefill.
 #[allow(clippy::too_many_arguments)]
 fn prefill_media(
+    model: &LlamaModel,
     ctx: &mut LlamaContext,
     mtmd: &mut MtmdContext,
     media_cache: &mut Option<MediaCache>,
@@ -3545,9 +3720,33 @@ fn prefill_media(
         *cache = None;
     };
 
+    // Stopped before the end: what is read whole is recorded, up to `text`
+    // bytes of the prompt and `n_images` pictures, and the next prompt goes on
+    // from there; `exact` when nothing past it is in the cache. Left without a
+    // record, one press of Stop had the whole conversation read again, its
+    // pictures with it.
+    let tail_start = prompt.len() - tail.len();
+    let reused_images = images.len() - new_images.len();
+    let record_read = |ctx: &mut LlamaContext, cache: &mut Option<MediaCache>, text: usize, n_images: usize, n_past: i32, extra: i32, exact: bool| {
+        if n_past <= 0 || text == 0 {
+            clear_all(ctx, cache);
+            return;
+        }
+        *cache = Some(MediaCache {
+            prompt: prompt[..text].to_string(),
+            image_keys: image_keys[..n_images].to_vec(),
+            n_past,
+            extra_cells: extra,
+            body: String::new(),
+            n_past_body: 0,
+            complete: exact,
+        });
+    };
+
     let mut bitmaps: Vec<MtmdBitmap> = Vec::with_capacity(new_images.len());
     for p in new_images {
         if cancel.load(Ordering::Relaxed) {
+            record_read(ctx, media_cache, tail_start, reused_images, start_past, start_extra, true);
             return Ok((start_past.max(0), start_past.max(0) as u32));
         }
         // Oversized screenshots (full-page captures at 2x scale reach tens of
@@ -3577,8 +3776,9 @@ fn prefill_media(
     // prefill events. Split the tail at the media markers instead — one
     // segment per image — tokenize each piece, then eval them sequentially,
     // emitting progress between segments. Positions stay identical to a
-    // whole-tail eval because every split point is a marker (special-token)
-    // boundary. The segment containing the BODY boundary (end of the render
+    // whole-tail eval because every split point is the edge of a marker, where
+    // the library cuts the text itself — the text after a picture a segment
+    // of its own, read a step at a time (below). The segment containing the BODY boundary (end of the render
     // without the generation tail) is split once more, so the anchor's KV
     // position is observable for the next turn's reuse. If the segment count
     // doesn't line up (defensive), fall back to a single whole-tail eval.
@@ -3595,7 +3795,10 @@ fn prefill_media(
                     seg_texts.push(((*part).to_string(), Vec::new()));
                 }
             } else {
-                seg_texts.push((format!("{marker}{part}"), vec![i - 1]));
+                seg_texts.push((marker.to_string(), vec![i - 1]));
+                if !part.is_empty() {
+                    seg_texts.push(((*part).to_string(), Vec::new()));
+                }
             }
         }
         if seg_texts.is_empty() {
@@ -3609,7 +3812,6 @@ fn prefill_media(
     // anchor is observable. The boundary is where the generation header
     // starts — a special-token edge, so re-tokenizing the halves separately
     // is BPE-safe. Skipped (anchor disabled) if it would cut a marker.
-    let tail_start = prompt.len() - tail.len();
     let mut body_seg: Option<usize> = None;
     if segmented && prompt_body.len() > tail_start && prompt_body.len() <= prompt.len() {
         let rel = prompt_body.len() - tail_start;
@@ -3645,7 +3847,10 @@ fn prefill_media(
 
     struct Seg {
         chunks: llama_cpp_2::mtmd::MtmdInputChunks,
-        positions: i32,
+        /// The tokens, where it is text and nothing else.
+        text: Option<Vec<LlamaToken>>,
+        /// Cells it takes beyond its positions (`MediaCache::extra_cells`).
+        extra: i32,
     }
 
     let mut segs: Vec<Seg> = Vec::new();
@@ -3662,9 +3867,15 @@ fn prefill_media(
         match mtmd.tokenize(input, &seg_bitmaps) {
             Ok(c) => {
                 let p = c.total_positions();
+                let n = c.total_tokens() as i32;
                 total_pos += p;
-                total_cells += c.total_tokens() as i32;
-                segs.push(Seg { chunks: c, positions: p });
+                total_cells += n;
+                let text = (0..c.len())
+                    .map(|k| c.get(k).and_then(|x| x.text_tokens().map(<[LlamaToken]>::to_vec)))
+                    .collect::<Option<Vec<_>>>()
+                    .map(|t| t.concat())
+                    .filter(|t| !t.is_empty());
+                segs.push(Seg { chunks: c, text, extra: n - p });
             }
             Err(e) => {
                 clear_all(ctx, media_cache);
@@ -3688,6 +3899,7 @@ fn prefill_media(
         ));
     }
     if cancel.load(Ordering::Relaxed) {
+        record_read(ctx, media_cache, tail_start, reused_images, start_past, start_extra, true);
         return Ok((start_past.max(0), start_past.max(0) as u32));
     }
 
@@ -3706,29 +3918,72 @@ fn prefill_media(
     let mut n_past = start_past;
     let mut n_past_body: i32 = 0;
     let last = segs.len() - 1;
+    // What is read whole so far: bytes of the prompt, pictures, extra cells.
+    let (mut text_read, mut images_read, mut extra_read) = (tail_start, reused_images, start_extra);
+    let step = (ctx.n_ubatch() as usize).clamp(1, n_batch.max(1) as usize);
+    let mut batch = LlamaBatch::new(step, 1);
+    let progress = |n_past: i32| {
+        if report {
+            let _ = sink.emit(StreamEvent::Prefill { processed: n_past.max(0) as u32, total: grand_total.max(0) as u32 });
+        }
+    };
     for (i, seg) in segs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            // Mid-prefill cancel: the KV holds a partial media prefill the
-            // cache can't describe — drop it so the next turn starts clean.
-            clear_all(ctx, media_cache);
+            record_read(ctx, media_cache, text_read, images_read, n_past, extra_read, true);
             return Ok((start_past.max(0), start_past.max(0) as u32));
         }
-        n_past = match seg.chunks.eval_chunks(mtmd, ctx, n_past, 0, n_batch, i == last) {
+        let read = if let Some(tokens) = &seg.text {
+            // Text goes a micro-batch at a time, as `decode_prompt` has it:
+            // the library's own loop could not be stopped, nor say how far.
+            let whole = n_past;
+            let mut failed = None;
+            for (k, part) in tokens.chunks(step).enumerate() {
+                if k > 0 && cancel.load(Ordering::Relaxed) {
+                    // Up to the last token read, where the tokens spell the
+                    // prompt; a hybrid model's cache cannot go back to where
+                    // the text began.
+                    let skip = usize::from(tokens[0] == model.vocab().bos());
+                    let said: Vec<u8> = tokens[skip..k * step].iter().flat_map(|&t| piece_bytes(model, t)).collect();
+                    let upto = text_read + said.len();
+                    if prompt.is_char_boundary(upto) && prompt.as_bytes()[text_read..].starts_with(&said) {
+                        record_read(ctx, media_cache, upto, images_read, n_past, extra_read, true);
+                    } else {
+                        record_read(ctx, media_cache, text_read, images_read, whole, extra_read, false);
+                    }
+                    return Ok((start_past.max(0), start_past.max(0) as u32));
+                }
+                batch.clear();
+                let ends = i == last && k * step + part.len() == tokens.len();
+                for (j, &t) in part.iter().enumerate() {
+                    batch.add(t, n_past + j as i32, &[0], ends && j + 1 == part.len())?;
+                }
+                if let Err(e) = ctx.decode(&mut batch) {
+                    failed = Some(e.to_string());
+                    break;
+                }
+                n_past += part.len() as i32;
+                progress(n_past);
+            }
+            failed.map_or(Ok(n_past), Err)
+        } else {
+            let read = seg.chunks.eval_chunks(mtmd, ctx, n_past, 0, n_batch, i == last).map_err(|e| e.to_string());
+            if let Ok(p) = read {
+                progress(p);
+            }
+            read
+        };
+        n_past = match read {
             Ok(p) => p,
             Err(e) => {
                 clear_all(ctx, media_cache);
                 bail!(trf!("图文预填充失败:{e}", "multimodal prefill failed: {e}"));
             }
         };
-        let _ = seg.positions; // tracked via n_past
+        text_read += seg_texts[i].0.len();
+        images_read += seg_texts[i].1.len();
+        extra_read += seg.extra;
         if body_seg == Some(i) {
             n_past_body = n_past;
-        }
-        if report {
-            let _ = sink.emit(StreamEvent::Prefill {
-                processed: n_past.max(0) as u32,
-                total: grand_total.max(0) as u32,
-            });
         }
     }
 
@@ -5021,20 +5276,46 @@ fn render_chat_with(
     // The model's own template, where llama.cpp's built-in rendition of it
     // was shown not to be what the model was trained on (see jinja.rs).
     if let Some(j) = jinja_template(model) {
-        let turns: Vec<super::jinja::Turn> = messages
-            .iter()
-            .map(|m| super::jinja::Turn {
-                role: role_str(&m.role),
-                content: &m.content,
-                reasoning: m.reasoning_content.as_deref(),
-            })
-            .collect();
-        match j.render_with(&turns, add_ass, kw) {
+        let render = |messages: &[ChatMessage]| {
+            let turns: Vec<super::jinja::Turn> = messages
+                .iter()
+                .map(|m| super::jinja::Turn {
+                    role: role_str(&m.role),
+                    content: &m.content,
+                    reasoning: m.reasoning_content.as_deref(),
+                })
+                .collect();
+            j.render_with(&turns, add_ass, kw)
+        };
+        match render(messages) {
             Ok(p) => return Ok(p),
-            Err(e) => eprintln!("[llama] chat template did not render this conversation ({e}); using the built-in rendition"),
+            Err(e) => {
+                if let Some(Ok(p)) = joined_users(messages).map(|m| render(&m)) {
+                    return Ok(p);
+                }
+                eprintln!("[llama] chat template did not render this conversation ({e}); using the built-in rendition");
+            }
         }
     }
     render_builtin(model, messages, add_ass)
+}
+
+/// The messages with user turns that follow one another made one, or none
+/// when none do: a reply stopped before its first word is not kept, so the
+/// question after it follows the one before, and a template that takes turns
+/// by turns only refuses that.
+fn joined_users(messages: &[ChatMessage]) -> Option<Vec<ChatMessage>> {
+    let mut out: Vec<ChatMessage> = Vec::with_capacity(messages.len());
+    for m in messages {
+        match out.last_mut() {
+            Some(last) if matches!((&last.role, &m.role), (Role::User, Role::User)) => {
+                last.content = format!("{}\n\n{}", last.content, m.content);
+                last.images.extend(m.images.iter().cloned());
+            }
+            _ => out.push(m.clone()),
+        }
+    }
+    (out.len() < messages.len()).then_some(out)
 }
 
 /// llama.cpp's own rendering of the chat — the embedded template as its
@@ -10660,6 +10941,54 @@ mod point_stop_tests {
 
     fn at(n: usize) -> kvkeep::Point<Saved> {
         kvkeep::Point { n, state: std::rc::Rc::new(Saved { model: Part::Mem(kvkeep::Pages::new(0).unwrap()), head: None }) }
+    }
+
+    /// The opening is found by its words, whatever the template puts round
+    /// them, and ends a token short; never where they are not there, or few.
+    /// A reply stopped before its first word leaves two questions in a row;
+    /// Gemma 3's and Mistral's templates raise on that.
+    #[test]
+    fn questions_in_a_row_are_one_for_a_template_that_takes_turns() {
+        let m = |role: Role, content: &str| ChatMessage { role, content: content.into(), reasoning_content: None, images: vec![] };
+        let strict = "{%- for m in messages -%}{%- if (m.role == 'user') != (loop.index0 % 2 == 0) -%}\
+                      {{ raise_exception('Conversation roles must alternate') }}{%- endif -%}\
+                      [{{ m.role }}]{{ m.content }}{%- endfor -%}";
+        let j = super::super::jinja::Compiled::new(strict, "", "").unwrap();
+        let render = |ms: &[ChatMessage]| {
+            let turns: Vec<_> = ms
+                .iter()
+                .map(|m| super::super::jinja::Turn { role: role_str(&m.role), content: &m.content, reasoning: None })
+                .collect();
+            j.render_with(&turns, false, super::super::jinja::Kwargs::default())
+        };
+        let asked = [m(Role::User, "a"), m(Role::User, "b"), m(Role::Assistant, "c"), m(Role::User, "d")];
+        assert!(render(&asked).is_err());
+        assert_eq!(render(&joined_users(&asked).unwrap()).unwrap(), "[user]a\n\nb[assistant]c[user]d");
+        assert!(joined_users(&asked[1..]).is_none());
+    }
+
+    #[test]
+    fn the_opening_ends_where_its_words_do() {
+        let words: String = (0..400).map(|i| format!("word{i} ")).collect();
+        let msg = |c: &str| {
+            vec![
+                ChatMessage { role: Role::System, content: format!("{c}\n\nworkspace: /tmp/数据"), reasoning_content: None, images: vec![] },
+                ChatMessage { role: Role::User, content: "hi".into(), reasoning_content: None, images: vec![] },
+            ]
+        };
+        let m = msg(words.trim());
+        // One token a byte, the text's own start 5 in.
+        let text = format!("<sys>{}\n\nworkspace: /tmp/数据</sys>", words.trim());
+        let tokens: Vec<LlamaToken> = text.bytes().map(|b| LlamaToken(b as i32)).collect();
+        let piece = |t: LlamaToken| vec![t.0 as u8];
+        let n = words.trim().len() as u32;
+        assert_eq!(opening_tokens(&m, n, &tokens, piece), 5 + n as usize - 1);
+        assert_eq!(opening_tokens(&m, 0, &tokens, piece), 0);
+        assert_eq!(opening_tokens(&m, 1 << 20, &tokens, piece), 0, "longer than the message");
+        assert_eq!(opening_tokens(&m, m[0].content.len() as u32 - 1, &tokens, piece), 0, "within a character");
+        assert_eq!(opening_tokens(&m, 40, &tokens, piece), 0, "too few to be worth it");
+        assert_eq!(opening_tokens(&m, n, &tokens[600..], |_| b"x".to_vec()), 0, "not in the prompt");
+        assert_eq!(opening_tokens(&m[1..], 2, &tokens, piece), 0, "no system message");
     }
 
     #[test]

@@ -474,6 +474,11 @@ pub struct Aside<T, S> {
     pub tag: Option<String>,
     /// When it was set aside, in ms since the epoch.
     pub at: u64,
+    /// No conversation: what every new one of a kind begins with (the words
+    /// Chaty opens a chat or a Code session with), read once and gone on from
+    /// by each. Copied into the cache, never taken out of here; no one's, so
+    /// it is not saved to disk, and short of memory it just goes.
+    pub opening: bool,
 }
 
 impl<T, S: StateBytes> Aside<T, S> {
@@ -502,7 +507,8 @@ impl<T: PartialEq, S> Aside<T, S> {
     /// A copy of a conversation this one goes on from: stale once this is set
     /// aside. A conversation with pictures and one without never are.
     fn stale_beside(&self, tokens: &[T], media: Option<&Media>, steer: f32) -> bool {
-        self.steer == steer
+        !self.opening
+            && self.steer == steer
             && match (media, &self.media) {
                 (None, None) => tokens.starts_with(&self.tokens),
                 (Some(new), Some(old)) => new.goes_on_from(old),
@@ -518,8 +524,20 @@ pub const MAX_POINTS: usize = 8;
 pub const LOSE_MIN: usize = 256;
 /// …and resumed only when it gives at least this many more than the cache.
 pub const GAIN_MIN: usize = 256;
+/// The openings kept: a chat's, a Code session's, and one more — another
+/// language, web design on.
+pub const MAX_OPENINGS: usize = 3;
 /// The most the copies set aside come to (llama-server's `--cache-ram`).
 pub const ASIDE_CAP: usize = 8 << 30;
+
+/// What `Keep::best_aside` found: which one, how far the prompt goes on from
+/// it, and whether it stays set aside (copied into the cache, not taken up).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Found {
+    used: u64,
+    pub reach: usize,
+    pub stays: bool,
+}
 
 pub fn points_bytes<S: StateBytes>(points: &[Point<S>]) -> usize {
     points.iter().map(|p| p.state.byte_len()).sum()
@@ -604,7 +622,7 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
     #[allow(clippy::too_many_arguments)]
     pub fn restore(&mut self, tokens: Vec<T>, media: Option<Media>, state: S, points: Vec<Point<S>>, steer: f32, used: u64, tag: Option<String>, at: u64) {
         self.clock = self.clock.max(used);
-        self.aside.push(Aside { tokens, media, state, points, steer, used, tag, at });
+        self.aside.push(Aside { tokens, media, state, points, steer, used, tag, at, opening: false });
     }
 
     /// Set the live conversation aside as written to disk, with the points
@@ -614,7 +632,7 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
         self.drop_points_after(keep_upto);
         self.clock += 1;
         self.aside.retain(|a| !a.stale_beside(&tokens, media.as_ref(), steer));
-        self.aside.push(Aside { tokens, media, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms() });
+        self.aside.push(Aside { tokens, media, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms(), opening: false });
     }
 
     /// The conversation in memory set aside longest ago goes to disk —
@@ -651,26 +669,83 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
     /// goes `GAIN_MIN` tokens beyond `live` (how far the cache already does)
     /// and keeps at least a quarter of what was set aside — a long
     /// conversation is not taken up for the few tokens it shares with a new
-    /// one. `reach` says how far one can be resumed.
-    pub fn best_aside(&self, steer: f32, live: usize, reach: impl Fn(&Aside<T, S>) -> usize) -> Option<usize> {
-        let mut best: Option<(usize, usize)> = None;
-        for (i, a) in self.aside.iter().enumerate() {
+    /// one. `reach` says how far one can be resumed. Named by its `used`,
+    /// which no two share: setting the one in the cache aside may move or
+    /// drop others before this one is taken up.
+    pub fn best_aside(&self, steer: f32, live: usize, reach: impl Fn(&Aside<T, S>) -> usize) -> Option<Found> {
+        let mut best: Option<Found> = None;
+        for a in &self.aside {
             if a.steer != steer {
                 continue;
             }
             let r = reach(a);
-            if r >= live + GAIN_MIN && r * 4 >= a.held() && best.is_none_or(|(_, b)| r > b) {
-                best = Some((i, r));
+            // As far as an opening goes, the opening: the smaller copy.
+            if r >= live + GAIN_MIN && r * 4 >= a.held() && best.is_none_or(|b| r > b.reach || (r == b.reach && a.opening)) {
+                // An opening stays for the next conversation, and so does one
+                // the prompt only begins like: taken up, it was cut there and
+                // the rest of it lost, for a new conversation's first words.
+                let stays = a.opening || (r * 4 < a.held() * 3 && a.held() - r >= LOSE_MIN);
+                best = Some(Found { used: a.used, reach: r, stays });
             }
         }
-        best.map(|(i, _)| i)
+        best
     }
 
     /// Take a conversation set aside up again: it is the one in the cache now.
-    pub fn take_aside(&mut self, i: usize) -> Aside<T, S> {
+    /// None if it went since it was found.
+    pub fn take_aside(&mut self, found: Found) -> Option<Aside<T, S>> {
+        let i = self.aside.iter().position(|a| a.used == found.used)?;
         let a = self.aside.remove(i);
         self.tag.clone_from(&a.tag);
-        a
+        Some(a)
+    }
+
+    /// One that stays where it is, for its state to be copied into the cache:
+    /// the newest now, and what the cache holds then is no one's yet.
+    pub fn lend_aside(&mut self, found: Found) -> Option<&Aside<T, S>> {
+        let i = self.aside.iter().position(|a| a.used == found.used)?;
+        self.clock += 1;
+        self.aside[i].used = self.clock;
+        self.tag = None;
+        self.gone = false;
+        Some(&self.aside[i])
+    }
+
+    /// Whether the opening `tokens` ends on is kept — to within the last few,
+    /// which the text after it can spell otherwise.
+    pub fn has_opening(&self, tokens: &[T], steer: f32) -> bool {
+        self.aside.iter().any(|a| {
+            a.opening && a.steer == steer && a.tokens.len().abs_diff(tokens.len()) <= 4 && {
+                let n = a.tokens.len().min(tokens.len());
+                a.tokens[..n] == tokens[..n]
+            }
+        })
+    }
+
+    /// Keep what a new conversation begins with. Nothing else goes for it: it
+    /// is a convenience, and takes a quarter of the budget at most.
+    pub fn keep_opening(&mut self, tokens: Vec<T>, state: S, steer: f32, budget: usize) -> bool {
+        let size = state.byte_len();
+        if size > budget / 4 || self.aside_bytes() + size > budget {
+            return false;
+        }
+        while self.aside.iter().filter(|a| a.opening).count() >= MAX_OPENINGS {
+            let oldest = (0..self.aside.len()).filter(|&i| self.aside[i].opening).min_by_key(|&i| self.aside[i].used);
+            self.aside.remove(oldest.expect("counted above"));
+        }
+        self.clock += 1;
+        self.aside.push(Aside {
+            tokens,
+            media: None,
+            state,
+            points: Vec::new(),
+            steer,
+            used: self.clock,
+            tag: None,
+            at: wall_ms(),
+            opening: true,
+        });
+        true
     }
 
     /// Set the live conversation aside, with its points. The live cache keeps
@@ -681,7 +756,7 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
         let points = self.points.clone();
         self.drop_points_after(keep_upto);
         self.clock += 1;
-        let entry = Aside { tokens, media, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms() };
+        let entry = Aside { tokens, media, state, points, steer, used: self.clock, tag: self.tag.clone(), at: wall_ms(), opening: false };
         let size = entry.bytes();
         if size > budget {
             return false;
@@ -1497,6 +1572,62 @@ mod tests {
         }
     }
 
+    fn take_first(k: &mut Keep<u32, Fake>) -> Aside<u32, Fake> {
+        let used = k.aside[0].used;
+        k.take_aside(Found { used, reach: 0, stays: false }).unwrap()
+    }
+
+    /// What every new conversation begins with is lent to each, and stays:
+    /// not made stale by one that goes on from it, not taken for one, not
+    /// saved, and never at another conversation's cost.
+    #[test]
+    fn an_opening_is_lent_to_each_new_conversation() {
+        let mut k = keep();
+        let opening: Vec<u32> = (0..2000).collect();
+        assert!(k.keep_opening(opening.clone(), Fake(10), 0.0, 100));
+        assert!(k.has_opening(&opening, 0.0) && k.has_opening(&opening[..1998], 0.0));
+        assert!(!k.has_opening(&opening, 0.5) && !k.has_opening(&opening[..1000], 0.0));
+        k.tag = Some("one".into());
+        assert!(k.set_aside((0..2300).collect(), None, Fake(20), 0.0, 0, 100));
+        assert_eq!(k.aside_len(), 2, "a conversation that begins with it does not make it stale");
+        // A new conversation: as far as either goes, the opening is lent.
+        let p: Vec<u32> = (0..2000).chain(9000..9100).collect();
+        let reach = |x: &Aside<u32, Fake>| x.tokens.iter().zip(&p).take_while(|(a, b)| a == b).count();
+        let f = k.best_aside(0.0, 0, reach).unwrap();
+        assert!(f.stays && f.reach == 2000);
+        assert!(k.lend_aside(f).is_some_and(|a| a.opening));
+        assert_eq!((k.aside_len(), k.tag.as_deref()), (2, None));
+        // Too big for its share, or over what is free: not kept, nothing goes.
+        assert!(!k.keep_opening((5000..7000).collect(), Fake(26), 0.0, 100));
+        assert!(!k.keep_opening((5000..7000).collect(), Fake(20), 0.0, 45));
+        assert_eq!(k.aside_len(), 2);
+        // No more than a few: the one longest unused goes for a new one.
+        for at in [10_000u32, 20_000, 30_000] {
+            assert!(k.keep_opening((at..at + 2000).collect(), Fake(1), 0.0, 100));
+        }
+        assert_eq!(k.aside.iter().filter(|a| a.opening).count(), MAX_OPENINGS);
+        assert!(!k.has_opening(&opening, 0.0));
+        assert_eq!(k.aside.iter().filter(|a| a.tag.as_deref() == Some("one")).count(), 1);
+    }
+
+    /// A conversation a new one only begins like is copied, not cut to what
+    /// they share; one the prompt goes on from is taken up; and the one found
+    /// is still the one taken after others went.
+    #[test]
+    fn one_that_only_begins_alike_stays_set_aside() {
+        let mut k = keep();
+        k.set_aside((0..4000).collect(), None, Fake(10), 0.0, 0, usize::MAX);
+        let to = |n: usize| move |_: &Aside<u32, Fake>| n;
+        assert!(k.best_aside(0.0, 0, to(2000)).unwrap().stays);
+        assert!(!k.best_aside(0.0, 0, to(3900)).unwrap().stays);
+        k.set_aside((7000..9000).collect(), None, Fake(10), 0.0, 0, usize::MAX);
+        let second = |x: &Aside<u32, Fake>| if x.tokens[0] == 7000 { 2000 } else { 0 };
+        let f = k.best_aside(0.0, 0, second).unwrap();
+        assert!(k.drop_oldest(), "the first goes, and the second moves up");
+        assert_eq!(k.take_aside(f).unwrap().tokens[0], 7000);
+        assert!(k.take_aside(f).is_none());
+    }
+
     #[test]
     fn points_stay_spread_and_keep_the_last_two() {
         let mut k = keep();
@@ -1541,7 +1672,8 @@ mod tests {
         let p: Vec<u32> = (0..2100).collect();
         let reach = |x: &Aside<u32, Fake>| x.tokens.iter().zip(&p).take_while(|(a, b)| a == b).count();
         let i = k.best_aside(0.0, 0, reach).expect("a is resumed");
-        assert_eq!(k.take_aside(i).tokens.len(), 2000);
+        assert!(!i.stays);
+        assert_eq!(k.take_aside(i).unwrap().tokens.len(), 2000);
         // Not when the cache already gives nearly as much…
         let mut k = keep();
         k.set_aside(a.clone(), None, Fake(10), 0.0, 0, usize::MAX);
@@ -1579,7 +1711,7 @@ mod tests {
         k.set_aside(vec![2; 300], None, Fake(10), 0.0, 0, 100);
         k.set_aside(vec![3; 300], None, Fake(10), 0.0, 0, 100);
         // Taking one up and setting it aside again makes it the newest.
-        let a = k.take_aside(0);
+        let a = take_first(&mut k);
         k.set_aside(a.tokens, None, a.state, 0.0, 0, 100);
         assert!(k.drop_oldest());
         let left: Vec<u32> = k.aside.iter().map(|a| a.tokens[0]).collect();
@@ -1597,7 +1729,7 @@ mod tests {
         assert!(k.set_aside((0..1000).collect(), None, Fake(50), 0.0, 600, usize::MAX));
         // The cache keeps what it can still go back to; the copy has all three.
         assert_eq!(k.points.iter().map(|p| p.n).collect::<Vec<_>>(), vec![300, 600]);
-        let a = k.take_aside(0);
+        let a = take_first(&mut k);
         assert_eq!(a.points.iter().map(|p| p.n).collect::<Vec<_>>(), vec![300, 600, 900]);
         assert_eq!(a.bytes(), 50 + 15);
     }

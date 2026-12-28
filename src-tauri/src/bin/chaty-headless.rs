@@ -112,7 +112,8 @@ async fn dispatch(cmd: &str, args: Value, id: u64) {
             }
             None => Err("missing arg: on".into()),
         },
-        "generate" => {
+        // The same request, the reply not wanted (see commands::prime_opening).
+        "generate" | "prime_opening" => {
             let engine = engine_slot().lock().unwrap().clone();
             let Some(engine) = engine else {
                 reply(id, Err("no model loaded".into()));

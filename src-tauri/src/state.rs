@@ -29,6 +29,9 @@ pub struct AppState {
     /// turn of, whose caches other models kept are gone: a conversation keeps
     /// the cache of the model it was last run on only. Emptied by each load.
     pub went_on: Mutex<std::collections::HashSet<String>>,
+    /// Stops the engine reading ahead (`commands::prime_opening`), while it
+    /// does: anything else asked of it goes first.
+    prime: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 /// A generation in progress, held by the app rather than by a page.
@@ -49,7 +52,27 @@ pub struct LiveTurn {
 
 impl AppState {
     /// Clone out the active backend without holding the lock during generation.
+    /// Whoever asks for it is about to use it: what it was reading ahead stops.
     pub async fn backend(&self) -> Option<Arc<dyn InferenceBackend>> {
+        self.stop_reading_ahead();
         self.engine.read().await.clone()
+    }
+
+    /// The engine, to read ahead with, and what stops it.
+    pub async fn read_ahead(&self) -> Option<(Arc<dyn InferenceBackend>, Arc<AtomicBool>)> {
+        let backend = self.backend().await?;
+        let stop = Arc::new(AtomicBool::new(false));
+        *self.prime.lock().ok()? = Some(stop.clone());
+        Some((backend, stop))
+    }
+
+    /// Whatever the engine is reading ahead is let go: it is wanted, or to be
+    /// unloaded. What it had read stays with it.
+    pub fn stop_reading_ahead(&self) {
+        if let Ok(mut p) = self.prime.lock() {
+            if let Some(stop) = p.take() {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
     }
 }

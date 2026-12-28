@@ -670,6 +670,7 @@ pub fn run() {
             commands::set_ui_zoom,
             commands::set_tray_language,
             commands::generate,
+            commands::prime_opening,
             commands::cancel_generation,
             commands::skip_thinking,
             imagegen::image_model_probe,
@@ -871,6 +872,7 @@ pub fn run() {
                     {
                         let st = app.state::<AppState>();
                         st.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                        st.stop_reading_ahead();
                         let engine = st.engine.try_read().ok().and_then(|g| g.clone());
                         if let Some(engine) = engine {
                             for w in app.webview_windows().values() {
@@ -879,6 +881,10 @@ pub fn run() {
                             engine.unload_saving();
                         }
                     }
+                    if let Some(db) = app.try_state::<store::Db>() {
+                        db.tidy_now();
+                    }
+                    rag::tidy_now();
                     // Kill the automation browser first — the _exit below skips
                     // destructors, which would otherwise orphan Chrome.
                     browser::kill_now();

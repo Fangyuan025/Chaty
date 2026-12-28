@@ -187,6 +187,7 @@ pub async fn load_model(
             }),
         )
     };
+    state.stop_reading_ahead();
     let old = state.engine.write().await.take();
     *state.model.write().await = None;
     if let Some(old) = old {
@@ -601,6 +602,7 @@ pub fn forget_kept(app: &tauri::AppHandle, tags: Vec<String>) {
 pub async fn eject_model(state: State<'_, AppState>) -> Result<(), String> {
     // Ask any in-flight generation to stop, then drop the engine.
     state.cancel.store(true, Ordering::SeqCst);
+    state.stop_reading_ahead();
     let old = state.engine.write().await.take();
     *state.model.write().await = None;
     if let Some(old) = old {
@@ -2313,6 +2315,21 @@ pub async fn generate(
             });
             msg
         })
+}
+
+/// Read what the next new conversation begins with — the start of its system
+/// message, the same for every one — while nothing else is asked of the
+/// engine: its first word then waits only for what the user wrote. Anything
+/// asked meanwhile goes first, and goes on from what was read. Says nothing.
+#[tauri::command]
+pub async fn prime_opening(state: State<'_, AppState>, request: GenRequest) -> Result<(), String> {
+    if !request.params.prime {
+        return Ok(());
+    }
+    let Some((backend, stop)) = state.read_ahead().await else {
+        return Ok(());
+    };
+    backend.generate(request, Channel::new(|_| Ok(())), stop).await.map_err(|e| format!("{e:#}"))
 }
 
 /// Ask the in-flight generation (if any) to stop early.

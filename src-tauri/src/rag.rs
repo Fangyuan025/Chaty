@@ -84,6 +84,14 @@ fn embed(app: &tauri::AppHandle, texts: Vec<String>) -> Result<Vec<Vec<f32>>, St
 
 static DB: Mutex<Option<Connection>> = Mutex::new(None);
 
+/// The knowledge base's file, as `store::tidy` leaves one, if it was opened.
+pub fn tidy_now() {
+    let Ok(guard) = DB.try_lock() else { return };
+    if let Some(Err(e)) = guard.as_ref().map(crate::store::tidy) {
+        eprintln!("rag: not tidied: {e}");
+    }
+}
+
 fn with_db<T>(
     app: &tauri::AppHandle,
     f: impl FnOnce(&Connection) -> Result<T, String>,
@@ -99,6 +107,7 @@ fn with_db<T>(
         let conn = Connection::open(dir.join("rag.db")).map_err(|e| e.to_string())?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA secure_delete=ON;
              CREATE TABLE IF NOT EXISTS docs(
                id INTEGER PRIMARY KEY,
                name TEXT NOT NULL,

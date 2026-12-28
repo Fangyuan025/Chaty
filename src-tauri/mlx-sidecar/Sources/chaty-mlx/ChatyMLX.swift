@@ -70,6 +70,11 @@ struct WireParams: Decodable {
     /// Whose turn this is (a conversation's or a Code session's id): what is
     /// kept of it is known by it.
     var keepTag: String?
+    /// How many bytes of the system message every new conversation of this
+    /// kind begins with, and (`prime`) to read those ahead and no more — see
+    /// the app's `GenParams`.
+    var opening: Int?
+    var prime: Bool?
 }
 
 /// The automatic context a model settled on on this machine before, and what
@@ -997,9 +1002,37 @@ func applyTemplate(
         return try tokenizer.applyChatTemplate(
             messages: messages, tools: nil, additionalContext: extra)
     } catch {
-        guard let retry = filledForTemplate(messages) else { throw error }
-        return try tokenizer.applyChatTemplate(messages: retry, tools: nil, additionalContext: extra)
+        let filled = filledForTemplate(messages)
+        let joined = joinedForTemplate(messages)
+        for retry in [filled, joined, joined.flatMap(filledForTemplate)] {
+            guard let retry else { continue }
+            if let ids = try? tokenizer.applyChatTemplate(
+                messages: retry, tools: nil, additionalContext: extra)
+            {
+                return ids
+            }
+        }
+        throw error
     }
+}
+
+/// The messages with user turns that follow one another made one, or nil when
+/// none do: a reply stopped before its first word is not kept, so the question
+/// after it follows the one before. Gemma 3's and Mistral's templates take
+/// turns by turns only and raise on that, and every message in such a
+/// conversation failed. Only asked after the template refused the messages.
+func joinedForTemplate(_ messages: [[String: any Sendable]]) -> [[String: any Sendable]]? {
+    var out: [[String: any Sendable]] = []
+    for m in messages {
+        if let last = out.last, m["role"] as? String == "user", last["role"] as? String == "user",
+            let a = last["content"] as? String, let b = m["content"] as? String
+        {
+            out[out.count - 1]["content"] = a + "\n\n" + b
+        } else {
+            out.append(m)
+        }
+    }
+    return out.count < messages.count ? out : nil
 }
 
 /// The messages with what a strict template refuses to go without, or nil
@@ -1723,7 +1756,12 @@ final class Engine: @unchecked Sendable {
         var tag: String?
         /// When it was set aside, in ms since the epoch.
         var at: UInt64
+        /// No conversation: what every new one of a kind begins with, read
+        /// once and gone on from by each — copied, never taken out of here
+        /// (kvkeep.rs's `Aside::opening`).
+        var opening = false
     }
+    static let maxOpenings = 3
     /// This model's folder in the store (see KeepStore.swift); nil, nothing
     /// is kept on disk.
     var store: KeepStore?
@@ -1951,37 +1989,43 @@ final class Engine: @unchecked Sendable {
             guard let cache else { return 0 }
             return reachOf(trimmable: cache.allSatisfy { $0.isTrimmable }, held, evaluated, points)
         }
-        func bytes(_ cache: [KVCache]) -> Int {
-            cache.reduce(0) { sum, c in sum + c.state.reduce(0) { $0 + $1.nbytes } }
-        }
-        // Free for caches set aside: what the system can hand out and the GPU
-        // still take, less what is left free whatever is set aside. Below
-        // zero, memory is short by that much.
-        func spare() -> Int {
-            var f = Self.reclaimableMemory() ?? 0
-            if let rec = GPU.maxRecommendedWorkingSetBytes() {
-                f = min(f, Int(rec) - Memory.snapshot().activeMemory - Self.contextHeadroom)
-            }
-            return f - Self.freeReserve
-        }
         let live = reach(kvCache, kvTokens, kvEvaluated, points)
-        var found: Int? = nil
-        var furthest = live
-        for (i, a) in asides.enumerated() {
-            let r = reachOf(trimmable: a.trimmable, a.tokens, a.evaluated, a.points)
-            if r >= live + Self.keepMin, r * 4 >= a.tokens.count, r > furthest {
-                found = i
-                furthest = r
+        // The one that goes furthest beyond `live`, and whether it stays: an
+        // opening does, for the next conversation, and so does one the prompt
+        // only begins like — taken up, it was cut back to what they share and
+        // the rest of it lost, for a new conversation's first words.
+        func best(beyond live: Int, inMemory: Bool = false) -> (i: Int, reach: Int, stays: Bool)? {
+            var best: (i: Int, reach: Int, stays: Bool)? = nil
+            for (i, a) in asides.enumerated() where !inMemory || a.cache != nil {
+                let r = reachOf(trimmable: a.trimmable, a.tokens, a.evaluated, a.points)
+                guard r >= live + Self.keepMin, r * 4 >= a.tokens.count else { continue }
+                // As far as an opening goes, the opening: the smaller copy.
+                if let b = best, r < b.reach || (r == b.reach && !a.opening) { continue }
+                best = (i, r, a.opening || (r * 4 < a.tokens.count * 3 && a.tokens.count - r >= Self.keepMin))
             }
+            return best
         }
-        var taken = found.map { asides.remove(at: $0) }
+        /// A copy of the one at `i`, which stays where it is: no one's yet.
+        func lend(_ i: Int) -> Aside {
+            asideClock += 1
+            asides[i].used = asideClock
+            var a = asides[i]
+            a.cache = a.cache.map { $0.map { $0.copy() } }
+            a.tag = nil
+            return a
+        }
+        let found = best(beyond: live)
+        var furthest = found?.reach ?? live
+        let stays = found?.stays ?? false
+        var lent = stays
+        var taken = found.map { stays ? lend($0.i) : asides.remove(at: $0.i) }
         // The cache grows by what this prompt reads beyond what it resumes —
         // and one read back from disk takes what it held: the caches set
         // aside hold memory the conversation in hand would grow into, so
         // short of that, what was set aside longest ago goes to disk first
         // (or, with nowhere on disk, goes) — not the one taken up.
         var room = spare() - max(0, tokens.count - furthest) * tokenCost
-            - ((taken?.cache == nil) ? (taken?.disk?.loadBytes ?? 0) : 0)
+            - ((taken?.cache == nil) ? (taken?.disk?.loadBytes ?? 0) : stays ? (taken?.bytes ?? 0) : 0)
         while room < 0,
             let i = asides.indices.filter({ asides[$0].cache != nil })
                 .min(by: { asides[$0].used < asides[$1].used })
@@ -2007,16 +2051,18 @@ final class Engine: @unchecked Sendable {
                 // and it goes to disk again as the engine goes.
                 a.disk = nil
                 taken = a
-                store?.letGo(disk.file)
+                // One that stays, stays there.
+                if !stays { store?.letGo(disk.file) }
                 if log {
                     FileHandle.standardError.write(
                         ("mlx-keep: read \(a.evaluated) tokens back from disk (\(disk.loadBytes >> 20) MiB, "
-                            + "\(Int(Date().timeIntervalSince(t0) * 1000)) ms), its files deleted\n").data(using: .utf8)!)
+                            + "\(Int(Date().timeIntervalSince(t0) * 1000)) ms)\(stays ? "" : ", its files deleted")\n").data(using: .utf8)!)
                 }
             } catch {
                 // (`log` is the switch above here.)
                 FileHandle.standardError.write(Data("chaty-mlx: could not read a conversation back from disk: \(error)\n".utf8))
                 store?.letGo(disk.file)
+                if stays { asides.removeAll { $0.disk?.file === disk.file } }
                 taken = nil
                 furthest = live
             }
@@ -2025,13 +2071,13 @@ final class Engine: @unchecked Sendable {
         if !kvGone, let cache = kvCache, kvEvaluated >= kvTokens.count, lost >= Self.keepMin,
             taken != nil || live * 4 < kvEvaluated * 3
         {
-            let size = bytes(cache) + points.reduce(0) { $0 + $1.bytes }
+            let size = Self.bytes(cache) + points.reduce(0) { $0 + $1.bytes }
             // What is set aside may come to what is spare: half of what would
             // be free with none of it kept.
             let limit = env["CHATY_KEEP_MEM"] == "0" ? 0 : min(Self.asideCap, max(0, room))
             // The same conversation, set aside earlier and gone on from
             // since, is in this one.
-            asides.removeAll { a in kvTokens.starts(with: a.tokens) }
+            asides.removeAll { a in !a.opening && kvTokens.starts(with: a.tokens) }
             let entry = Aside(
                 cache: cache, tokens: kvTokens, evaluated: kvEvaluated, imageKeys: kvImageKeys,
                 state: kvState, anchor: inklingAnchor, turnKeys: kvTurnKeys, points: points,
@@ -2061,7 +2107,24 @@ final class Engine: @unchecked Sendable {
                     ("mlx-keep: \(whereTo) \(kvEvaluated) tokens"
                         + " (\(size >> 20) MiB; room \(limit >> 20) MiB)\n").data(using: .utf8)!)
             }
-            kvCache = nil
+            // Nothing goes further than what it shares with this prompt: that
+            // much is gone on from — cut back where it is, if it went to disk
+            // or could not be set aside, and otherwise from a copy, the
+            // opening's if that goes as far.
+            if taken == nil, live >= Self.keepMin {
+                if whereTo == "set aside" {
+                    kvCache = nil
+                    if let again = best(beyond: 0, inMemory: true) {
+                        furthest = again.reach
+                        taken = lend(again.i)
+                        lent = true
+                    }
+                } else {
+                    kvTag = nil
+                }
+            } else {
+                kvCache = nil
+            }
         }
         if let a = taken {
             kvCache = a.cache
@@ -2075,9 +2138,95 @@ final class Engine: @unchecked Sendable {
             kvTag = a.tag
             if log {
                 FileHandle.standardError.write(
-                    ("mlx-keep: took up \(a.evaluated) tokens set aside, resuming at \(furthest)\n")
+                    ("mlx-keep: \(!lent ? "took up" : a.opening ? "copied an opening of" : "copied") \(a.evaluated) tokens set aside, resuming at \(furthest)\n")
                         .data(using: .utf8)!)
             }
+        }
+    }
+
+    static func bytes(_ cache: [KVCache]) -> Int {
+        cache.reduce(0) { sum, c in sum + c.state.reduce(0) { $0 + $1.nbytes } }
+    }
+
+    /// Free for caches set aside: what the system can hand out and the GPU
+    /// still take, less what is left free whatever is set aside. Below zero,
+    /// memory is short by that much.
+    func spare() -> Int {
+        var f = Self.reclaimableMemory() ?? 0
+        if let rec = GPU.maxRecommendedWorkingSetBytes() {
+            f = min(f, Int(rec) - Memory.snapshot().activeMemory - Self.contextHeadroom)
+        }
+        return f - Self.freeReserve
+    }
+
+    /// How many of the prompt's tokens are the opening every new conversation
+    /// of this kind begins with (`WireParams.opening`): those up to where the
+    /// words said to be shared end, less the last, which the text after it may
+    /// spell otherwise. 0 when none is said, its words are not in the prompt
+    /// as they are, or they are too few. As llama.rs's `opening_tokens`.
+    func openingTokens(
+        _ tok: any MLXLMCommon.Tokenizer, messages: [WireMessage], opening: Int, tokens: [Int]
+    ) -> Int {
+        guard opening > 0, let head = messages.first, head.role == "system", head.content.utf8.count >= opening
+        else { return 0 }
+        // Looked for by its last words: a template may trim what comes before.
+        let said = String(decoding: Array(head.content.utf8)[..<opening], as: UTF8.self)
+        let tail = Data(String(said.reversed().drop { $0.isWhitespace }.prefix(60).reversed()).utf8)
+        guard !tail.isEmpty else { return 0 }
+        func holds(_ n: Int) -> Bool {
+            Data(tok.decode(tokenIds: Array(tokens[..<n]), skipSpecialTokens: false).utf8)
+                .range(of: tail, options: .backwards) != nil
+        }
+        // No more tokens than bytes, and what the template puts before them.
+        var hi = min(tokens.count, opening + 1024)
+        guard holds(hi) else { return 0 }
+        var lo = 0  // does not hold them
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if holds(mid) { hi = mid } else { lo = mid }
+        }
+        return hi - 1 >= Self.keepMin ? hi - 1 : 0
+    }
+
+    /// Whether the opening `tokens` is kept — to within the last few, which
+    /// the text after it can spell otherwise.
+    func hasOpening(_ tokens: ArraySlice<Int>) -> Bool {
+        asides.contains { a in
+            a.opening && a.cache != nil && abs(a.tokens.count - tokens.count) <= 4
+                && zip(a.tokens, tokens).allSatisfy { $0 == $1 }
+        }
+    }
+
+    /// Keep what the cache holds — `tokens`, the opening of a new
+    /// conversation, and nothing past it — for the next one of its kind, if
+    /// there is room to spare. Nothing goes for it but an older opening.
+    func keepOpening(_ tokens: [Int], cache: [KVCache], state: LMOutput.State?) {
+        let env = ProcessInfo.processInfo.environment
+        guard env["CHATY_KEEP"] != "0", env["CHATY_KEEP_MEM"] != "0" else { return }
+        let size = Self.bytes(cache)
+        let room = min(Self.asideCap - asides.reduce(0) { $0 + $1.bytes }, spare())
+        let fits = size <= room / 4
+        if fits {
+            let copy = cache.map { $0.copy() }
+            guard zip(copy, cache).allSatisfy({ type(of: $0) == type(of: $1) }) else { return }
+            // Computed now, not left as work that keeps what it reads alive.
+            eval(copy.flatMap(\.state))
+            while asides.filter(\.opening).count >= Self.maxOpenings,
+                let i = asides.indices.filter({ asides[$0].opening }).min(by: { asides[$0].used < asides[$1].used })
+            {
+                asides.remove(at: i)
+            }
+            asideClock += 1
+            asides.append(
+                Aside(
+                    cache: copy, tokens: tokens, evaluated: tokens.count, imageKeys: [], state: state, anchor: nil,
+                    turnKeys: [], points: [], bytes: size, used: asideClock,
+                    trimmable: copy.allSatisfy { $0.isTrimmable }, disk: nil, tag: nil, at: KeepStore.nowMs(),
+                    opening: true))
+        }
+        if env["CHATY_MLX_DUMP_REUSE"] != nil || env["CHATY_DUMP_REUSE"] == "1" {
+            FileHandle.standardError.write(
+                Data("mlx-keep: \(fits ? "kept" : "no room for") the opening, \(tokens.count) tokens (\(size >> 20) MiB)\n".utf8))
         }
     }
 
@@ -3358,7 +3507,7 @@ final class Engine: @unchecked Sendable {
         // complete block (mirrors the llama.cpp engine's behaviour).
         // Whatever was asked: a prompt that still ends on an opened thought
         // puts the model inside one, and the stream has to say so.
-        do {
+        if p.prime != true {
             let tail = context.tokenizer.decode(
                 tokenIds: Array(tokens.suffix(6)), skipSpecialTokens: false)
             // The template's own tag: a stored turn carries it back to the
@@ -3374,6 +3523,32 @@ final class Engine: @unchecked Sendable {
                 let opened = tail.range(of: tag, options: .backwards).map { String(tail[$0.lowerBound...]) } ?? tag + "\n"
                 out.emit(["event": "token", "text": opened])
             }
+        }
+
+        // The words every new conversation of this kind begins with — looked
+        // for where the cache does not already go on into this prompt.
+        let opening =
+            p.prime == true || kvTokens.isEmpty || !tokens.starts(with: kvTokens)
+            ? openingTokens(context.tokenizer, messages: messages, opening: p.opening ?? 0, tokens: tokens) : 0
+        // Asked to read those and no more, while nothing else is asked: so the
+        // next new conversation's first words do not wait for them.
+        if p.prime == true {
+            let held = kvCache.map(Self.bytes) ?? 0
+            // Read already; or it would cost the conversation in the cache,
+            // memory having no room for both.
+            guard segmented, opening > 0, !hasOpening(tokens[..<opening]),
+                kvEvaluated < Self.keepMin
+                    || held + points.reduce(0, { $0 + $1.bytes }) + asides.reduce(0, { $0 + $1.bytes })
+                        <= min(Self.asideCap, spare())
+            else {
+                out.emit([
+                    "event": "done", "promptTokens": opening, "completionTokens": 0,
+                    "tokensPerSecond": 0, "stopReason": "primed", "reused": opening,
+                ])
+                return
+            }
+            tokens = Array(tokens[...opening])
+            pendingBlock = []
         }
 
         let total = tokens.count
@@ -3587,6 +3762,19 @@ final class Engine: @unchecked Sendable {
                 mediaRuns.isEmpty && !warm.allSatisfy({ $0.isTrimmable })
                 && ProcessInfo.processInfo.environment["CHATY_KEEP"] != "0"
             var nextStep = start + Self.pointStep
+            /// Stopped before the reply: what was read stays, for the prompt
+            /// sent next — the same document, asked about otherwise — to go on
+            /// from. Dropped, 36 s of reading was done over (Inkling 2 Mini).
+            func stopped() {
+                guard pos > 0 else {
+                    self.finish(prompt: total, done: 0, tps: 0, reason: "cancelled", generated: nil)
+                    return
+                }
+                self.finish(
+                    prompt: total, done: 0, tps: 0, reason: "cancelled", generated: Array(tokens[..<pos]),
+                    images: Array(imageKeys.prefix(mediaRuns.prefix { $0.end <= pos }.count)),
+                    state: state, evaluated: pos, reused: start)
+            }
             /// Ordinary text, fed in chunks, positions threaded. Returns false
             /// if the caller should stop (cancelled).
             func runText(to stopAt: Int) -> Bool {
@@ -3595,18 +3783,20 @@ final class Engine: @unchecked Sendable {
                     resident: Memory.activeMemory)
                 while pos < stopAt {
                     if cancelFlag.isSet {
-                        self.finish(
-                            prompt: total, done: 0, tps: 0, reason: "cancelled", generated: nil)
+                        stopped()
                         return false
                     }
                     if takesPoints {
-                        let lastChunk = stopAt == prefillEnd && pos + chunk >= stopAt
-                        if pos == start || lastChunk || pos >= nextStep {
-                            self.takePoint(pos, cache: warm, state: state, boundary: pos == start)
+                        let lastChunk = stopAt == prefillEnd && pos + chunk >= stopAt && pos >= opening
+                        if pos == start || pos == opening || lastChunk || pos >= nextStep {
+                            // (The opening ends within a text, not where one begins.)
+                            self.takePoint(pos, cache: warm, state: state, boundary: pos == start && pos != opening)
                         }
                         if pos >= nextStep { nextStep = pos + Self.pointStep }
                     }
-                    let end = min(pos + chunk, stopAt)
+                    // The opening's end is a chunk's: the text after it is
+                    // read on from there, as the next conversation reads it.
+                    let end = min(pos + chunk, stopAt, pos < opening ? opening : stopAt)
                     let chunkText = LMInput.Text(
                         tokens: MLXArray(tokens[pos..<end].map(Int32.init)))
                     let before = Memory.activeMemory
@@ -3627,6 +3817,9 @@ final class Engine: @unchecked Sendable {
                         perPair: self.scratchPerPair, context: end + chunk, resident: resident)
                     state = result.state
                     pos = end
+                    if pos == opening, !self.hasOpening(tokens[..<opening]) {
+                        self.keepOpening(Array(tokens[..<opening]), cache: warm, state: state)
+                    }
                     if emitProgress {
                         out.emit(["event": "prefill", "processed": pos, "total": total])
                     }
@@ -3645,7 +3838,7 @@ final class Engine: @unchecked Sendable {
                 // pass rather than the picture itself.
                 let first = mediaRuns.firstIndex(where: { $0.end > pos }) ?? mediaRuns.count
                 if cancelFlag.isSet {
-                    self.finish(prompt: total, done: 0, tps: 0, reason: "cancelled", generated: nil)
+                    stopped()
                     return
                 }
                 if emitProgress {
@@ -3712,6 +3905,12 @@ final class Engine: @unchecked Sendable {
                 return
             }
             if !runText(to: prefillEnd) { return }
+            if p.prime == true {
+                self.finish(
+                    prompt: opening, done: 0, tps: 0, reason: "primed", generated: Array(tokens[..<pos]),
+                    state: state, evaluated: pos, reused: start)
+                return
+            }
 
             // 4. Decode with the M-RoPE state threaded through every step.
             // The library's TokenIterator evaluates the final prompt token

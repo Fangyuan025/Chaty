@@ -70,9 +70,12 @@ fn sources_from_json(s: Option<String>) -> Vec<MsgSource> {
     s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
+/// What is deleted is overwritten (`secure_delete`): SQLite only marks the
+/// pages free, and the words of a deleted conversation stayed in the file.
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+PRAGMA secure_delete = ON;
 CREATE TABLE IF NOT EXISTS conversations (
     id          TEXT PRIMARY KEY,
     title       TEXT NOT NULL,
@@ -255,6 +258,36 @@ pub fn rebuild_broken_indexes(path: &Path) -> Option<String> {
     eprintln!("store: {report}");
     crate::errlog::append_error("database", &report);
     Some(report)
+}
+
+/// The room a database takes past what is in it before it is written anew,
+/// and the largest one that is: quitting does not wait on more.
+const SLACK: i64 = 1 << 20;
+const TIDY_MAX: i64 = 256 << 20;
+
+/// Leave a database file as it is best found, as the app quits: written anew
+/// where a quarter of it or more is empty — it never shrank, and pages emptied
+/// before `secure_delete` still held what was deleted — and its write-ahead
+/// log, which keeps earlier copies of what changed, folded in and emptied.
+pub fn tidy(conn: &Connection) -> rusqlite::Result<()> {
+    // Another process may be reading it (the agent in another app): not now.
+    conn.busy_timeout(std::time::Duration::from_millis(300))?;
+    let n = |what: &str| conn.query_row(&format!("PRAGMA {what}"), [], |r| r.get::<_, i64>(0));
+    let (page, pages, free) = (n("page_size")?, n("page_count")?, n("freelist_count")?);
+    if free * 4 >= pages && free * page >= SLACK && pages * page <= TIDY_MAX {
+        conn.execute_batch("VACUUM;")?;
+    }
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+}
+
+impl Db {
+    /// `tidy`, unless something is still at work on it.
+    pub fn tidy_now(&self) {
+        let Ok(conn) = self.0.try_lock() else { return };
+        if let Err(e) = tidy(&conn) {
+            eprintln!("store: not tidied: {e}");
+        }
+    }
 }
 
 fn integrity_problems(conn: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -2153,6 +2186,49 @@ mod tests {
         assert_eq!(super::code_session_find_conn(&reader, "Lighthouse").unwrap(), ["new", "old"]);
         assert!(reader.execute("DELETE FROM code_sessions", []).is_err(), "it only reads");
         drop(reader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_is_deleted_leaves_the_file() {
+        let dir = std::env::temp_dir().join(format!("chaty-tidy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chaty.db");
+        let holds = |word: &str| {
+            ["chaty.db", "chaty.db-wal"].iter().any(|f| {
+                std::fs::read(dir.join(f)).is_ok_and(|b| b.windows(word.len()).any(|w| w == word.as_bytes()))
+            })
+        };
+        // Deleted by an earlier build, which left the words in the file.
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(super::SCHEMA).unwrap();
+            old.execute_batch("PRAGMA secure_delete = OFF;").unwrap();
+            let add = "INSERT INTO code_sessions (id, title, data, created_at, updated_at) VALUES (?1, 't', ?2, 1, 1)";
+            old.execute(add, params!["gone", "a-secret-of-old ".repeat(200_000)]).unwrap();
+            old.execute(add, params!["kept", "still here"]).unwrap();
+            old.execute("DELETE FROM code_sessions WHERE id = 'gone'", []).unwrap();
+        }
+        assert!(holds("a-secret-of-old"));
+        let before = std::fs::metadata(&path).unwrap().len();
+        let db = super::init_db(&path).unwrap();
+        db.0.lock()
+            .unwrap()
+            .execute("INSERT INTO code_sessions (id, title, data, created_at, updated_at) VALUES ('new', 't', 'a-secret-of-now', 1, 1)", [])
+            .unwrap();
+        db.0.lock().unwrap().execute("DELETE FROM code_sessions WHERE id = 'new'", []).unwrap();
+        db.tidy_now();
+        assert!(!holds("a-secret-of-old") && !holds("a-secret-of-now"));
+        assert!(std::fs::metadata(&path).unwrap().len() * 4 < before);
+        assert_eq!(std::fs::metadata(dir.join("chaty.db-wal")).map_or(0, |m| m.len()), 0);
+        let kept: String = db.0.lock().unwrap().query_row("SELECT data FROM code_sessions", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, "still here");
+        // In use: left for the next time, not waited for.
+        let busy = db.0.lock().unwrap();
+        db.tidy_now();
+        drop(busy);
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
