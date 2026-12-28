@@ -39,6 +39,8 @@ pub enum Tier {
     Similar,
     /// Written as a pattern — `\s+` where the file has whitespace.
     Pattern,
+    /// The same letters broken into other lines, or spaced otherwise.
+    Respaced,
 }
 
 #[derive(Debug)]
@@ -794,6 +796,11 @@ pub fn locate(text: &str, old: &str, new: &str) -> Result<Located, Miss> {
         }
     }
 
+    // The same letters, spaced otherwise: only what the edit changes is put in.
+    if let Some(hit) = vs.iter().find_map(|(o, nw, _)| respaced(text, o, nw)) {
+        return Ok(hit);
+    }
+
     // Tier 4: one clearly closest window.
     let mut best: Option<(f32, f32, usize, usize)> = None; // (score, runner-up, variant, window)
     for (vi, (o, _, _)) in vs.iter().enumerate() {
@@ -873,7 +880,129 @@ pub fn prefix_viable(text: &str, partial_old: &str) -> bool {
             return true;
         }
     }
-    false
+    // Lines broken elsewhere than the file's, of its very letters.
+    named_but_for_spacing(text, complete)
+}
+
+/// A text's letters without its whitespace: each with where it stands (in
+/// bytes), and what stands between it and the one before.
+struct Letters {
+    at: Vec<(usize, char)>,
+    /// Whitespace before the letter, and a line break in it.
+    gap: Vec<(bool, bool)>,
+}
+
+impl Letters {
+    fn new(s: &str) -> Self {
+        let (mut at, mut gap, mut now) = (Vec::new(), Vec::new(), (false, false));
+        for (i, c) in s.char_indices() {
+            if c.is_whitespace() {
+                now = (true, now.1 || c == '\n');
+            } else {
+                at.push((i, c));
+                gap.push(std::mem::take(&mut now));
+            }
+        }
+        Letters { at, gap }
+    }
+    /// Letters `k-1` and `k` belong to one word.
+    fn joined(&self, k: usize) -> bool {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        k > 0 && k < self.at.len() && !self.gap[k].0 && word(self.at[k - 1].1) && word(self.at[k].1)
+    }
+    fn end(&self, k: usize) -> usize {
+        self.at[k].0 + self.at[k].1.len_utf8()
+    }
+}
+
+/// The one place in `text` with the letters of `old` in their order, words
+/// parted where `old` parts them: its first letter's index, with the letters
+/// of both.
+fn place_but_for_spacing(text: &str, old: &str) -> Option<(usize, Letters, Letters)> {
+    let o = Letters::new(old);
+    let n = o.at.len();
+    if n < 8 {
+        return None;
+    }
+    let f = Letters::new(text);
+    let mut hits = f.at.windows(n).enumerate().filter(|(_, w)| w.iter().zip(&o.at).all(|(a, b)| a.1 == b.1)).map(|(i, _)| i);
+    let at = hits.next()?;
+    if hits.next().is_some() || (1..n).any(|k| o.joined(k) != f.joined(at + k)) {
+        return None;
+    }
+    Some((at, f, o))
+}
+
+/// The edit where `old` is the file's text but for its line breaks and spaces.
+/// A Qwen3.5 4B, asked for another port, wrote the four lines of a config file
+/// as one, three times, and was shown the file's own lines each time; what it
+/// meant was never in doubt. The letters that change are put into the file and
+/// the rest stays as it is laid out. Only a change within one line: where a new
+/// line or a new entry goes is what the other spacing leaves open.
+fn respaced(text: &str, old: &str, new: &str) -> Option<Located> {
+    let (at, f, o) = place_but_for_spacing(text, old)?;
+    let n = Letters::new(new);
+    let (ol, nl) = (o.at.len(), n.at.len());
+    let least = ol.min(nl);
+    let mut head = (0..least).take_while(|&k| o.at[k].1 == n.at[k].1).count();
+    let mut tail = (0..least - head).take_while(|&k| o.at[ol - 1 - k].1 == n.at[nl - 1 - k].1).count();
+    // Whole words change, not letters of them.
+    while head > 0 && (o.joined(head) || n.joined(head)) {
+        head -= 1;
+    }
+    while tail > 0 && (o.joined(ol - tail) || n.joined(nl - tail)) {
+        tail -= 1;
+    }
+    // What is kept has to be spaced alike in both: a space taken out, or a
+    // line broken, would be a change of its own, and lost.
+    let same = |i: usize, j: usize| o.joined(i) == n.joined(j) && o.gap[i].1 == n.gap[j].1;
+    if !(1..head).all(|k| same(k, k)) || !(1..tail).all(|k| same(ol - k, nl - k)) {
+        return None;
+    }
+    let (adds, drops) = (head + tail < nl, head + tail < ol);
+    let (from, to, put) = if adds && drops {
+        (f.at[at + head].0, f.end(at + ol - tail - 1), &new[n.at[head].0..n.end(nl - tail - 1)])
+    } else {
+        // Put in, or taken out: between two letters of what is kept.
+        if adds == drops || head == 0 || tail == 0 {
+            return None;
+        }
+        let (before, after) = (f.end(at + head - 1), f.at[at + ol - tail].0);
+        let spaced = f.gap[at + ol - tail].0;
+        if adds {
+            // …that stand on one line, or it is open which one it goes on.
+            if text[before..after].contains('\n') {
+                return None;
+            }
+            (before, before, &new[n.end(head - 1)..if spaced { n.end(nl - tail - 1) } else { n.at[nl - tail].0 }])
+        } else {
+            // With the space before it, or after it where it opens a line.
+            let last = f.end(at + ol - tail - 1);
+            if text[before..last].contains('\n') {
+                (f.at[at + head].0, after, "")
+            } else {
+                (before, last, if !spaced && n.gap[nl - tail].0 { " " } else { "" })
+            }
+        }
+    };
+    if put.contains('\n') || text[from..to].contains('\n') {
+        return None;
+    }
+    let line = |byte: usize| text[..byte].matches('\n').count();
+    Some(Located {
+        tier: Tier::Respaced,
+        text: format!("{}{put}{}", &text[..from], &text[to..]),
+        start_line: line(from),
+        span: 1,
+        lines: (line(f.at[at].0) + 1, line(f.at[at + ol - 1].0) + 1),
+        similarity: 1.0,
+    })
+}
+
+/// Whether `old` names one place in the file but for its spacing: such an
+/// edit may land (see `respaced`), so its new_string is worth waiting for.
+pub fn named_but_for_spacing(text: &str, old: &str) -> bool {
+    place_but_for_spacing(text, old).is_some()
 }
 
 /// The one stretch of lines (first and last, 0-based) with the very text of
@@ -1031,6 +1160,74 @@ mod tests {
     }
 
     #[test]
+    fn the_same_letters_spaced_otherwise_take_the_change_alone() {
+        let file = "{\n  \"name\": \"demo\",\n  \"port\": 3000\n}\n";
+        // chaty-qwen3.5-4b, verbatim, but for the closing tag's line break.
+        for (old, new) in [
+            ("{\"name\": \"demo\", \"port\": 3000}", "{\"name\": \"demo\", \"port\": 8080}"),
+            ("{\"name\": \"demo\",\"port\": 3000}\n", "{\"name\": \"demo\",\"port\": 8080}\n"),
+            ("{\"name\":\"demo\",\"port\":3000}", "{\"name\":\"demo\",\"port\":8080}"),
+        ] {
+            let m = locate(file, old, new).unwrap();
+            assert_eq!(m.tier, Tier::Respaced);
+            assert_eq!(m.text, file.replace("3000", "8080"));
+            assert_eq!((m.start_line, m.span, m.lines), (2, 1, (1, 4)));
+        }
+        // A whole word changes: 3000 to 3500 is one number, not a digit of it.
+        let m = locate(file, "{\"name\": \"demo\", \"port\": 3000}", "{\"name\": \"demo\", \"port\": 3500}").unwrap();
+        assert_eq!(m.text, file.replace("3000", "3500"));
+        // Lines run together in code, too: the rest keeps its layout.
+        let code = "function area(w, h) {\n\n    const a = w * h;\n    return a;\n}\n";
+        let m = locate(code, "function area(w, h) { const a = w * h; return a; }", "function area(w, h) { const a = w * h; return a / 2; }").unwrap();
+        assert_eq!(m.text, code.replace("return a;", "return a / 2;"));
+        // Put in and taken out, within a line.
+        let run = "function area(w, h) { const a = w * h; return a; }";
+        for (was, now) in [("(w, h) {", "(w, h, k) {"), ("(w, h) {", "(w) {"), ("w * h;", "w * h * 2;"), ("const a", "a")] {
+            let m = locate(code, run, &run.replacen(was, now, 1)).unwrap();
+            assert_eq!(m.text, code.replacen(was, now, 1), "{was} → {now}");
+        }
+    }
+
+    #[test]
+    fn what_other_spacing_leaves_open_is_not_guessed() {
+        let file = "{\n  \"name\": \"demo\",\n  \"port\": 3000\n}\n";
+        let old = "{\"name\": \"demo\", \"port\": 3000}";
+        for new in [
+            // A new entry: on which line?
+            "{\"name\": \"demo\", \"port\": 3000, \"debug\": true}",
+            // An entry gone, and changes on two lines.
+            "{\"name\": \"demo\"}",
+            "{\"name\": \"tide\", \"port\": 8080}",
+            // Nothing but spacing.
+            "{ \"name\": \"demo\", \"port\": 3000 }",
+        ] {
+            assert!(matches!(locate(file, old, new), Err(Miss::NotFound(_))), "{new}");
+        }
+        // Two places.
+        let twice = format!("{file}{file}");
+        assert!(locate(&twice, old, "{\"name\": \"demo\", \"port\": 8080}").is_err());
+        // Words the file parts and old_string joins are not the same words,
+        // and a space taken out of what is kept is a change of its own.
+        let py = "x = not\\\n  done\ny = first + second\n";
+        assert!(place_but_for_spacing(py, "y = firstsecond").is_none());
+        let sql = "select a from b\nwhere c = 1 and d = 2\n";
+        assert!(respaced(sql, "select a from b where c = 1 and d = 2", "selecta from b where c = 1 and d = 3").is_none());
+        assert!(respaced(sql, "selecta from b where c = 1 and d = 2", "selecta from b where c = 1 and d = 3").is_none());
+        assert_eq!(
+            respaced(sql, "select a from b where c = 1 and d = 2", "select a from b where c = 1 and d = 3").unwrap().text,
+            sql.replace("d = 2", "d = 3")
+        );
+    }
+
+    #[test]
+    fn an_edit_spaced_otherwise_is_waited_for() {
+        let file = "alpha = {\n  one: 1, two: 2,\n  three: 3,\n}\n";
+        assert!(prefix_viable(file, "alpha = { one: 1,\n two: 2, three: 3,\n}"));
+        assert!(!prefix_viable(file, "alpha = { one: 1,\n four: 4, five: 5,\n}"));
+        assert!(named_but_for_spacing(file, "alpha = { one: 1, two: 2, three: 3, }"));
+    }
+
+    #[test]
     fn lines_run_together_are_told_so() {
         let miss = |text: &str, old: &str| match locate(text, old, "x") {
             Err(Miss::NotFound(said)) => said,
@@ -1167,8 +1364,12 @@ mod tests {
         let old = "  const q=[];\n  for (let i=0; i<w; i++) q.push('grunt');\n  return q;";
         let new = "  let q=[];\n  for (let i=0; i<w; i++) q.push('grunt');\n  return q;";
         let m = ok(text, old, new);
-        assert_eq!(m.tier, Tier::Similar);
+        assert_eq!(m.tier, Tier::Respaced);
         // The kept line is the file's spelling, not the drifted one.
+        assert!(m.text.contains("  let q=[];\n  for (let i = 0; i < w; i++) q.push('grunt');"), "{}", m.text);
+        // A letter off as well: closely alike, no more.
+        let m = ok(text, &old.replace("'grunt')", "'grunts')"), &new.replace("'grunt')", "'grunts')"));
+        assert_eq!(m.tier, Tier::Similar);
         assert!(m.text.contains("  let q=[];\n  for (let i = 0; i < w; i++) q.push('grunt');"), "{}", m.text);
 
         // Two equally close blocks: not guessed.

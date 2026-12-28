@@ -1812,6 +1812,10 @@ fn located_note(file: &str, m: &crate::edit_match::Located) -> String {
             "已编辑 {file}(old_string 里的 \\s 是正则写法——edit_file 按原文逐字匹配,不是正则搜索;这次按空白通配唯一对上了第 {a}-{b} 行,已替换。下次直接从文件原样抄写)。",
             "edited {file} (old_string used \\s, a regular-expression class — edit_file matches the text as written, it is not a pattern search; read as whitespace it matched one place, lines {a}-{b}, which was replaced. Next time copy the text as it is)."
         ),
+        Tier::Respaced => trf!(
+            "已编辑 {file}(old_string 和第 {a}-{b} 行是同样的字,只是换行或空格不同;你改的那几个字已改到文件里,其余按文件原来的排版保留)。",
+            "edited {file} (old_string has the same text as lines {a}-{b}, with other line breaks or spaces; the words you changed were changed in the file, and the rest keeps the file's own layout)."
+        ),
         Tier::Similar => {
             let pct = (m.similarity * 100.0).round() as u32;
             trf!(
@@ -1860,7 +1864,7 @@ pub fn agent_edit_check(path: String, prior: Vec<EditOp>, old_string: String, do
     .map(|r| r.old_string);
     if done {
         let found = |o: &str| cur.contains(o) || crate::edit_match::locate(&cur, o, "").is_ok();
-        if again.as_deref().is_some_and(found) {
+        if again.as_deref().is_some_and(found) || crate::edit_match::named_but_for_spacing(&cur, &old_string) {
             return Ok(());
         }
         return crate::edit_match::locate(&cur, &old_string, "").map(|_| ()).map_err(miss_message);

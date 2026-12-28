@@ -76,8 +76,9 @@
 - **Small models put a missed edit right more often.** After an edit whose text
   was not in the file, reading the file again was refused as a repeat, though
   the error asked for it; and an edit that differs from the file only in its
-  line breaks is now told so, with the lines as they are. chaty-qwen3.5-4b
-  changed a value in a three-line JSON file in 9 tries of 10, from 4 of 12.
+  line breaks or spaces now lands, the words it changes put into the file and
+  the rest left as it is laid out. chaty-qwen3.5-4b, which writes a four-line
+  JSON file as one line, changes a value in it at the first try, eight in eight.
 - **Sending with no model loaded** opens the list of your models, where it had
   opened the system's folder picker. What you typed stays.
 - **Find in a chat** no longer covers the match it is on, as it did in the
