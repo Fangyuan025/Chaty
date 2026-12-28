@@ -97,6 +97,9 @@ Most of all with small models, which this version was tried on.
 - **Small text has more contrast.** Labels, dates, hints and placeholders were
   too faint against the page, most of all in the light theme and on the
   sidebar.
+- **One typeface throughout.** Model names, the settings' list and half the
+  buttons were in the system's font — Arial on Windows — beside text that was
+  not. The dots between two facts have room around them again.
 - **Right-click a conversation** to pin, rename or delete it — in chat, in
   Code and in the picture and music studios. The menu there had a greyed-out
   Copy and nothing else.

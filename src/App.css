@@ -1,3 +1,15 @@
+/* The dot between two facts — "Qwen · 4B · 38 days ago". The text font's is a
+   tenth of an em, spaces and all half of one, and the line ran together: this
+   one character is the system's. Its line is no taller for it. */
+@font-face {
+  font-family: "Middle Dot";
+  src: local("Arial"), local("ArialMT"), local("Helvetica Neue"), local("Segoe UI"), local("Liberation Sans"), local("DejaVu Sans");
+  unicode-range: U+B7;
+  ascent-override: 90%;
+  descent-override: 20%;
+  line-gap-override: 0%;
+}
+
 /* ============================================================================
    Design tokens — the single source of truth for color, elevation, radius,
    and motion. Components must reference tokens, never raw values.
@@ -91,7 +103,7 @@
     0 14px 36px rgba(0, 0, 0, 0.36);
 
   /* ---- type ---- */
-  --font-body: "Instrument Sans Variable", -apple-system, BlinkMacSystemFont, "PingFang SC",
+  --font-body: "Middle Dot", "Instrument Sans Variable", -apple-system, BlinkMacSystemFont, "PingFang SC",
     "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
   /* Latin reads in the serif; CJK stays on the sans stack (PingFang before the
      generic serif), so 中文 keeps its usual look. */
@@ -321,6 +333,16 @@
 /* A dialog holding the keyboard for what is in it is not itself a control. */
 [tabindex="-1"]:focus-visible {
   outline: none;
+}
+
+/* A button has a font of its own, the system's, and Arial on Windows: a
+   model's name, the settings' list and half the buttons were in it, beside
+   text that was not. */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
 }
 
 /* Icons inside buttons/labels sit on the text baseline by default and look
