@@ -1,5 +1,74 @@
 # Changelog
 
+## v2.4.9 — Straight to it (2026-12-28)
+
+### The first word comes sooner, and Stop stops
+
+- **A new conversation starts at once.** What each new one begins with — Code
+  mode's instructions and tools, or the system prompt in chat — was read again
+  from its first word every time. It is now read once, while the model has
+  nothing else to do after it loads, and each new conversation goes on from a
+  copy of it. The first word of a new Code session came after 0.6 seconds
+  instead of 6.5 on Qwen3.5 9B, and after 0.9 instead of 17.7 on Qwen3.8 27B
+  (MLX). A message sent while it is still being read goes on from as far as
+  that got, and the replies are the same, word for word.
+- **Stop works while the prompt is being read.** It waited until all of it
+  was: 18 seconds on Qwen3.5 9B for 6,400 tokens. It now takes under one, with
+  pictures in the prompt as well — only one being looked at is finished first
+  — and what was read by then is kept, so the next message goes on from there.
+- **A reply stopped before its first word says so**, with the button to ask
+  again beside it, where there was an empty space.
+- **Naming a Code session no longer comes before its answer.** The title is
+  made once the first reply is done.
+
+### Typing goes where you are looking
+
+- **The message box is ready.** Chaty as it opens, a conversation or a session
+  you go to, Chat, Code and the studios: you can type at once, where the box
+  had to be clicked first. A button beside it leaves you in it.
+- **A dialog has the keyboard while it is open.** What was typed over the
+  settings or the shortcut list went into the message box behind, and Enter
+  sent it. ⌘K's search takes what you type from its first letter, and closing
+  a dialog puts you back where you were.
+- **An Enter you were already typing no longer allows a command.** In Code,
+  one that ended your message, or a word in Chinese input, as the question
+  came up also answered it. A key now answers a question that has been on
+  screen a moment, with nothing being typed.
+
+### Easier to read, easier to reach
+
+- **A picture opens whole**, where a tall one was cut at the bottom of the
+  viewer. A click shows it across the full width, to scroll.
+- **Small text has more contrast.** Labels, dates, hints and placeholders were
+  too faint against the page, most of all in the light theme and on the
+  sidebar.
+- **Right-click a conversation** to pin, rename or delete it — in chat, in
+  Code and in the picture and music studios. The menu there had a greyed-out
+  Copy and nothing else.
+- **No flicker before a short read.** The ring that shows how much of a prompt
+  has been read appears once that takes a moment, and tokens are counted from
+  the reply's first.
+- Pictures in a conversation can be opened from the keyboard, and the shortcut
+  list shows the Mac's own keys for bringing Chaty to the front.
+
+### Smaller things
+
+- **Small models put a missed edit right more often.** After an edit whose text
+  was not in the file, reading the file again was refused as a repeat, though
+  the error asked for it; and an edit that differs from the file only in its
+  line breaks is now told so, with the lines as they are. chaty-qwen3.5-4b
+  changed a value in a three-line JSON file in 9 tries of 10, from 4 of 12.
+- **Sending with no model loaded** opens the list of your models, where it had
+  opened the system's folder picker. What you typed stays.
+- **Small windows.** The welcome page opens at its top and fits, the hint in
+  the message box keeps to one line, and the settings' search has its height.
+- **What you delete leaves the disk.** The text of a deleted conversation or
+  knowledge base stayed in the free space of Chaty's database until something
+  was written over it, and the file never got smaller. It is now cleared as it
+  is deleted, and the file is trimmed when Chaty quits.
+- Security updates for the libraries that read property lists and talk to the
+  Linux desktop.
+
 ## v2.4.8 — Plugged in (2026-12-23)
 
 ### Chaty's agent in T3 Code and other apps
