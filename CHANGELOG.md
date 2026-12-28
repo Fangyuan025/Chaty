@@ -62,6 +62,12 @@
 
 ### Smaller things
 
+- **A small job in Code ends when it is done.** Asked to make one folder,
+  Qwen3.5 9B made it and then listed it again and again until the turn was
+  paused for running out of steps, three times in three; now it ends with its
+  answer, in half the time, seven in seven. A model whose thinking says the
+  work is done, and which then only looks once more, is asked for the answer
+  instead.
 - **Small models put a missed edit right more often.** After an edit whose text
   was not in the file, reading the file again was refused as a repeat, though
   the error asked for it; and an edit that differs from the file only in its

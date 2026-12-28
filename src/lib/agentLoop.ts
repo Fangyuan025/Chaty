@@ -113,6 +113,7 @@ import {
   answerAfterGate,
 } from "./wrapupGate";
 import { isReadOnlyCommand, isSymbolicCheck } from "./readOnlyCmd";
+import { saysDone } from "./saysDone";
 import { changeCounts } from "./diff";
 import { liveRate } from "./liveRate";
 import {
@@ -668,8 +669,8 @@ export function thinkSuffix(mode: ThinkMode, zh: boolean, thinkSwitch?: boolean)
   if (mode === "off") return thinkSwitch ? "\n/no_think" : "";
   if (mode !== "deep") return "";
   return zh
-    ? "\n(本步请充分思考后再行动:先分析现状,权衡几种做法,再决定调用哪个工具。)"
-    : "\n(Think this step through thoroughly before acting: read the state, weigh a few approaches, then choose the tool.)";
+    ? "\n(本步请充分思考后再行动:先分析现状,权衡几种做法,再决定下一步是调用哪个工具,还是已经做完、直接用文字答复。)"
+    : "\n(Think this step through thoroughly before acting: read the state, weigh a few approaches, then choose the tool — or, if it is all done, just answer in words.)";
 }
 
 /**
@@ -847,8 +848,8 @@ export function grantsLine(dirs: string[], zh: boolean, history: ChatMessage[]):
  *  at the end of what it reads, it is the last thing before the work. */
 export function narrateLine(zh: boolean): string {
   return zh
-    ? "\n\n(边做边说:我看不到你的思考。每做完一小步或者有了发现,就在下一个调用里加上 note 参数,用一两句话告诉我刚才做了什么、发现了什么、接下来做什么;不要连续两三个调用都不带。)"
-    : "\n\n(Talk as you work: I can't see your thinking. After each small step, or when you find something out, give your next call a note argument — a sentence or two on what you did or found and what's next. Never two or three calls without one.)";
+    ? "\n\n(边做边说:我看不到你的思考。每做完一小步或者有了发现,就在下一个调用里加上 note 参数,用一两句话告诉我刚才做了什么、发现了什么、接下来做什么;不要连续两三个调用都不带。都做完了就直接用文字答复,不要为了说话再调用工具。)"
+    : "\n\n(Talk as you work: I can't see your thinking. After each small step, or when you find something out, give your next call a note argument — a sentence or two on what you did or found and what's next. Never two or three calls without one. Once it is all done, just answer in words; don't call a tool to say so.)";
 }
 
 /** The `note` rule's example, written in the call format the turn teaches. */
@@ -3499,6 +3500,17 @@ export function withoutNul(content: string): string {
   );
 }
 
+/** A call that only looks: a listing, a search, a read-only command. */
+const isObservation = (call: ToolCall): boolean =>
+  ["list_dir", "glob", "grep"].includes(call.name) ||
+  (call.name === "bash" && isReadOnlyCommand(asStr(call.args?.command)));
+
+/** The same, and a file or a picture read: nothing is any different for it. */
+const onlyLooks = (call: ToolCall): boolean => {
+  const spec = toolSpec(call.name);
+  return isObservation(call) || (spec?.source === "native" && spec.perm === "read" && (call.name as string) !== "use_skill");
+};
+
 /** The loop's own word on a call it did not run. No result of the tool's, so
  *  never framed as one from outside: told that `Make the call again like this`
  *  was data and no instruction, a model had every reason not to. */
@@ -4244,6 +4256,7 @@ export async function runAgentTurn(
   };
   // Tool calls run this turn, and how many were sent back for a note.
   let stepsThisTurn = 0;
+  const stepsRun: ToolStep[] = [];
   /** Tools that actually ran this turn (not refused, not intercepted). */
   let ranTools = 0;
   /** understand_repo was run on the model's behalf this turn. */
@@ -4398,6 +4411,50 @@ export async function runAgentTurn(
     storeAssistantTurn(messages, raw.trim(), opts.reasoningField);
     return text;
   };
+  /** The answer to a turn whose work is done, asked for on its own: what the
+   *  user wanted, what was done and what came of it, and no tools in sight.
+   *  In the conversation it was no use to ask. The thought there said "answer
+   *  in words, no more calls", and out came a call, as every reply before it
+   *  had been one — and it said so again, and again a call. "" when there is
+   *  none to be had. */
+  const tellDone = async (thought: string): Promise<string> => {
+    let room = 6000;
+    const did: string[] = [];
+    for (const s of stepsRun.filter((x) => x.status === "done").slice(-8).reverse()) {
+      const { note: _, ...args } = s.call.args ?? {};
+      const line = `${s.call.name} ${JSON.stringify(args).slice(0, 300)}\n→ ${String(s.result ?? "").trim().slice(0, 1800)}`;
+      if ((room -= line.length) < 0) break;
+      did.unshift(line);
+    }
+    let out = "";
+    try {
+      await generate(
+        {
+          messages: [
+            {
+              role: "user",
+              content:
+                lang === "zh"
+                  ? `用户的要求:\n${userInput.slice(0, 2000)}\n\n为此已经做的事和结果:\n${did.join("\n\n")}\n\n你的判断:\n${thought.slice(-600)}\n\n事情已经做完。现在直接写给用户的答复:一到四句话,说清做了什么、结果如何;用户问了什么,就把答案写出来。用用户的语言,不要寒暄,不要写步骤编号。`
+                  : `What the user asked for:\n${userInput.slice(0, 2000)}\n\nWhat was done for it, and what came of it:\n${did.join("\n\n")}\n\nYour judgement:\n${thought.slice(-600)}\n\nThe work is done. Write the reply to the user now: one to four sentences on what you did and how it came out; if they asked something, the answer itself. In the user's language, no pleasantries, no numbered steps.`,
+            },
+          ],
+          params: { temperature: 0.3, topP: opts.sampling?.topP ?? 0.9, maxTokens: 500, think: false, scratch: true },
+        },
+        (ev) => {
+          if (ev.type !== "token") return;
+          out += ev.text;
+          cb.onAssistantText(stripThink(out).trim());
+        },
+      );
+    } catch {
+      out = "";
+    }
+    const text = stripThink(lastTextBlock(out)).trim();
+    if (text && callStart(text) === -1) return text;
+    cb.onAssistantText("");
+    return "";
+  };
   if (opts.resume?.kind === "argslip") {
     // The rung carries over — the model earns the strongest wording on its
     // first slip after a resume, not the gentlest — while `total` starts over,
@@ -4467,6 +4524,8 @@ export async function runAgentTurn(
   let wroteMacAppEntry = false;
   let obsStreak = 0;
   let obsHintsShown = 0;
+  // Times the answer was asked for in place of one more look (see saysDone).
+  let doneAsks = 0;
   let planProseIntercepts = 0;
   /** Answers held back for a tool result the model wrote itself. */
   let forgedResultIntercepts = 0;
@@ -4635,8 +4694,8 @@ export async function runAgentTurn(
       if (step === maxSteps - 2 && step > 0) {
         pushUser(
           lang === "zh"
-            ? "[步数预警] 本轮只剩 2 步,之后会被强制暂停。现在起不要再写新文件或加新功能。只做收尾:如果最近的改动还没验证过,用一步验证(validate_change 或构建命令);然后交付最终答复。宁可交付已验证的当前状态,也不要用未验证的新改动去赌。"
-            : "[step warning] Only 2 steps remain before this turn is force-paused. Do NOT start new files or features now. Wrap up: if your latest edits are unverified, spend one step verifying (validate_change or a build command), then deliver your final answer. Ship the verified current state rather than gambling it on unverified new code.",
+            ? "[步数预警] 本轮只剩 2 步,之后会被强制暂停。现在起不要再写新文件或加新功能。只做收尾:要做的都做完了,现在就直接用文字答复;如果最近的代码改动还没验证过,用一步验证(validate_change 或构建命令),然后交付最终答复。宁可交付已验证的当前状态,也不要用未验证的新改动去赌。"
+            : "[step warning] Only 2 steps remain before this turn is force-paused. Do NOT start new files or features now. Wrap up: if everything is done, answer now in words; if your latest code edits are unverified, spend one step verifying (validate_change or a build command), then deliver your final answer. Ship the verified current state rather than gambling it on unverified new code.",
         );
       }
 
@@ -5179,7 +5238,25 @@ export async function runAgentTurn(
         continue;
       }
 
-      const call = turnCall(raw);
+      const sent = turnCall(raw);
+      // Done, by its own account, and one more look instead of the answer:
+      // the answer is had by itself, and the look is not taken. Not with a
+      // step of its plan still open. What an answer has to pass, it passes.
+      let told = "";
+      if (
+        sent && !opts.planMode && doneAsks < 2 && onlyLooks(sent) && stepsRun.some((s) => s.status === "done") &&
+        !currentPlan.some((t) => t.status !== "done") && saysDone(thinking)
+      ) {
+        doneAsks++;
+        told = await tellDone(thinking);
+        if (opts.signal.cancelled) return;
+        if (told) {
+          const head = raw.slice(0, callStart(raw)).trimEnd();
+          const prose = proseAfter(raw).trim();
+          raw = `${prose && head.endsWith(prose) ? head.slice(0, -prose.length).trimEnd() : head}\n\n${told}`;
+        }
+      }
+      const call = told ? null : sent;
       if (call) {
         invalidStreak = 0;
         lastInvalidRaw = "";
@@ -5643,6 +5720,7 @@ export async function runAgentTurn(
       if (before && (askKey === lastAsked || (before.name === call.name && said))) owed = null;
       if (owed) owedResult = await runOwed();
       const stepObj: ToolStep = { id: uid(), call, status: "running", thinking, ...(said ? { said } : {}) };
+      stepsRun.push(stepObj);
       stepsThisTurn++;
       resultStep = stepObj;
       // The live card of this very call becomes its step card.
@@ -5662,9 +5740,7 @@ export async function runAgentTurn(
       // two directories, then a plan-prose "final"). Count consecutive
       // pure-observation steps — including intercepted ones — and break the
       // trance with an act-now hint at 5.
-      const isObservationCall =
-        ["list_dir", "glob", "grep"].includes(call.name) ||
-        (call.name === "bash" && isReadOnlyCommand(asStr(call.args?.command)));
+      const isObservationCall = isObservation(call);
       obsStreak = isObservationCall ? obsStreak + 1 : 0;
 
       const callKey = `${call.name}:${JSON.stringify(call.args)}`;
@@ -5993,8 +6069,8 @@ export async function runAgentTurn(
                   ? "调用被拦截:这个后台任务已经处理过了(上一次调用已终止它或它早已结束),不需要再杀。如果任务都收尾了,直接给出最终答复。"
                   : "Intercepted: that background job was already handled (the previous call killed it, or it had already finished) — no need to kill it again. If everything is wrapped up, give your final answer now."
               : lang === "zh"
-              ? `调用被拦截:这和上一步完全相同,结果不会变化。请换一种做法——传入具体的子目录/文件路径(如 ${callExample("list_dir", '{"path":"src"}')}、${callExample("read_file", '{"path":"src/app.ts"}')})、换个工具,或用 update_plan 重新梳理。提醒:没有持久的工作目录,cd 不会保留。`
-              : `Intercepted: this call is identical to the previous one — the result cannot change. Do something different: pass a concrete subdirectory/file path (${callExample("list_dir", '{"path":"src"}')}, ${callExample("read_file", '{"path":"src/app.ts"}')}), use another tool, or re-plan with update_plan. Reminder: there is no persistent cwd.`;
+              ? `调用被拦截:这和上一步完全相同,结果不会变化。如果用户要的已经做完,现在就直接用文字答复,不要再调用工具。否则换一种做法——传入具体的子目录/文件路径(如 ${callExample("list_dir", '{"path":"src"}')}、${callExample("read_file", '{"path":"src/app.ts"}')})、换个工具,或用 update_plan 重新梳理。提醒:没有持久的工作目录,cd 不会保留。`
+              : `Intercepted: this call is identical to the previous one — the result cannot change. If what the user asked for is done, answer now in words, without another tool call. Otherwise do something different: pass a concrete subdirectory/file path (${callExample("list_dir", '{"path":"src"}')}, ${callExample("read_file", '{"path":"src/app.ts"}')}), use another tool, or re-plan with update_plan. Reminder: there is no persistent cwd.`;
         // A read made again: what it was for, found (see whereNamed).
         const told =
           call.name === "read_file" && !lastResultErrored
@@ -6695,8 +6771,8 @@ export async function runAgentTurn(
             ? "\n\n[行动提示] 你已连续 5 步只在调研。信息已经足够——现在就把方案写成回答(改哪些文件、怎么改、怎么验证),不要再重读同样的文件。"
             : "\n\n[act now] Five consecutive steps of looking around. You have enough — write the plan as your answer now (which files change, how, how you'll verify it), and don't read the same files again."
           : lang === "zh"
-            ? "\n\n[行动提示] 你已连续 5 步只在观察(list/搜索/只读命令),工作区没有任何变化。信息已经足够——现在就执行下一个实质动作:写下一个文件,或运行构建/验证。"
-            : "\n\n[act now] Five consecutive steps of pure observation (listing/searching/read-only commands) with zero workspace changes. You have enough information — take the next concrete action now: write the next file, or run the build/verification.";
+            ? "\n\n[行动提示] 你已连续 5 步只在观察(list/搜索/只读命令),工作区没有任何变化。信息已经足够——要做的都做完了,就直接用文字答复用户;没做完,现在就执行下一个实质动作:写下一个文件,或运行构建/验证。"
+            : "\n\n[act now] Five consecutive steps of pure observation (listing/searching/read-only commands) with zero workspace changes. You have enough information — if everything is done, answer the user in words; if not, take the next concrete action now: write the next file, or run the build/verification.";
       }
       // Incremental cadence (owner spec: feature → verify → next feature):
       // at the 4th and 8th unverified source file, remind once each. Piling
