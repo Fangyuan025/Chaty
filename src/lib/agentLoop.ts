@@ -113,6 +113,8 @@ import {
   answerAfterGate,
 } from "./wrapupGate";
 import { isReadOnlyCommand, isSymbolicCheck } from "./readOnlyCmd";
+import { noChangeAsked } from "./noChange";
+import { isFileEdit } from "./permMode";
 import { saysDone } from "./saysDone";
 import { changeCounts } from "./diff";
 import { liveRate } from "./liveRate";
@@ -868,11 +870,17 @@ function noteExample(zh: boolean, f: CallFormat): string {
 /** Stopped calls in a turn before it pauses instead of sending one back. */
 const BLOCKED_PAUSE = 5;
 
-/** Why a call is stopped from its name alone — see AgentOptions.blocked. */
-export type Blocked = "plan" | "planAsk" | "planTodo";
+/** Why a call is stopped from its name alone — see AgentOptions.blocked. And
+ *  "said": the message says that nothing is to be changed (noChange.ts). */
+export type Blocked = "plan" | "planAsk" | "planTodo" | "said";
 
 /** What a call stopped from its name says to the model. */
-function blockedRefusal(why: Blocked, zh: boolean): string {
+function blockedRefusal(why: Blocked, zh: boolean, words: string | null): string {
+  if (why === "said") {
+    return zh
+      ? `用户说了「${words}」,所以这个调用没有执行,文件没有改动;也不要换别的办法去改。现在直接用文字回答用户;你觉得该改什么、怎么改,写在回答里。`
+      : `The user said "${words}", so this call was not run and the file is unchanged; don't change it some other way either. Answer the user in words now; what you would change, and how, goes in the answer.`;
+  }
   if (why === "planTodo") {
     return zh
       ? "现在是计划模式:不要用 update_plan 列待办,这个调用没有执行。把方案直接写成回答——改哪些文件、怎么改、怎么验证;用户同意执行之后,再用 update_plan。"
@@ -4230,11 +4238,23 @@ export async function runAgentTurn(
   // planning, tried edit_file fourteen times running to the step limit.
   let blockedCount = 0;
   /** Answer a stopped call; true when the turn should pause instead. */
+  /** The user's own "不用改" / "no change needed", which holds for the turn. */
+  const noChange = noChangeAsked(opts.asked ?? userInput);
+  const stopped = (name: string): Blocked | null =>
+    opts.blocked?.(name) ?? (noChange && isFileEdit(name) ? "said" : null);
+  const stoppedCard = (why: Blocked): string =>
+    why === "said"
+      ? lang === "zh" ? `你说了「${noChange}」:未执行` : `you said "${noChange}": not run`
+      : lang === "zh" ? "计划模式:未执行" : "plan mode: not run";
   const sendBlockedBack = (name: string, why: Blocked, call: ToolCall): boolean => {
     blockedCount++;
     if (blockedCount >= BLOCKED_PAUSE) {
       cb.onFinal(
-        lang === "zh"
+        why === "said"
+          ? lang === "zh"
+            ? `你说了「${noChange}」,但模型连续 ${blockedCount} 次想修改文件,都没有执行,已暂停以免空转。要它改,就直接告诉它改什么。`
+            : `You said "${noChange}", and the model tried ${blockedCount} times to change files all the same. None of it was run, and this is paused rather than spinning. To have it change something, tell it what.`
+          : lang === "zh"
           ? `计划模式下,模型连续 ${blockedCount} 次想直接修改文件或提问,已暂停以免空转。要它动手,就切换到别的模式;要它接着规划,就告诉它只写方案。`
           : `While planning, the model tried ${blockedCount} times to change files or ask instead — paused rather than spinning. To have it do the work, switch to another mode; to keep planning, tell it to write the plan only.`,
         undefined,
@@ -4245,12 +4265,16 @@ export async function runAgentTurn(
     }
     const again =
       blockedCount >= 2
-        ? lang === "zh"
+        ? why === "said"
+          ? lang === "zh"
+            ? `\n\n这已经是第 ${blockedCount} 次了:这一轮不会执行任何修改。现在停止调用工具,直接回答。`
+            : `\n\nThis is attempt ${blockedCount}: nothing gets changed this turn. Stop calling tools and answer now.`
+          : lang === "zh"
           ? `\n\n这已经是第 ${blockedCount} 次了:计划模式下任何修改都不会执行。现在停止调用工具,把方案写成回答。`
           : `\n\nThis is attempt ${blockedCount}: nothing gets changed in plan mode. Stop calling tools and write the plan as your answer now.`
         : "";
     if (blockedCount >= 2) hotNext = true;
-    pushUser(loopNoteMsg(name, blockedRefusal(why, lang === "zh") + again), call);
+    pushUser(loopNoteMsg(name, blockedRefusal(why, lang === "zh", noChange) + again), call);
     return false;
   };
   /** The model went on without the call it was sent back for a note, and may
@@ -4956,14 +4980,14 @@ export async function runAgentTurn(
             if (!live) cb.onThinking(shownThought(raw));
             // Words a live card already carries are shown there, not here too.
             cb.onAssistantText(live?.said ? "" : streamingProse(raw));
-            if (cb.onCalling || opts.blocked || owed) {
+            if (cb.onCalling || opts.blocked || noChange || owed) {
               const name = callingName(raw);
               if (name !== calling) {
                 calling = name;
                 cb.onCalling?.(name);
                 // A change while planning: stopped here, before its content —
                 // a whole file written out only to be sent back.
-                const why = name && !blockedCall ? opts.blocked?.(name) : null;
+                const why = name && !blockedCall ? stopped(name) : null;
                 if (name && why) {
                   blockedCall = name;
                   blockedWhy = why;
@@ -5242,7 +5266,7 @@ export async function runAgentTurn(
           status: "denied",
           thinking,
           ...(said ? { said } : {}),
-          result: lang === "zh" ? "计划模式:未执行" : "plan mode: not run",
+          result: stoppedCard(blockedWhy),
         };
         // The live card this call put up, if it got that far, is its card.
         const shown = live as Live | null;
@@ -5575,7 +5599,7 @@ export async function runAgentTurn(
 
       // A call the turn will not run, whose name the stream did not show in
       // time to stop it (see `blocked`): sent back all the same, unrun.
-      const blockedNow = opts.blocked?.(call.name);
+      const blockedNow = stopped(call.name);
       if (blockedNow) {
         storeAssistantTurn(messages, raw, opts.reasoningField);
         const said = proseAfter(raw).trim() || note;
@@ -5585,7 +5609,7 @@ export async function runAgentTurn(
           status: "denied",
           thinking,
           ...(said ? { said } : {}),
-          result: lang === "zh" ? "计划模式:未执行" : "plan mode: not run",
+          result: stoppedCard(blockedNow),
         });
         if (sendBlockedBack(call.name, blockedNow, call)) return;
         continue;

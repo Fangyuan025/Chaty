@@ -20,7 +20,7 @@ const reply = (thought: string, rest: string) => `<think>\n${thought}\n</think>\
 const MADE = reply("The user wants one folder. mkdir does it.", call("bash", { command: "mkdir notes", note: "Making the folder." }));
 const LOOK = reply("The folder is there. The task is complete. Now I'll give the user a short summary.", call("list_dir", { path: ".", note: "One last look." }));
 
-async function run(replies: string[], alone: string) {
+async function run(replies: string[], alone: string, asked = "Make a folder called notes.") {
   const main: string[][] = [];
   const side: string[] = [];
   const ran: string[] = [];
@@ -52,19 +52,20 @@ async function run(replies: string[], alone: string) {
     return null;
   });
   const steps: string[] = [];
+  const cards: string[] = [];
   let final = "";
   let why: unknown;
-  await runAgentTurn("Make a folder called notes.", [], "/tmp/ws", "en", {
+  await runAgentTurn(asked, [], "/tmp/ws", "en", {
     thinkMode: "normal", toolFormat: "xml", toolRole: false, supportsThinking: true, nCtx: 16384, maxSteps: 6, temperature: 0.3,
     signal: { cancelled: false }, approve: async () => true, approveDir: async () => false, approveSudo: async () => ({ ok: false }),
   } as never, {
     onThinking: () => {}, onAssistantText: () => {},
-    onStep: (s: { status: string; call: { name: string } }) => { if (s.status !== "running") steps.push(s.call.name); },
+    onStep: (s: { status: string; result?: string; call: { name: string } }) => { if (s.status !== "running") { steps.push(s.call.name); cards.push(`${s.status}: ${s.result ?? ""}`); } },
     onFinal: (text: string, _p: unknown, reason: unknown) => { final = text; why = reason; },
     onError: (e: string) => { final = `ERROR ${e}`; },
     onAskUser: async () => "",
   } as never);
-  return { main, side, steps, final, why, ran };
+  return { main, side, steps, cards, final, why, ran };
 }
 
 describe("work done, and one more look", () => {
@@ -99,5 +100,21 @@ describe("work done, and one more look", () => {
     const r = await run([MADE, wants, "The folder is made."], "never asked");
     expect(r.side).toHaveLength(0);
     expect(r.steps).toEqual(["bash", "list_dir"]);
+  });
+});
+
+describe("a message that says nothing is to be changed", () => {
+  const EDIT = reply("The comment says earliest first. I'll fix it.", call("edit_file", { path: "a.js", old_string: "b - a", new_string: "a - b", note: "Fixing the order." }));
+  it("has no file changed, and is answered", async () => {
+    const r = await run([EDIT, "It sorts the latest first; swap a and b for the other way."], "", "Why is b before a in the sort? No change needed, just explain.");
+    expect(r.cards).toEqual([`denied: you said "No change needed": not run`]);
+    expect(r.main[1].slice(-1)[0]).toContain(`The user said "No change needed"`);
+    expect(r.final).toBe("It sorts the latest first; swap a and b for the other way.");
+  });
+  it("pauses where the model will not have it", async () => {
+    const r = await run(Array(6).fill(EDIT), "", "Why is b before a in the sort? Don't change anything.");
+    expect(r.why).toBe("steps");
+    expect(r.final).toContain(`You said "Don't change anything"`);
+    expect(r.cards.every((c) => c.startsWith("denied"))).toBe(true);
   });
 });
