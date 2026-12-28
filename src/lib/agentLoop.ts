@@ -133,7 +133,8 @@ import {
   xmlValueEnd,
   type LiveView,
 } from "./liveCall";
-import { exampleArgs, notTwice, printsOnly, toolInShell, toolMeant } from "./shellTool";
+import { countdown, ticking, tooLongNote, waitedNote, waitFor, watchPage } from "./pageWait";
+import { exampleArgs, notTwice, printsOnly, readsPageSource, toolInShell, toolMeant } from "./shellTool";
 import { platform } from "@tauri-apps/plugin-os";
 
 // The bash tool runs through cmd.exe on Windows — the prompt must say so, or
@@ -2502,42 +2503,6 @@ export function pageUnchanged(page: string, lang: "zh" | "en"): string {
     : `The page is exactly as it was when last read; reading it again shows nothing new. To click, use ${click}, with only the words in quotes from the list as text; for the page's source, read its file with read_file; if you are waiting for it to change, do something else first; if everything is done, answer in words.`;
 }
 
-/** The lines two readings of a page differ on, where all that changed is the
- *  numbers in a few of them: a clock running. Null for anything else.
- *  Exported for tests. */
-export function ticking(before: string, now: string): Set<number> | null {
-  const a = before.split("\n");
-  const b = now.split("\n");
-  if (a.length !== b.length) return null;
-  const still = (l: string) => l.replace(/\d+/g, "0");
-  const moved = new Set<number>();
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] === b[i]) continue;
-    if (still(a[i]) !== still(b[i]) || moved.size === 4) return null;
-    moved.add(i);
-  }
-  return moved.size ? moved : null;
-}
-
-/** A page whose clock is all that moves, watched until something else on it
- *  does, or the clock stops, or the time is up. */
-async function watchPage(page: string, clock: Set<number>, ms: number, read: () => Promise<string>, over: () => boolean): Promise<string> {
-  const until = Date.now() + ms;
-  let last = page;
-  let stood = 0;
-  while (Date.now() < until && !over()) {
-    await new Promise((r) => setTimeout(r, 1000));
-    const now = await read().catch(() => "");
-    if (!now) break;
-    const moved = now === last ? null : ticking(last, now);
-    stood = now === last ? stood + 1 : 0;
-    last = now;
-    // Two looks alike: it is not running any more.
-    if (stood >= 2 || (!stood && ![...(moved ?? [-1])].every((i) => clock.has(i)))) break;
-  }
-  return last;
-}
-
 /** What a typing call says of its field under a name that is none of ours —
  *  `text_field`, `input`, `element` — when that is the only argument over.
  *  Qwen3.5 9B wrote the field's right name as `text_field` four times; it was
@@ -4550,6 +4515,7 @@ export async function runAgentTurn(
   let pageRead: { sel: string; text: string } | null = null;
   let pageWaits = 0;
   let clockTold = false;
+  let sourceLooks = 0;
   /** The last few UI-action results, to catch a CYCLE rather than a repeat.
    *  Alternating between two dead controls (click A, click B, click A …)
    *  never produces two identical calls in a row, so the repeat counter above
@@ -6948,23 +6914,24 @@ export async function runAgentTurn(
       // A page read over and over while its clock runs is being waited for:
       // Qwen3.5 9B had tried out everything in its timer, set it to a minute
       // to see it end, and spent its last five steps reading it every four
-      // seconds. The look itself waits, longer each time.
-      let watched = 0;
+      // seconds. The look itself waits — see pageWait.ts — or says that this
+      // is too long to wait for.
+      let waited: { note: string; over: boolean } | null = null;
       if (call.name === "browser_read" && !resultText.startsWith("ERROR")) {
         const sel = asStr(call.args?.selector);
         const clock = pageRead?.sel === sel ? ticking(pageRead.text, resultText) : null;
         pageWaits = clock ? pageWaits + 1 : 0;
-        if (clock) {
-          const from = Date.now();
-          resultText = await watchPage(
-            resultText,
-            clock,
-            Math.min(30, 8 * 2 ** (pageWaits - 1)) * 1000,
-            () => browserRead(sel.trim() || undefined),
-            () => opts.signal.cancelled,
-          );
-          watched = Math.round((Date.now() - from) / 1000);
-          stepObj.result = resultText;
+        if (clock && pageRead) {
+          const left = countdown(pageRead.text, resultText);
+          const ms = waitFor(left, pageWaits);
+          if (ms) {
+            const from = Date.now();
+            resultText = await watchPage(resultText, clock, ms, () => browserRead(sel.trim() || undefined), () => opts.signal.cancelled);
+            stepObj.result = resultText;
+            waited = { note: waitedNote(Math.round((Date.now() - from) / 1000), lang), over: false };
+          } else {
+            waited = { note: tooLongNote(left, lang), over: true };
+          }
         }
         pageRead = { sel, text: resultText };
       } else {
@@ -6978,7 +6945,10 @@ export async function runAgentTurn(
       // Did this call actually change what the page reports? Drives the
       // stateful-UI repeat allowance above (pagination yes, dead submit no).
       uiUnchangedStreak = resultText === lastResultText ? uiUnchangedStreak + 1 : 0;
-      if (PAGE_TOOLS.has(call.name)) {
+      // (Reading on while a clock runs is waiting, and has an end of its own.)
+      if (waited && !waited.over) {
+        // neither one state of the page nor another
+      } else if (PAGE_TOOLS.has(call.name)) {
         // By its state: a clock at another minute is the same page, and a
         // click that found nothing is none.
         uiResultRing.push(resultText.startsWith("ERROR") ? "" : resultText.replace(/\d{1,2}\s*:\s*\d{2}/g, "0:00"));
@@ -7002,12 +6972,9 @@ export async function runAgentTurn(
             ? "\n\n(要等页面上的时间走,不用再点:用 browser_read 读,接着再读,会自动等一会儿再返回。)"
             : "\n\n(To let the time on the page run, there is no need to click: read it with browser_read, and again, which waits a while by itself.)";
       }
-      if (watched) {
-        resultText +=
-          lang === "zh"
-            ? `\n\n(读之前替你等了 ${watched} 秒。${pageWaits >= 3 ? "还要等很久的话不必一直读:用 browser_eval 把页面里剩余的时间改小再看,或者直接答复用户,说明这一点没有等到结果。" : "还没等到就再读一次,会等得更久。"})`
-            : `\n\n(Waited ${watched} s for you before this reading. ${pageWaits >= 3 ? "If there is long to go yet, do not keep reading: shorten what is left of the time in the page with browser_eval and look again, or answer the user and say that this was not waited for." : "If it is not there yet, read again: the wait will be longer."})`;
-      }
+      // Said a second time that it will not end in time, without the page: the
+      // words under it were passed over five times.
+      if (waited) resultText = waited.over && pageWaits > 1 ? waited.note : `${resultText}\n\n${waited.note}`;
       if (!REPEAT_EXEMPT.has(call.name) && !PAGE_TOOLS.has(call.name)) {
         cycleRing.push({
           key: `${call.name}:${JSON.stringify(call.args)}`,
@@ -7157,6 +7124,16 @@ export async function runAgentTurn(
               ? "\n\n这条命令只是打印了一句话,别的什么都没有发生。"
               : "\n\nThis command only printed a sentence; nothing else happened.") + instead;
         }
+      }
+      // A page of its own, looked through by its source: Qwen3.5 9B searched
+      // one for a word twelve times over, and called it tried out.
+      const source = call.name === "bash" ? readsPageSource(asStr(call.args?.command)) : null;
+      if (source && ++sourceLooks === 3) {
+        const open = callExample("browser_navigate", JSON.stringify({ url: source }));
+        resultText +=
+          lang === "zh"
+            ? `\n\n(这已经是第三次翻这个页面的源码了。源码里有这段字,不说明功能能用:用 ${open} 打开它,点一遍主要的按钮,然后答复。)`
+            : `\n\n(This is the third look through this page's source. That the words are in it does not say that it works: open it with ${open}, press its main buttons, and then answer.)`;
       }
       // Quiet calls in a row — see the note guard.
       silentCalls = stepObj.said ? 0 : silentCalls + 1;

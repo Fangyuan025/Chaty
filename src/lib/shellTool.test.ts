@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exampleArgs, notTwice, printsOnly, toolInShell, toolMeant } from "./shellTool";
+import { exampleArgs, notTwice, printsOnly, readsPageSource, toolInShell, toolMeant } from "./shellTool";
 
 describe("a tool reached for through the shell", () => {
   it("is that tool's call where it says one thing only (verbatim, Qwen3.5 9B)", () => {
@@ -50,5 +50,26 @@ describe("a tool reached for through the shell", () => {
     expect(toolMeant("No need for write_file here: bash with echo does it.", "bash")).toBeNull();
     expect(toolMeant("read_file showed it; now bash_bg", "bash_bg")).toBeNull();
     expect(exampleArgs("browser_navigate", "http://localhost:8080")).toBe('{"url":"http://localhost:8080"}');
+  });
+});
+
+describe("a page's source looked through", () => {
+  it("is told from an answer of an API's", () => {
+    for (const c of [
+      'curl -s "http://localhost:8080" | grep -E "(setInterval|clearInterval)" ',
+      "sleep 1 && curl -s http://localhost:8080 | head -50",
+      'curl -s "http://localhost:8080?mode=tomato" | grep -E "(timer)" | head -10',
+      "curl -s http://localhost:8080/ 2>/dev/null | grep title",
+    ])
+      expect(readsPageSource(c), c).toMatch(/^http:\/\/localhost:8080\/?$/);
+    expect(readsPageSource("curl -s http://127.0.0.1:3000/index.html | grep -c function")).toBe("http://127.0.0.1:3000/index.html");
+    for (const c of [
+      "curl -s http://localhost:3000/api/items | head -5",
+      "curl -s http://localhost:3000/health",
+      "curl -s https://example.com | grep title",
+      "curl -X POST http://localhost:3000/api/items -d '{}' | grep id",
+      "grep -n localhost README.md | head",
+    ])
+      expect(readsPageSource(c), c).toBeNull();
   });
 });

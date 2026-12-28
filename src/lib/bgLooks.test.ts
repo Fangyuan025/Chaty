@@ -12,7 +12,8 @@ g.localStorage ??= {
 g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC } = await import("@tauri-apps/api/mocks");
-const { runAgentTurn, ticking } = await import("./agentLoop");
+const { runAgentTurn } = await import("./agentLoop");
+const { countdown, ticking, waitFor } = await import("./pageWait");
 
 const call = (name: string, args: Record<string, string>) =>
   `<tool_call>\n<function=${name}>\n${Object.entries(args).map(([k, v]) => `<parameter=${k}>\n${v}\n</parameter>`).join("\n")}\n</function>\n</tool_call>`;
@@ -107,6 +108,32 @@ describe("a page read while its clock runs", () => {
     expect(ticking(at("00:56"), at("00:56"))).toBeNull();
     expect(ticking(at("00:01"), at("05:00", "Start\nDone today: 1"))).toBeNull();
     expect(ticking(at("00:56"), at("00:51", "Pause"))).toBeNull();
+  });
+  it("has a countdown read off it, on one line or three", () => {
+    expect(countdown(at("30:00"), at("29:56"))).toBe(1796);
+    expect(countdown(at("24\n:\n56"), at("24\n:\n53"))).toBe(1493);
+    expect(countdown(at("1:00:05"), at("0:59:58"))).toBe(3598);
+    expect(countdown(at("00:03"), at("00:07"))).toBeNull(); // counts up
+    expect(countdown("Left: 9", "Left: 7")).toBeNull();
+  });
+  it("is waited for to the end where that is near, and not at all where it is far", () => {
+    expect(waitFor(20, 1)).toBe(22_000);
+    expect(waitFor(100, 1)).toBe(45_000);
+    expect(waitFor(1700, 1)).toBe(0);
+    expect(waitFor(null, 1)).toBe(8000);
+    expect(waitFor(null, 4)).toBe(30_000);
+    expect(waitFor(20, 6)).toBe(0);
+  });
+  it("with half an hour to go is not read on: said with the page, and then without it", async () => {
+    const READ = reply("Still waiting for it to end.", call("browser_read", {}));
+    const pages = ["29:56", "29:52", "29:48", "29:44", "29:40"].map((t) => at(t));
+    const r = await run([READ, READ, READ, "It runs. Its end was not tried."], { tail: "" }, 8, pages);
+    expect(r.reads).toBe(3);
+    expect(r.main[2]).toContain("29:52 to go");
+    expect(r.main[2]).toContain("Done today: 0");
+    expect(r.main[3]).toContain("29:48 to go");
+    expect(r.main[3]).not.toContain("Done today: 0");
+    expect(r.final).toContain("Its end was not tried.");
   });
   it("is watched until something else on it changes", async () => {
     const READ = reply("Now to wait for it to run out.", call("browser_read", {}));

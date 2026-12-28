@@ -61,6 +61,14 @@ export function printsOnly(command: string): boolean {
   return parts.some((p) => /^(?:echo|printf)\s/.test(p)) && parts.every((p) => /^(?:echo|printf|sleep|true|:)(?:\s|$)/.test(p));
 }
 
+/** The address of a page of one's own whose source a command fetches to look
+ *  through — `curl -s localhost:8080 | grep …` — and null for anything else,
+ *  an API's answer among them. */
+export function readsPageSource(command: string): string | null {
+  const m = /\bcurl\b[^|;&\n]*?(https?:\/\/)?((?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/(?:[^\s"'|;?]*\.html?)?)?)(?:\?[^\s"'|;]*)?["']?\s*(?:2>\S+\s*)?\|\s*(?:e?grep|rg|head|tail|sed|awk|cat|less)\b/.exec(command);
+  return m ? `http://${m[2]}` : null;
+}
+
 /** The tool a thought ends on, when it is not the one called. */
 export function toolMeant(thinking: string, called: string): string | null {
   const names = [...thinking.slice(-400).matchAll(/\b(?:bash|[a-z]+(?:_[a-z]+)+)\b/g)].map((m) => m[0]);

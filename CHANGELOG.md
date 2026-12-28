@@ -85,8 +85,9 @@ Most of all with small models, which this version was tried on.
   was tried out in place of this one's. None is left running with no way to
   stop it.
 - **A page being waited for is waited for.** A countdown was read every few
-  seconds until the turn was out of steps; reading it again now waits, longer
-  each time, until something else on the page changes.
+  seconds until the turn was out of steps. Reading it again now waits, to its
+  end where that is near; where it is half an hour off, that is said, and the
+  answer says what was not tried.
 - **A command that prints nothing says so**, so that it is not run again to
   see what it printed.
 

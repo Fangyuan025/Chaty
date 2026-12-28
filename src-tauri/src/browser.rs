@@ -1418,7 +1418,15 @@ impl BrowserSession {
                 }
                 self.push_console(format!(
                     "[dialog] {dtype}: {text} ({})",
-                    if accept { "auto-accepted" } else { "auto-dismissed" }
+                    if accept {
+                        "auto-accepted".to_string()
+                    } else {
+                        // Else a Delete button that asks first looks broken.
+                        crate::agent::tr(
+                            "auto-dismissed:浏览器自动点了「取消」,所以它问的这件事没有执行,这不是页面的错",
+                            "auto-dismissed: the browser answered Cancel by itself, so what it asks about was not done; that is no fault of the page",
+                        )
+                    }
                 ));
             }
             "Log.entryAdded" => {
