@@ -198,11 +198,59 @@ pub(crate) fn parse_key(spec: &str) -> Option<KeyStroke> {
     }
 }
 
+/// `fieldName(f)`: what a person would call a field. Its label where the page
+/// ties one to it; else the words beside it on the screen, to its left or
+/// right above it, which is all a page written in one go often has: a timer
+/// page of a 4B's own making said "工作时长 (分钟)" over a bare number box, the
+/// list of fields said `number = "25"`, and it tried six names for it.
+const FIELD_NAME_JS: &str = r#"function fieldName(f){
+    var F='input:not([type=hidden]),textarea,select,[contenteditable=""],[contenteditable=true]';
+    function c(s){return ((s||'')+'').replace(/\s+/g,' ').trim().replace(/[\s:\uFF1A*]+$/,'');}
+    function own(e){var k=e.cloneNode(true);[].forEach.call(k.querySelectorAll('input,select,textarea,button,script,style'),function(x){x.remove();});return c(k.textContent);}
+    var t=f.labels&&f.labels[0]?own(f.labels[0]):'';if(t)return t.slice(0,60);
+    var by=f.getAttribute('aria-labelledby');
+    if(by){t=c(by.split(/\s+/).map(function(i){var e=document.getElementById(i);return e?e.textContent:'';}).join(' '));if(t)return t.slice(0,60);}
+    t=c(f.getAttribute('aria-label'));if(t)return t.slice(0,60);
+    var r=f.getBoundingClientRect(),tick=/^(checkbox|radio)$/.test(f.type||'');
+    function box(s){if(s.nodeType===1)return s.getBoundingClientRect();var g=document.createRange();g.selectNodeContents(s);return g.getBoundingClientRect();}
+    // Of what stands there, the words in the right place: of a table's head
+    // row, the cell over this one.
+    function beside(s){
+      if(s.nodeType===3)return fits(box(s))?c(s.textContent):'';
+      var o=[],w=document.createTreeWalker(s,NodeFilter.SHOW_TEXT);
+      while(w.nextNode()){if(c(w.currentNode.textContent)&&fits(box(w.currentNode)))o.push(w.currentNode.textContent);}
+      return c(o.join(' '));
+    }
+    function row(b){return b.bottom>r.top+2&&b.top<r.bottom-2;}
+    function fits(b){
+      if(b.width<1||b.height<1)return false;
+      if(row(b))return b.right<=r.left+4?r.left-b.right<160:tick&&b.left>=r.right-4&&b.left-r.right<40;
+      return !tick&&b.bottom<=r.top+4&&r.top-b.bottom<40&&b.left<r.right&&b.right>r.left;
+    }
+    function look(n,step){
+      for(var s=n[step];s;s=s[step]){
+        if(s.nodeType!==1&&s.nodeType!==3)continue;
+        if(s.nodeType===1&&/^(SCRIPT|STYLE|BUTTON)$/.test(s.tagName))continue;
+        if(s.nodeType===1&&(s.matches(F)||s.querySelector(F))){if(row(box(s)))continue;return null;}
+        var w=beside(s);
+        if(w&&w.length<=60)return w;
+      }
+      return '';
+    }
+    for(var n=f,d=0;d<3&&n&&n!==document.body;d++,n=n.parentElement){
+      var w=(tick&&look(n,'nextSibling'))||look(n,'previousSibling');
+      if(w)return w;
+      if(w===null)return '';
+    }
+    return '';
+  }"#;
+
 /// JS that returns a compact list of the page's interactive elements, so the
 /// model clicks/types against real visible text rather than guessed selectors.
 /// Inputs/textareas/contenteditables also report their CURRENT value, so the
 /// model sees what's typed without a screenshot.
 const PAGE_DIGEST_JS: &str = r#"(function(){
+  __FIELD_NAME__
   function vis(e){var r=e.getBoundingClientRect();if(r.width<2||r.height<2)return false;var s=getComputedStyle(e);return s.visibility!=='hidden'&&s.display!=='none';}
   var out=[];
   // Standard ARIA roles a choice control actually uses — a quiz answer is a
@@ -249,8 +297,8 @@ const PAGE_DIGEST_JS: &str = r#"(function(){
     if(e.isContentEditable){ out.push('__L_EDITABLE__: '+(e.getAttribute('aria-label')||e.id||'')+' = "'+((e.innerText||'').trim().replace(/\s+/g,' ').slice(0,120))+'"'); }
     else if(tag==='a'){ if(t) out.push('__L_LINK__: "'+t+'"'+st); }
     else if(tag==='button'||e.type==='submit'||e.type==='button'||/^(button|radio|checkbox|switch|option|tab|menuitem|menuitemradio|menuitemcheckbox|treeitem)$/.test(e.getAttribute('role')||'')||e.hasAttribute('tabindex')){ if(t) out.push('__L_BUTTON__: "'+t+'"'+st); }
-    else if(tag==='input'||tag==='textarea'){ var h=e.placeholder||e.name||e.getAttribute('aria-label')||e.type||'text'; var v=(e.value||'').trim().replace(/\s+/g,' ').slice(0,120); out.push('__L_INPUT__ ['+(e.type||'text')+']: '+h+(v?(' = "'+v+'"'):'')+st); }
-    else if(tag==='select'){ out.push('__L_SELECT__: '+(e.name||e.id||'')+' = "'+((e.options[e.selectedIndex]||{}).text||'')+'"'); }
+    else if(tag==='input'||tag==='textarea'){ var tk=/^(checkbox|radio)$/.test(e.type); var h=fieldName(e)||e.placeholder||e.name||e.id||e.type||'text'; var v=tk?'':(e.value||'').trim().replace(/\s+/g,' ').slice(0,120); out.push('__L_INPUT__ ['+(e.type||'text')+']: '+h+(v?(' = "'+v+'"'):'')+st); }
+    else if(tag==='select'){ out.push('__L_SELECT__: '+(fieldName(e)||e.name||e.id||'')+' = "'+((e.options[e.selectedIndex]||{}).text||'')+'"'); }
   }
   if(ordered.length>out.length){ out.push('__L_MORE__ '+(ordered.length-out.length)); }
   return out.length? out.join("\n") : "__L_NONE__";
@@ -260,6 +308,7 @@ const PAGE_DIGEST_JS: &str = r#"(function(){
 fn digest_js() -> String {
     let en = crate::agent::lang_is_en();
     PAGE_DIGEST_JS
+        .replace("__FIELD_NAME__", FIELD_NAME_JS)
         .replace("__L_EDITABLE__", if en { "editable" } else { "可编辑区" })
         .replace("__L_LINK__", if en { "link" } else { "链接" })
         .replace("__L_BUTTON__", if en { "button" } else { "按钮" })
@@ -1374,7 +1423,10 @@ impl BrowserSession {
             "Log.entryAdded" => {
                 let e = &p["entry"];
                 let level = e["level"].as_str().unwrap_or("info");
-                if matches!(level, "error" | "warning") {
+                // The browser asks for an icon of its own accord. That a page
+                // has none is no fault in it, and it was gone looking for.
+                let icon = e["url"].as_str().is_some_and(|u| u.split(['?', '#']).next().unwrap_or("").ends_with("/favicon.ico"));
+                if matches!(level, "error" | "warning") && !icon {
                     self.push_console(format!("[{level}] {}", e["text"].as_str().unwrap_or("")));
                 }
             }
@@ -2308,11 +2360,38 @@ impl BrowserSession {
     }
 
     fn eval(&mut self, expr: &str) -> Result<String, String> {
+        self.evaluate(expr, false)
+    }
+
+    /// Whether what was just clicked can do anything at all: a listener on it
+    /// or on something around it, or an element that acts by itself. A 4B
+    /// wrote a page whose Add button nothing was bound to, clicked it, saw the
+    /// page as it was, put that down to the browser and told the user that
+    /// adding works. That nothing is bound is a fact the browser knows.
+    fn clicked_is_wired(&mut self) -> bool {
+        const JS: &str = r#"(function(){
+            var e=window.__chatyLast;
+            if(!e||!e.isConnected||typeof getEventListeners!=='function')return 'ok';
+            var own="a[href],area[href],input,select,textarea,label,summary,option,video,audio,iframe,object,embed,[contenteditable=''],[contenteditable=true],[popovertarget],[commandfor]";
+            var kinds=['click','dblclick','mousedown','mouseup','pointerdown','pointerup','touchstart','touchend','mouseover','mouseenter','pointerover','pointerenter','focus','focusin'];
+            function heard(n){var l=getEventListeners(n)||{};return kinds.some(function(k){return l[k]&&l[k].length;});}
+            for(var p=e;p;p=p.parentNode||p.host){
+                if(p.nodeType===1&&(p.matches(own)||(p.tagName==='BUTTON'&&p.form&&p.type!=='button')))return 'ok';
+                if(heard(p))return 'ok';
+            }
+            return heard(window)?'ok':'dead';
+        })()"#;
+        self.evaluate(JS, true).map(|r| r.trim_matches('"') != "dead").unwrap_or(true)
+    }
+
+    /// `eval`, with the console's own helpers (`getEventListeners`) in reach
+    /// where they are asked for.
+    fn evaluate(&mut self, expr: &str, console_helpers: bool) -> Result<String, String> {
         let sid = self.session_id.clone();
         let r = self.call(
             Some(&sid),
             "Runtime.evaluate",
-            json!({"expression": expr, "returnByValue": true, "awaitPromise": true}),
+            json!({"expression": expr, "returnByValue": true, "awaitPromise": true, "includeCommandLineAPI": console_helpers}),
         )?;
         if let Some(exc) = r.get("exceptionDetails") {
             let text = exc["exception"]["description"]
@@ -2669,6 +2748,7 @@ impl BrowserSession {
         let js = if let Some(txt) = text.filter(|t| !t.is_empty()) {
             format!(
                 r#"(function(){{
+                    {FIELD_NAME_JS}
                     var t={txt}.trim().replace(/\s+/g,' ').toLowerCase();
                     var els=[].slice.call(document.querySelectorAll("a,button,[role=button],[role=link],[role=menuitem],[role=tab],[role=radio],[role=checkbox],[role=switch],[role=option],[role=menuitemradio],[role=menuitemcheckbox],[role=treeitem],input,textarea,select,summary,[tabindex],[contenteditable=''],[contenteditable=true],input[type=submit],input[type=button],[onclick],label"));
                     function vis(e){{var r=e.getBoundingClientRect();if(r.width<2||r.height<2)return false;var s=getComputedStyle(e);return s.visibility!=='hidden'&&s.display!=='none'&&s.pointerEvents!=='none';}}
@@ -2701,17 +2781,37 @@ impl BrowserSession {
                     // both sides makes "jolie" find the row labelled "2 jolie",
                     // and "2 jolie" find a row labelled just "jolie".
                     function bare(s){{return s.replace(/^\s*\d{{1,2}}\s*[.)\]:、,]?\s+/,'');}}
-                    var tb=bare(t);
-                    var hit=pick(function(e){{return txts(e).some(function(s){{return s===t;}});}})
+                    function find(t){{var tb=bare(t);
+                        return pick(function(e){{return txts(e).some(function(s){{return s===t;}});}})
                           ||pick(function(e){{return txts(e).some(function(s){{return bare(s)===tb;}});}})
                           ||pick(function(e){{return txts(e).some(function(s){{return s.lastIndexOf(t,0)===0;}});}})
-                          ||pick(function(e){{return txts(e).some(function(s){{return s.indexOf(t)>=0;}});}});
+                          ||pick(function(e){{return txts(e).some(function(s){{return s.indexOf(t)>=0;}});}});}}
+                    var hit=find(t);
+                    // "开始按钮", "the Save button": the words on it, and then
+                    // what it is. A 4B pressed that, was told there was none,
+                    // and read the page seven times to find out why.
+                    if(!hit){{
+                        var kind=t.replace(/^the\s+/,'').replace(/^["'“「](.*)["'”」]/,'$1').replace(/\s*(按钮|链接|选项卡|标签页|复选框|开关|button|link|tab|checkbox|toggle|switch)$/,'').replace(/^["'“「](.*)["'”」]$/,'$1').trim();
+                        if(kind&&kind!==t){{t=kind;hit=find(t);}}
+                    }}
+                    // A field goes by the words beside it, here as in the
+                    // listing: a click on them is a click into it. Words that
+                    // belong to no field of their own swallowed the click, and
+                    // what was typed next had nowhere to go.
+                    if(!hit||(hit.tagName==='LABEL'&&!hit.control)){{
+                        var w=hit?txts(hit)[0]:t;
+                        var fs=cand.filter(function(e){{return /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)||e.isContentEditable;}})
+                            .map(function(e){{return {{e:e,n:((fieldName(e)||e.placeholder||'')+'').replace(/\s+/g,' ').trim().toLowerCase()}};}});
+                        var f=fs.find(function(x){{return x.n===w;}})||fs.find(function(x){{return x.n&&x.n.indexOf(w)>=0;}});
+                        if(f){{if(f.e.tagName==='SELECT')return 'IS_SELECT';hit=f.e;}}
+                    }}
                     if(!hit)return 'NOT_FOUND';
                     // A disabled control swallows the click and changes
                     // nothing. Reported as a success it reads as "it worked",
                     // and the agent clicks it again, and again.
                     if(hit.disabled||hit.getAttribute('aria-disabled')==='true') return 'DISABLED';
                     window.__chatyLast=hit; // anchor for the "near this element" digest
+                    window.__chatyFilled=null;
                     // Only scroll when the target is actually out of view, and
                     // never smoothly: scrolling a page that does not need it
                     // sets off scroll-snap and reveal animations, which move
@@ -2734,6 +2834,7 @@ impl BrowserSession {
                     if(!el)return 'NOT_FOUND';
                     if(el.tagName==='SELECT')return 'IS_SELECT';
                     window.__chatyLast=el;
+                    window.__chatyFilled=null;
                     el.scrollIntoView({{block:'center'}});
                     return 'FOUND';
                 }})()"#,
@@ -2808,6 +2909,13 @@ impl BrowserSession {
                         bad
                     ));
                 }
+                if !self.clicked_is_wired() {
+                    return Ok(trf!(
+                        "{}(注意:它和包着它的元素都没有绑定点击事件,点它不会有任何作用——页面代码里还没有给它接上功能)",
+                        "{} (note: neither it nor anything around it has a click handler, so clicking it does nothing — the page's code has not wired it up)",
+                        label
+                    ));
+                }
                 Ok(label.to_string())
             }
             "DISABLED" => {
@@ -2831,8 +2939,9 @@ impl BrowserSession {
                 ))
             }
             "IS_SELECT" => Err(trf!(
-                "这是下拉框,点击不会展开选项。改用 browser_type 选择:selector 填 \"{}\",text 填选项的可见文字。",
-                "That's a <select> — clicking won't open it. Choose with browser_type instead: selector \"{}\", text = the option's visible label.",
+                "这是下拉框,点击不会展开选项。改用 browser_type 选择:{} 填 \"{}\",text 填选项的可见文字。",
+                "That's a <select> — clicking won't open it. Choose with browser_type instead: {} \"{}\", text = the option's visible label.",
+                if text.is_some_and(|t| !t.is_empty()) { "label" } else { "selector" },
                 label
             )),
             _ => {
@@ -2896,27 +3005,48 @@ impl BrowserSession {
             format!("document.querySelector({})", json!(sel))
         } else if let Some(lbl) = label.filter(|l| !l.is_empty()) {
             format!(
-                r#"(function(){{
-                    var l={lbl}.trim().toLowerCase();
+                r##"(function(){{
+                    {FIELD_NAME_JS}
+                    function c(s){{return ((s||'')+'').replace(/\s+/g,' ').trim().toLowerCase();}}
+                    var l=c({lbl});
                     var fields=[].slice.call(document.querySelectorAll("input,textarea,select,[contenteditable=''],[contenteditable=true]"));
-                    return fields.find(function(f){{
-                        var hints=[f.placeholder,f.name,f.id,f.getAttribute('aria-label')];
-                        var lab=f.labels&&f.labels[0];if(lab)hints.push(lab.textContent);
-                        return hints.some(function(h){{return h&&h.trim().toLowerCase().includes(l);}});
-                    }})||null;
-                }})()"#,
+                    // On screen first: a page keeps hidden twins of its forms.
+                    var seen=function(f){{var r=f.getBoundingClientRect();return r.width>1&&r.height>1?0:1;}};
+                    fields.sort(function(a,b){{return seen(a)-seen(b);}});
+                    function hints(f){{return [fieldName(f),f.placeholder,f.name,f.id,f.getAttribute('aria-label')].map(c).filter(Boolean);}}
+                    function by(w){{
+                        return fields.find(function(f){{return hints(f).indexOf(w)>=0;}})
+                            ||fields.find(function(f){{return hints(f).some(function(h){{return h.indexOf(w)>=0;}});}});
+                    }}
+                    var hit=l&&by(l);
+                    // "工作时长输入框", "the email field": what it is, after its name.
+                    var bare=l.replace(/^(the|a)\s+/,'').replace(/\s*(输入框|文本框|搜索框|下拉框|选择框|input|text ?box|text ?field|field|box|dropdown)$/,'').trim();
+                    if(!hit&&bare&&bare!==l)hit=by(bare);
+                    // A selector in the label's place.
+                    if(!hit&&/^[a-z]*[#.\[]/i.test(l))try{{var q=document.querySelector({lbl}.trim());if(q&&fields.indexOf(q)>=0)hit=q;}}catch(_){{}}
+                    return hit||null;
+                }})()"##,
                 lbl = json!(lbl)
             )
         } else {
-            // No selector/label: the single obvious text field (many single-input
-            // pages/games — one textarea/input/editable — need no locator).
-            r#"(function(){var f=[].slice.call(document.querySelectorAll("textarea,input[type=text],input:not([type]),[contenteditable=''],[contenteditable=true]")).filter(function(e){var r=e.getBoundingClientRect();return r.width>1&&r.height>1;});return f.length===1?f[0]:null;})()"#.to_string()
+            // No selector/label: the field that was just clicked, as for a
+            // person (once: what comes after it is another field's), or the
+            // single obvious text field (many single-input pages/games — one
+            // textarea/input/editable — need no locator).
+            r#"(function(){
+                var ok="textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=image]):not([type=file]):not([type=hidden]):not([type=range]):not([type=color]),[contenteditable=''],[contenteditable=true]";
+                var last=window.__chatyLast;last=last&&(last.control||last);
+                if(last&&last.isConnected&&last!==window.__chatyFilled&&last.matches(ok))return last;
+                var f=[].slice.call(document.querySelectorAll(ok)).filter(function(e){var r=e.getBoundingClientRect();return r.width>1&&r.height>1&&e.tagName!=='SELECT';});
+                return f.length===1?f[0]:null;
+            })()"#.to_string()
         };
         let js = format!(
             r#"(function(){{
                 var el={finder};
                 if(!el)return 'NOT_FOUND';
                 window.__chatyLast=el; // anchor for the "near this element" digest
+                window.__chatyFilled=el;
                 el.scrollIntoView({{block:'center'}});el.focus();
                 var want=({val}+'').trim().toLowerCase();
                 if(el.tagName==='SELECT'){{
@@ -2945,8 +3075,19 @@ impl BrowserSession {
             }})()"#,
             val = json!(text)
         );
-        let what = selector.or(label).unwrap_or("(the page's single text field)");
+        let named = selector.or(label).filter(|w| !w.is_empty());
         let r = self.eval(&js)?;
+        // Which one it was, where the call did not say.
+        let found = match named {
+            Some(_) => None,
+            None => self
+                .eval(&format!("(function(){{{FIELD_NAME_JS}var e=window.__chatyFilled;return e?(fieldName(e)||e.placeholder||e.name||e.id||e.type||''):'';}})()"))
+                .ok()
+                .and_then(|v| serde_json::from_str::<String>(&v).ok().or(Some(v)))
+                .filter(|v| !v.trim().is_empty()),
+        };
+        let only = found.unwrap_or_else(|| crate::agent::tr("页面上的输入框", "the page's field"));
+        let what = named.unwrap_or(&only);
         let r = r.trim_matches('"');
         if r == "FOCUSED" {
             self.insert_text(text)?;
@@ -2967,6 +3108,16 @@ impl BrowserSession {
                 what,
                 text,
                 opts.replace("\\|", "|")
+            ))
+        } else if named.is_none() {
+            // "No field matched: (none)" left it to guess what was missing:
+            // Qwen3.5 9B put the right name under an argument of its own
+            // making four times over.
+            let d = self.digest().unwrap_or_default();
+            Err(trf!(
+                "页面上有不止一个输入框(或没有),而这次调用没有写要填哪一个。加上 label 参数,值用下面清单里输入框的名字:\n{}",
+                "This page has more than one field (or none), and the call does not say which to fill. Add the label argument, with the field's name from this list:\n{}",
+                d
             ))
         } else {
             let d = self.digest().unwrap_or_default();
@@ -3433,8 +3584,8 @@ fn find_by_name(ws: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
 /// Turn a model-supplied navigation target into a real URL. Resolution order
 /// (each step preserved from the previous behavior unless noted):
 /// scheme'd URLs pass through → bare localhost gets http:// → an existing
-/// path (absolute or CWD-relative, the old rule) → WORKSPACE-relative (new:
-/// the agent's cwd is the workspace, not the app process's) → a unique
+/// absolute path → WORKSPACE-relative (the agent's cwd is the workspace, not
+/// the app process's; CWD-relative only without one) → a unique
 /// basename match inside the workspace (new) → a file-looking name that
 /// resolved nowhere is a plain-language error (new — it used to become
 /// `https://index.html` and loop the model on DNS) → https:// guess.
@@ -3451,11 +3602,14 @@ fn normalize_url(u: &str, workspace: Option<&std::path::Path>) -> Result<String,
     if is_local_host(u) {
         return Ok(format!("http://{u}"));
     }
-    // An existing local file → file:// URL.
+    // An existing local file → file:// URL. A relative one is the workspace's
+    // (below) before it is the process's: the agent run by another app starts
+    // wherever that app does, and `index.html` opened that folder's.
     let p = std::path::Path::new(u);
-    if p.exists() {
-        if let Ok(abs) = p.canonicalize() {
-            return Ok(file_url(&abs));
+    let here = || p.canonicalize().ok().map(|abs| file_url(&abs));
+    if p.is_absolute() || workspace.is_none() {
+        if let Some(url) = here() {
+            return Ok(url);
         }
     }
     if let Some(ws) = workspace {
@@ -4049,6 +4203,76 @@ mod tests {
             "the new page's console must not carry the previous page's error: {full}"
         );
         shutdown();
+    }
+
+    // Run: cargo test -p chaty a_field_goes_by -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn a_field_goes_by_the_words_beside_it() {
+        if chrome_path().is_none() {
+            eprintln!("SKIP: no Chrome found");
+            return;
+        }
+        let page = r#"<!doctype html><meta charset=utf-8><title>t</title><style>.row{display:flex;gap:20px}.col{width:200px}</style>
+<h2>设置</h2>
+<div class=row><div class=col><label>工作时长 (分钟)</label><br><input type=number value=25 id=work-min></div>
+<div class=col><label>休息时长 (分钟)</label><input type=number value=5 id=rest></div></div>
+<p><label for=mail>Email address:</label> <input id=mail name=user_email></p>
+<p>City <select><option>Oslo<option>Lima</select></p>
+<p><input type=checkbox> Send me news</p>
+<table><tr><td>First</td><td>Second</td></tr><tr><td><input class=a></td><td><input class=b></td></tr></table>
+<p style="margin-top:90px"><input placeholder="Search"></p>
+<div style="margin-top:120px"><input class=lone></div>"#;
+        let dir = std::env::temp_dir().join(format!("chaty-field-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.html");
+        std::fs::write(&file, page).unwrap();
+        let nav = navigate(&format!("file://{}", file.display())).expect("navigate");
+        for want in ["工作时长 (分钟) = \"25\"", "休息时长 (分钟) = \"5\"", "]: Email address", ": City = \"Oslo\"", "[checkbox]: Send me news", "]: First", "]: Second", "]: Search"] {
+            assert!(nav.contains(want), "missing {want}: {nav}");
+        }
+        assert!(!nav.contains("Send me news = "), "{nav}");
+        let val = |sel: &str| eval(&format!("document.querySelector('{sel}').value")).unwrap_or_default();
+        for (label, text, sel) in [
+            ("工作时长输入框", "45", "#work-min"),
+            ("工作时长 (分钟)", "46", "#work-min"),
+            ("input#work-min", "47", "#work-min"),
+            ("the email field", "a@example.invalid", "#mail"),
+            ("City", "Lima", "select"),
+            ("Second", "two", ".b"),
+            ("First", "one", ".a"),
+            ("search", "tide", "[placeholder]"),
+        ] {
+            type_text(None, Some(label.into()), text.into()).unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert!(val(sel).contains(text), "{label} went elsewhere: {}", val(sel));
+        }
+        // What a control is, after the words on it.
+        eval("(function(){var b=document.createElement('button');b.textContent='开始';b.onclick=function(){window.__went=(window.__went||0)+1};document.body.prepend(b);return 1})()").unwrap();
+        for name in ["开始按钮", "「开始」按钮", "the 开始 button"] {
+            click(None, Some(name.into())).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        assert_eq!(eval("window.__went").unwrap_or_default(), "3");
+        // A button nothing is bound to says so; one that something hears does not.
+        eval("(function(){var a=document.createElement('button');a.type='button';a.textContent='Add it';document.body.prepend(a);var d=document.createElement('div');d.innerHTML='<button type=button>Kept <b>here</b></button>';d.onclick=function(){};document.body.prepend(d);return 1})()").unwrap();
+        let dead = click(None, Some("Add it".into())).expect("clicked all the same");
+        assert!(dead.contains("click handler") || dead.contains("绑定点击事件"), "{dead}");
+        for name in ["Kept here", "开始"] {
+            let live = click(None, Some(name.into())).expect(name);
+            assert!(!live.contains("click handler") && !live.contains("绑定点击事件"), "{live}");
+        }
+        // Clicked by its name, a field takes what is typed next, once.
+        click(None, Some("休息时长 (分钟)".into())).expect("click a field by its words");
+        let said = type_text(None, None, "8".into()).expect("into the field just clicked");
+        assert!(val("#rest").contains('8') && said.contains("休息时长"), "{said}");
+        let which = type_text(None, None, "9".into()).unwrap_err();
+        assert!(which.contains("label") && which.contains("工作时长 (分钟)"), "{which}");
+        assert!(val("#rest").contains('8'), "typed over it");
+        let pick = click(None, Some("City".into())).unwrap_err();
+        assert!(pick.contains("label \"City\"") || pick.contains("label 填 \"City\""), "{pick}");
+        let miss = type_text(None, Some("添加任务输入框".into()), "x".into()).unwrap_err();
+        assert!(miss.contains("工作时长 (分钟)"), "{miss}");
+        shutdown();
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     // A chatty page: 450 log lines, then the error. Newest wins — the buffer

@@ -1127,6 +1127,11 @@ export interface AgentBgInfo {
   /** Running and able to take typed input (agentBgInput). For such a job the
    *  tail is the terminal screen. */
   interactive?: boolean;
+  /** …in a terminal of its own: a REPL, an editor, a questionnaire — not a
+   *  server, which takes input too and has no use for it. */
+  terminal?: boolean;
+  /** The port it serves on, where that could be told. */
+  listening?: number;
   /** …and waits for keys (a menu, an editor) rather than a line. */
   keyMode?: boolean;
 }

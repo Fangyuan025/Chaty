@@ -35,6 +35,7 @@ import {
   browserRead,
   browserClose,
   readAttachment,
+  type AgentBgInfo,
   type EditOp,
   agentGlob,
   agentGrantDir,
@@ -128,9 +129,11 @@ import {
   XML_COMPACT,
   XML_SCAFFOLD,
   xmlOpenTag,
+  opensTheArgs,
   xmlValueEnd,
   type LiveView,
 } from "./liveCall";
+import { exampleArgs, notTwice, printsOnly, toolInShell, toolMeant } from "./shellTool";
 import { platform } from "@tauri-apps/plugin-os";
 
 // The bash tool runs through cmd.exe on Windows — the prompt must say so, or
@@ -521,6 +524,15 @@ function shownThought(raw: string): string {
 
 /** The call a turn makes (see callAt for which one that is). */
 export function turnCall(raw: string): ToolCall | null {
+  const call = callOf(raw);
+  // Another tool's name for a command is that tool's call.
+  const inner = call?.name === "bash" ? toolInShell(asStr(call.args?.command)) : null;
+  if (!call || !inner) return call;
+  const { note } = call.args ?? {};
+  return { ...inner, args: { ...(note === undefined ? {} : { note }), ...inner.args } };
+}
+
+function callOf(raw: string): ToolCall | null {
   const at = callAt(raw);
   if (at !== -1) return parseToolCall(raw.slice(at));
   // The forms with no markers (a bare JSON object), after the thought.
@@ -1563,6 +1575,7 @@ export function parseXmlToolCall(text: string): ToolCall | null {
   const after = text.slice(fn.index + fn[0].length);
   const end = after.indexOf("</function>");
   const body = end === -1 ? after : after.slice(0, end);
+  const whole = end !== -1;
   const args: Record<string, unknown> = {};
   let m: RegExpExecArray | null;
   // Where the `<parameter>` values are: markup inside one is the value, never
@@ -1575,7 +1588,11 @@ export function parseXmlToolCall(text: string): ToolCall | null {
   while ((m = open.exec(body))) {
     const key = m[1].trim();
     const start = m.index + m[0].length;
-    const end = xmlValueEnd(body, start, key, true);
+    if (opensTheArgs(key, fn[1].trim(), body.slice(start))) {
+      spans.push([m.index, start]);
+      continue;
+    }
+    const end = xmlValueEnd(body, start, key, true, whole);
     if (!end) break;
     const v = unCdata(body.slice(start, end.at).replace(/^\n/, "").replace(/\n$/, ""));
     args[key] = RAW_TEXT_PARAMS.has(key) ? v : xmlParamValue(v);
@@ -2430,6 +2447,72 @@ export function parseBareJsonCall(text: string): ToolCall | null {
 
 const asStr = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v));
 
+/** A background job, once it serves, has named its address or has ended: a
+ *  second and a half at most. */
+async function jobSettled(id: number): Promise<AgentBgInfo | null> {
+  let info: AgentBgInfo | null = null;
+  for (let i = 0; i < 7; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 250));
+    info = await agentBgOutput(id).catch(() => info);
+    if (!info?.running || info.listening || devServerUrlFrom(info.tail)) break;
+  }
+  return info;
+}
+
+/** A background job as `bg_output` tells of it. */
+function bgReport(info: AgentBgInfo): string {
+  const head = info.running
+    ? `#${info.id} 运行中 (running, ${info.elapsedSecs}s${info.interactive ? (isZh() ? ",可用 bg_input 输入" : ", takes bg_input") : ""}): ${info.command}`
+    : `#${info.id} 已结束 (finished, exit ${info.code}): ${info.command}`;
+  const label = info.keyMode
+    ? isZh() ? "屏幕 · 在等按键,用 bg_input 的 keys" : "screen · waiting for keys, send them with bg_input keys"
+    : info.terminal ? "屏幕 (screen)" : "最近输出 (recent output)";
+  return `${head}\n${info.listening ? `${servingAt(info.listening)}\n` : ""}--- ${label} ---\n${info.tail || "(无输出 / no output yet)"}`;
+}
+
+/** The same report but for how long it has run. */
+const bgSame = (report: string): string => report.replace(/\(running, \d+s/, "(running");
+
+/** Where a server of ours can be opened, and with what. */
+function servingAt(port: number): string {
+  const open = callExample("browser_navigate", JSON.stringify({ url: `http://localhost:${port}` }));
+  return isZh()
+    ? `服务已在 http://localhost:${port} 上运行,要看页面就直接 ${open}。`
+    : `It is serving at http://localhost:${port}; to see the page: ${open}.`;
+}
+
+/** A thought that ends on one tool and a call of another: the first one's
+ *  call, written out. Empty where the thought names none. */
+function insteadOf(thinking: string, called: string, url?: string): string {
+  const meant = toolMeant(thinking, called);
+  if (!meant) return "";
+  const how = callExample(meant, exampleArgs(meant, url));
+  return isZh()
+    ? `你在思考里说要用 ${meant},发出的却是 ${called}。直接调用它:${how}`
+    : ` Your thinking says to use ${meant}, but what you sent was ${called}. Call it: ${how}`;
+}
+
+/** What a page read twice with nothing changed between is answered with.
+ *  Exported for tests. */
+export function pageUnchanged(page: string, lang: "zh" | "en"): string {
+  const button = /^(?:按钮|button): "([^"\n]+)"/m.exec(page)?.[1];
+  const click = callExample("browser_click", JSON.stringify({ text: button ?? "Submit" }));
+  return lang === "zh"
+    ? `页面和上一次读到的完全一样,没有任何变化,再读也不会有新内容。要点击就用 ${click},text 只写清单里引号中的文字;要看页面的源码,用 read_file 读它的文件;在等它变化,就先做别的;要做的都做完了,直接用文字答复。`
+    : `The page is exactly as it was when last read; reading it again shows nothing new. To click, use ${click}, with only the words in quotes from the list as text; for the page's source, read its file with read_file; if you are waiting for it to change, do something else first; if everything is done, answer in words.`;
+}
+
+/** What a typing call says of its field under a name that is none of ours —
+ *  `text_field`, `input`, `element` — when that is the only argument over.
+ *  Qwen3.5 9B wrote the field's right name as `text_field` four times; it was
+ *  dropped without a word, and answered as if no field had been named.
+ *  Exported for tests. */
+export function otherArg(a: Record<string, unknown>): string {
+  const known = new Set(["text", "value", "label", "field", "placeholder", "selector", "sel", "note", "steps"]);
+  const rest = Object.entries(a).filter(([k, v]) => !known.has(k) && typeof v === "string" && v.trim());
+  return rest.length === 1 ? (rest[0][1] as string).trim() : "";
+}
+
 /** The several paths of a multi_read, however the model names them: an array
  *  under any of the usual keys, or a single path written as a string. */
 const argPaths = (a: Record<string, unknown>): string[] => {
@@ -3008,17 +3091,41 @@ async function execTool(
         // as a job. Said as a server, it sent a model that had only run
         // `brew install` (which forks a helper) off to browser_navigate.
         parts.push(`[exit ${r.code}]`);
+        const job = await jobSettled(r.bgId);
+        if (job && !job.running) {
+          // Gone within a second of being left behind: a server whose port
+          // was taken, more often than not. "Still up" was untrue of it.
+          parts.push(
+            (isZh() ? `[后台 #${r.bgId}] 命令留在后台的进程已经退出了。` : `[background #${r.bgId}] The process this command left in the background has already ended.`) +
+              (job.tail.trim() ? `${isZh() ? "它的输出" : " Its output"}:\n${job.tail.trim()}` : ""),
+          );
+          return { result: parts.join("\n") };
+        }
         parts.push(
           isZh()
-            ? `[后台 #${r.bgId}] 命令本身已经结束,但它留下了仍在运行的进程,已登记为后台任务。如果那是你用 & 启动的服务,它还在运行;否则一般不用理会。用 ${callExample("bg_output", JSON.stringify({ id: r.bgId }))} 看它的输出,用不上就 bg_kill 结束它。`
-            : `[background #${r.bgId}] the command itself has finished, but it left a process running, registered as a background job. If that is a server you started with &, it is still up; otherwise it can usually be ignored. ${callExample("bg_output", JSON.stringify({ id: r.bgId }))} shows its output; bg_kill stops it if it is not needed.`,
+            ? job?.listening
+              ? `[后台 #${r.bgId}] 命令本身已经结束,它启动的服务在后台运行。${servingAt(job.listening)}用不上了就用 bg_kill 结束它。`
+              : `[后台 #${r.bgId}] 命令本身已经结束,但它留下了仍在运行的进程,已登记为后台任务。如果那是你用 & 启动的服务,它还在运行;否则一般不用理会。用 ${callExample("bg_output", JSON.stringify({ id: r.bgId }))} 看它的输出,用不上就 bg_kill 结束它。`
+            : job?.listening
+              ? `[background #${r.bgId}] the command itself has finished; the server it started runs in the background. ${servingAt(job.listening)} bg_kill stops it when it is no longer needed.`
+              : `[background #${r.bgId}] the command itself has finished, but it left a process running, registered as a background job. If that is a server you started with &, it is still up; otherwise it can usually be ignored. ${callExample("bg_output", JSON.stringify({ id: r.bgId }))} shows its output; bg_kill stops it if it is not needed.`,
         );
+        if (job && !job.listening && job.tail.trim()) parts.push(job.tail.trim());
         return { result: parts.join("\n") };
       }
       if (r.bgId != null) {
         // The backend saw a dev-server banner and MOVED the still-running
         // command to the background instead of blocking to the timeout and
         // killing it. Tell the model exactly how to continue.
+        const port = (await agentBgOutput(r.bgId).catch(() => null))?.listening;
+        if (port) {
+          parts.push(
+            isZh()
+              ? `[已自动转入后台 #${r.bgId}] 命令是一个服务,仍在运行(上面是到目前为止的输出)。${servingAt(port)}之后用 ${callExample("bg_output", JSON.stringify({ id: r.bgId }))} 看最新日志,bg_kill 结束它。`
+              : `[auto-moved to background #${r.bgId}] this is a server and it is still running (output so far above). ${servingAt(port)} Later use ${callExample("bg_output", JSON.stringify({ id: r.bgId }))} for fresh logs and bg_kill to stop it.`,
+          );
+          return { result: parts.join("\n") };
+        }
         parts.push(
           isZh()
             ? `[已自动转入后台 #${r.bgId}] 检测到 dev server,命令仍在运行(上面是到目前为止的输出)。server 已可用——直接继续下一步,例如 browser_navigate 打开它输出的地址;之后用 ${callExample("bg_output", JSON.stringify({ id: r.bgId }))} 看最新日志,bg_kill 结束它。`
@@ -3026,15 +3133,21 @@ async function execTool(
         );
         return { result: parts.join("\n") };
       }
+      // Nothing printed is said to be nothing. Given only "[exit 0]", Qwen3.5
+      // 9B took the output for lost ("it ran, but the output is not shown")
+      // and ran the same command again, and again, until its steps were gone.
+      if (!r.stdout?.trim() && !r.stderr?.trim() && !r.timedOut) {
+        parts.push(isZh() ? "(命令已执行完,没有打印任何内容)" : "(the command finished and printed nothing)");
+      }
       parts.push(`[exit ${r.code}${r.timedOut ? (isZh() ? " · 超时" : " · timed out") : ""}]`);
       const bsdSed = bsdSedInPlaceHint(cmd, r.stderr ?? "", r.code);
       if (bsdSed) parts.push(bsdSed);
       return { result: parts.join("\n") };
     }
     case "bash_bg": {
-      const id = await agentBashBg(asStr(a.command), a.interactive === true ? true : undefined);
+      const id = await agentBashBg(notTwice(asStr(a.command)), a.interactive === true ? true : undefined);
       const started = await agentBgOutput(id).catch(() => null);
-      if (started?.interactive) {
+      if (started?.terminal) {
         // A program to be typed into: what it shows first is what to answer.
         await new Promise((r) => setTimeout(r, 1200));
         const info = (await agentBgOutput(id).catch(() => null)) ?? started;
@@ -3046,20 +3159,24 @@ async function execTool(
             : `interactive background job started: #${id}. Type a line with ${typeInto} (Enter is added); for arrow keys, Tab or ctrl-c use keys, e.g. ${keysInto}; bg_output shows its screen, bg_kill stops it. Its screen now:\n${info.tail || "(no output yet)"}`,
         };
       }
+      // What it says first is what there is to know: the address it is on, or
+      // that the port is taken.
+      const info = await jobSettled(id);
+      const at = info?.listening ? servingAt(info.listening) : "";
+      const said = info?.tail.trim() ? `\n${info.running ? (isZh() ? "目前的输出" : "Output so far") : isZh() ? "输出" : "Its output"}:\n${info.tail.trim()}` : "";
+      if (info && !info.running) {
+        return {
+          result: (isZh() ? `后台命令 #${id} 已经结束 (exit ${info.code})。` : `Background job #${id} has already ended (exit ${info.code}).`) + said,
+        };
+      }
       return {
-        result: `后台命令已启动 (background job started): #${id}。结束时会自动通知你;可用 bg_output 查看进度。`,
+        result: isZh()
+          ? `后台命令已启动: #${id}。${at}结束时会自动通知你;可用 bg_output 查看进度。${said}`
+          : `Background job started: #${id}. ${at ? `${at} ` : ""}You are told when it ends; bg_output shows how it is doing.${said}`,
       };
     }
-    case "bg_output": {
-      const info = await agentBgOutput(Number(a.id));
-      const head = info.running
-        ? `#${info.id} 运行中 (running, ${info.elapsedSecs}s${info.interactive ? (isZh() ? ",可用 bg_input 输入" : ", takes bg_input") : ""}): ${info.command}`
-        : `#${info.id} 已结束 (finished, exit ${info.code}): ${info.command}`;
-      const label = info.keyMode
-        ? isZh() ? "屏幕 · 在等按键,用 bg_input 的 keys" : "screen · waiting for keys, send them with bg_input keys"
-        : info.interactive ? "屏幕 (screen)" : "最近输出 (recent output)";
-      return { result: `${head}\n--- ${label} ---\n${info.tail || "(无输出 / no output yet)"}` };
-    }
+    case "bg_output":
+      return { result: bgReport(await agentBgOutput(Number(a.id))) };
     case "bg_input": {
       const keys = Array.isArray(a.keys)
         ? (a.keys as unknown[]).map(asStr).filter(Boolean)
@@ -3162,7 +3279,7 @@ async function execTool(
     }
     case "browser_eval": {
       const expr = asStr(a.expression) || asStr(a.expr) || asStr(a.code);
-      if (!expr) return { result: 'ERROR: 缺少 "expression" 参数 (missing "expression")' };
+      if (!expr) return { result: 'ERROR: 缺少 "expression" 参数 (missing "expression")', failed: true };
       return { result: await browserEval(expr) };
     }
     case "browser_click": {
@@ -3175,19 +3292,19 @@ async function execTool(
             return { text: asStr(o.text) || asStr(o.label) || undefined, selector: asStr(o.selector) || asStr(o.sel) || undefined };
           })
           .filter((s) => s.text || s.selector);
-        if (!steps.length) return { result: 'ERROR: steps 里每一步都需要 "text" 或 "selector"' };
+        if (!steps.length) return { result: 'ERROR: steps 里每一步都需要 "text" 或 "selector"', failed: true };
         return { result: await browserClick(undefined, undefined, steps) };
       }
       const text = asStr(a.text) || asStr(a.label);
       const sel = asStr(a.selector) || asStr(a.sel);
-      if (!text && !sel) return { result: 'ERROR: 需要 "text"(优先)或 "selector" (need "text" or "selector")' };
+      if (!text && !sel) return { result: 'ERROR: 需要 "text"(优先)或 "selector" (need "text" or "selector")', failed: true };
       return { result: await browserClick(sel || undefined, text || undefined) };
     }
     case "browser_key": {
       // One key or several; models write either shape.
       const raw = Array.isArray(a.keys) ? a.keys : [a.key ?? a.text];
       const keys = raw.map((k) => asStr(k)).filter((k): k is string => !!k);
-      if (!keys.length) return { result: 'ERROR: 需要 "key"(如 "Enter")或 "keys" (need "key" e.g. "Enter", or "keys")' };
+      if (!keys.length) return { result: 'ERROR: 需要 "key"(如 "Enter")或 "keys" (need "key" e.g. "Enter", or "keys")', failed: true };
       const sel = asStr(a.selector) || asStr(a.sel);
       const label = asStr(a.label) || asStr(a.field) || asStr(a.placeholder);
       return { result: await browserKey(keys, sel || undefined, label || undefined) };
@@ -3201,18 +3318,18 @@ async function execTool(
             const o = (s ?? {}) as Record<string, unknown>;
             return {
               text: asStr(o.text) || asStr(o.value),
-              label: asStr(o.label) || asStr(o.field) || asStr(o.placeholder) || undefined,
+              label: asStr(o.label) || asStr(o.field) || asStr(o.placeholder) || otherArg(o) || undefined,
               selector: asStr(o.selector) || asStr(o.sel) || undefined,
             };
           })
           .filter((s) => s.text !== undefined);
-        if (!steps.length) return { result: 'ERROR: steps 里每一步都需要 "text"' };
+        if (!steps.length) return { result: 'ERROR: steps 里每一步都需要 "text"', failed: true };
         return { result: await browserType(undefined, undefined, "", steps) };
       }
       const sel = asStr(a.selector) || asStr(a.sel);
-      const label = asStr(a.label) || asStr(a.field) || asStr(a.placeholder);
+      const label = asStr(a.label) || asStr(a.field) || asStr(a.placeholder) || (sel ? "" : otherArg(a));
       const text = asStr(a.text) || asStr(a.value);
-      if (!sel && !label) return { result: 'ERROR: 需要 "label" 或 "selector" (need "label" or "selector")' };
+      // Neither: the page's one text field, or the list of what there is.
       return { result: await browserType(sel || undefined, label || undefined, text) };
     }
     default: {
@@ -4387,6 +4504,10 @@ export async function runAgentTurn(
    *  still playing, a list still rendering — all no-ops that the very next
    *  click completes. Two in a row is the dead one. */
   let uiUnchangedStreak = 0;
+  /** The last report of a background job, and how often it came back as it
+   *  was. */
+  let bgSeen = "";
+  let bgLooks = 0;
   /** The last few UI-action results, to catch a CYCLE rather than a repeat.
    *  Alternating between two dead controls (click A, click B, click A …)
    *  never produces two identical calls in a row, so the repeat counter above
@@ -4402,6 +4523,9 @@ export async function runAgentTurn(
   let cycleWarned: { keys: string[] } | null = null;
   let cycleSince = 0;
   const UI_CYCLE_WINDOW = 8;
+  /** …and once it has been pointed out, how many more of the same. */
+  const UI_CYCLE_AGAIN = 4;
+  let uiCycleTold = false;
   /** Every tool whose result is "here is the page now". Scrolling and reading
    *  belong here with clicking: a spin that alternates click → scroll → click
    *  is the same dead end, and it is the results being identical — not which
@@ -5997,23 +6121,42 @@ export async function runAgentTurn(
       // same one or two states. Distinct calls, so the repeat counter is blind
       // to it; distinct RESULTS are what says the page is moving, and here it
       // is not.
+      // Told once, the call unrun, and paused only if it goes on. Qwen3.5 9B
+      // had tried out all of a timer it had made, and pressed start and pause
+      // by turns to see it run out in ten minutes' time: the turn was paused
+      // there without a word, with nothing left to do but answer.
       if (
         PAGE_TOOLS.has(call.name) &&
-        uiResultRing.length >= UI_CYCLE_WINDOW &&
+        uiResultRing.length >= (uiCycleTold ? UI_CYCLE_AGAIN : UI_CYCLE_WINDOW) &&
         new Set(uiResultRing).size <= 2
       ) {
+        const times = uiResultRing.length;
         uiResultRing.length = 0;
-        cb.onFinal(
-          withHeld(
+        if (uiCycleTold) {
+          const notice =
             lang === "zh"
-              ? `连续 ${UI_CYCLE_WINDOW} 次点击/输入之后,页面一直在同样的一两个状态之间打转,没有真正前进,已暂停以免空转。这条路走不通:用 browser_read 看清当前页面,换一个元素或换一种做法(比如直接导航到目标地址),再点「继续」。`
-              : `After ${UI_CYCLE_WINDOW} clicks/types the page kept returning to the same one or two states — nothing is actually advancing, so this is paused rather than spun out. That path is a dead end: read the page with browser_read, then pick a different element or a different approach (navigating straight to the target URL, say), and hit "Continue".`,
-          ),
-          undefined,
-          "steps",
-          { kind: "repeat", tool: call.name, key: callKey, count: UI_CYCLE_WINDOW },
-        );
-        return;
+              ? "模型一直在页面上来回点同样的几处,页面没有新的变化,先停在这里以免空转。点「继续」可以让它换个做法,或者直接告诉它该怎么做。"
+              : 'The model kept going back and forth over the same few things on the page with nothing new to show for it, so it is paused here. "Continue" lets it try another way; or tell it what to do instead.';
+          const said = await sayWhatBlocks(call.name);
+          cb.onFinal(withHeld(said ? `${said}\n\n${notice}` : notice), undefined, "steps", {
+            kind: "repeat",
+            tool: call.name,
+            key: callKey,
+            count: times,
+          });
+          return;
+        }
+        uiCycleTold = true;
+        hotNext = true;
+        const note =
+          lang === "zh"
+            ? `调用被拦截:最近 ${times} 次操作里,页面只在同样的一两个状态之间来回,再点一次也不会有新的结果。该验证的都验证过了,现在就直接用文字答复用户,没验证到的如实说明。要等很久才会出现的结果(比如倒计时走完),用 browser_eval 把页面里的剩余时间改小再看;元素不起作用,就去看页面代码。`
+            : `Call intercepted: over the last ${times} actions the page has only gone back and forth between the same one or two states; another click shows nothing new. If what needed trying has been tried, answer the user in words now, and say what you could not check. For something that takes long to come (a countdown running out), shorten what is left of it in the page with browser_eval and look again; if an element does nothing, read the page's code.`;
+        stepObj.status = "error";
+        stepObj.result = note;
+        cb.onStep(stepObj);
+        pushUser(loopNoteMsg(call.name, note));
+        continue;
       }
       // ── A cycle of steps ── see stepCycle. Pointed out once, the call
       // unrun; if the calls after it are still the same steps for a whole
@@ -6733,6 +6876,37 @@ export async function runAgentTurn(
         stepObj.result = resultText;
       }
       lastResultErrored = resultText.startsWith("ERROR");
+      // A job looked at again and again while nothing comes of it: Qwen3.5 9B
+      // asked after its server sixteen times over, thinking each time that it
+      // would now open the page. Asked a second time, the look itself waits a
+      // little for something to change; still the same, it says there is no
+      // need to ask, and what the thought was going to do.
+      if (call.name === "bg_output" && !resultText.startsWith("ERROR")) {
+        bgLooks = bgSame(resultText) === bgSeen ? bgLooks + 1 : 0;
+        if (bgLooks && / 运行中 /.test(resultText) && !/localhost:\d+/.test(resultText.split("\n")[1] ?? "")) {
+          const until = Date.now() + Math.min(16, 4 * 2 ** (bgLooks - 1)) * 1000;
+          while (Date.now() < until && !opts.signal.cancelled) {
+            await new Promise((r) => setTimeout(r, 500));
+            const now = await agentBgOutput(Number(call.args?.id)).then(bgReport, () => "");
+            if (now) resultText = now;
+            if (!now || bgSame(now) !== bgSeen) break;
+          }
+          stepObj.result = resultText;
+          if (bgSame(resultText) !== bgSeen) bgLooks = 0;
+        }
+        bgSeen = bgSame(resultText);
+        if (bgLooks >= 2) {
+          resultText +=
+            (lang === "zh"
+              ? "\n\n和上次查看时一样。不用反复查:它结束时会自动通知你。现在就做下一步。"
+              : "\n\nThe same as when last looked at. There is no need to keep asking: you are told when it ends. Take the next step now.") +
+            insteadOf(thinking, "bg_output", devServerUrl);
+        }
+      }
+      // The page read again and found as it was: said, with what to do about
+      // it, in place of the page once more. A 4B whose click had missed read
+      // the page seven times over for the button's HTML, until it was paused.
+      const pageSame = call.name === "browser_read" && resultText === lastResultText && !lastResultErrored;
       // Did this call actually change what the page reports? Drives the
       // stateful-UI repeat allowance above (pagination yes, dead submit no).
       uiUnchangedStreak = resultText === lastResultText ? uiUnchangedStreak + 1 : 0;
@@ -6743,6 +6917,7 @@ export async function runAgentTurn(
         uiResultRing.length = 0; // anything else breaks the cycle
       }
       lastResultText = resultText;
+      if (pageSame) resultText = pageUnchanged(resultText, lang);
       if (!REPEAT_EXEMPT.has(call.name) && !PAGE_TOOLS.has(call.name)) {
         cycleRing.push({
           key: `${call.name}:${JSON.stringify(call.args)}`,
@@ -6882,6 +7057,16 @@ export async function runAgentTurn(
           Boolean(turnSessionId) && asksAboutThePast(opts.asked ?? userInput),
         );
         if (hint) resultText += "\n\n" + hint;
+      }
+      // A sentence printed in place of the thing it says was done.
+      if (call.name === "bash" && printsOnly(asStr(call.args?.command))) {
+        const instead = insteadOf(thinking, "bash", devServerUrl);
+        if (instead) {
+          resultText +=
+            (lang === "zh"
+              ? "\n\n这条命令只是打印了一句话,别的什么都没有发生。"
+              : "\n\nThis command only printed a sentence; nothing else happened.") + instead;
+        }
       }
       // Quiet calls in a row — see the note guard.
       silentCalls = stepObj.said ? 0 : silentCalls + 1;

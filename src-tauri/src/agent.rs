@@ -3717,20 +3717,34 @@ fn group_alive(pgid: u32) -> bool {
 /// under a pipe, so the text never arrives and a banner-only detector waits
 /// out the full timeout and kills the server.
 fn listening_socket(pgid: u32) -> bool {
+    !listening_ports(pgid).is_empty()
+}
+
+/// The TCP ports a process group listens on, lowest first; none where that
+/// cannot be told (Windows, or no lsof).
+fn listening_ports(pgid: u32) -> Vec<u16> {
     #[cfg(unix)]
     {
-        std::process::Command::new("lsof")
+        let Ok(out) = std::process::Command::new("lsof")
             .host_env()
-            .args(["-t", "-a", "-g", &pgid.to_string(), "-iTCP", "-sTCP:LISTEN"])
+            .args(["-nP", "-a", "-g", &pgid.to_string(), "-iTCP", "-sTCP:LISTEN", "-Fn"])
             .stdin(Stdio::null())
             .output()
-            .map(|o| !o.stdout.is_empty())
-            .unwrap_or(false)
+        else {
+            return Vec::new();
+        };
+        let mut ports: Vec<u16> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.strip_prefix('n')?.rsplit(':').next()?.parse().ok())
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
     }
     #[cfg(not(unix))]
     {
         let _ = pgid;
-        false
+        Vec::new()
     }
 }
 
@@ -4601,7 +4615,9 @@ impl BgJob {
                 .as_secs(),
             tail,
             interactive: self.code.is_none() && self.input.is_some(),
+            terminal: self.code.is_none() && matches!(self.input, Some(JobInput::Pty { .. })),
             key_mode: self.code.is_none() && self.input.as_ref().is_some_and(JobInput::raw),
+            listening: None,
         }
     }
 
@@ -4865,16 +4881,32 @@ fn port_conflict_note(text: &str, command: &str) -> Option<String> {
     if !(lower.contains("address already in use") || lower.contains("eaddrinuse")) {
         return None;
     }
+    port_candidates(text, command).into_iter().find_map(|port| port_taken_note(port, None))
+}
+
+/// The port a server's command asks for by name, where it does.
+fn port_asked_for(command: &str) -> Option<u16> {
+    regex::Regex::new(r"(?:\bhttp\.server\s+|--port[ =]|\bPORT=)(\d{2,5})\b")
+        .unwrap()
+        .captures(command)
+        .and_then(|c| c[1].parse().ok())
+}
+
+/// Who holds a port, unless it is the process group `own`.
+fn port_taken_note(port: u16, own: Option<u32>) -> Option<String> {
     #[cfg(unix)]
-    for port in port_candidates(text, command) {
-        let Some((pid, name)) = port_holder(port) else { continue };
+    {
+        let (pid, name) = port_holder(port)?;
         let group = unsafe { libc::getpgid(pid) };
+        if own.is_some_and(|o| o as i32 == group) {
+            return None;
+        }
         let job = BG_JOBS.lock().unwrap().as_ref().and_then(|jobs| {
             jobs.iter()
                 .find(|(_, j)| j.code.is_none() && j.pid as i32 == group)
                 .map(|(id, j)| (*id, j.command.clone()))
         });
-        return Some(match job {
+        Some(match job {
             Some((id, cmd)) => trf!(
                 "\n\n[端口 {port} 已被占用] 占着它的是后台任务 #{id}({cmd})。如果那就是你要的服务器,它还在运行,直接用即可;要重启就先 bg_kill {id} 再启动。",
                 "\n\n[port {port} is taken] Background job #{id} ({cmd}) holds it. If that is the server you want, it is still running — use it; to restart it, bg_kill {id} first."
@@ -4883,10 +4915,13 @@ fn port_conflict_note(text: &str, command: &str) -> Option<String> {
                 "\n\n[端口 {port} 已被占用] 占着它的是进程 {pid}({name}),不是这里的后台任务,可能是之前遗留的服务器。确认没用后可以 `kill {pid}` 再重试,或者换一个端口。",
                 "\n\n[port {port} is taken] Process {pid} ({name}) holds it — not one of this app's background jobs, likely a server left over from before. If it is not needed, `kill {pid}` and retry, or use another port."
             ),
-        });
+        })
     }
-    let _ = command;
-    None
+    #[cfg(not(unix))]
+    {
+        let _ = (port, own);
+        None
+    }
 }
 
 /// Ports a failed command may have wanted: those on the error lines
@@ -4998,7 +5033,9 @@ fn bg_row_info(r: &rusqlite::Row) -> rusqlite::Result<BgInfo> {
         elapsed_secs: r.get::<_, Option<i64>>(2)?.unwrap_or(0).max(0) as u64,
         tail: String::new(),
         interactive: false,
+        terminal: false,
         key_mode: false,
+        listening: None,
     })
 }
 
@@ -5101,8 +5138,16 @@ pub struct BgInfo {
     pub tail: String,
     /// Running and able to take typed input (bg_input).
     pub interactive: bool,
+    /// …in a terminal of its own: a program to talk to, not a server that
+    /// could be typed at.
+    pub terminal: bool,
     /// …and waiting for keys rather than a line (a menu, an editor).
     pub key_mode: bool,
+    /// The port it is serving on, looked up when the agent asks for its
+    /// output. A server that prints nothing (Python's, its banner held back)
+    /// was otherwise "running, no output yet" for as long as it was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listening: Option<u16>,
 }
 
 /// Start a background command (same sandbox/PATH as `agent_bash`). Returns an
@@ -5432,9 +5477,24 @@ pub fn agent_bg_output(id: u64) -> Result<BgInfo, String> {
         .ok_or_else(|| trf!("没有这个后台命令: #{id}", "no such background job: #{id}"))?;
     let mut info = job.info(id, job.tail());
     let command = job.command.clone();
+    let pid = job.pid;
     drop(reg);
     if let Some(note) = port_conflict_note(&info.tail, &command) {
         info.tail.push_str(&note);
+    }
+    if info.running {
+        // Node's inspector is not what anyone means to open.
+        info.listening = listening_ports(pid).into_iter().find(|p| *p != 9229);
+        // Somebody else has the port it is starting on: it is about to fail,
+        // and what answers there is not it. A model went on to test the page
+        // of a server left over from another folder.
+        if info.listening.is_none() {
+            if let Some(note) = port_asked_for(&command).and_then(|p| port_taken_note(p, Some(pid))) {
+                if !info.tail.contains(&note) {
+                    info.tail.push_str(&note);
+                }
+            }
+        }
     }
     Ok(info)
 }
@@ -6500,6 +6560,12 @@ mod tests {
         let info = agent_bg_output(id).expect("job exists");
         assert!(info.running, "adopted server should be alive");
         assert!(info.command.starts_with("[detached]"), "{}", info.command);
+        // It prints nothing, and where it is served is known all the same.
+        let up = (0..20).find_map(|i| {
+            std::thread::sleep(Duration::from_millis(if i == 0 { 0 } else { 200 }));
+            agent_bg_output(id).ok().and_then(|j| j.listening)
+        });
+        assert_eq!(up, Some(29613));
         // The reaper path frees the port — no zombie survives the session.
         agent_bg_kill(id).expect("kill");
         std::thread::sleep(Duration::from_millis(400));
@@ -7575,6 +7641,13 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let text = format!("Error: listen EADDRINUSE: address already in use :::{port}");
         let note = port_conflict_note(&text, "node server.js").expect("a note for a taken port");
+        // Known before the server that wants it has said so, and not of the
+        // group that has it.
+        assert_eq!(port_asked_for(&format!("cd x && python3 -m http.server {port} &")), Some(port));
+        assert_eq!(port_asked_for("PORT=3001 npm start"), Some(3001));
+        assert_eq!(port_asked_for("curl http://localhost:3000"), None);
+        assert_eq!(port_taken_note(port, None).as_deref(), Some(note.as_str()));
+        assert!(port_taken_note(port, Some(unsafe { libc::getpgid(0) } as u32)).is_none());
         assert!(note.contains(&port.to_string()) && note.contains(&std::process::id().to_string()), "{note}");
         assert!(port_conflict_note("Server running on :3000", "node server.js").is_none());
         drop(listener);

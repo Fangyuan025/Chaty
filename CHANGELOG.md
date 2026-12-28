@@ -81,6 +81,20 @@
   line breaks or spaces now lands, the words it changes put into the file and
   the rest left as it is laid out. chaty-qwen3.5-4b, which writes a four-line
   JSON file as one line, changes a value in it at the first try, eight in eight.
+- **A page Code has made gets tried out for real.** Before it says a page is
+  done, the model opens it and uses it, and there it often got stuck. A field
+  now goes by the words you see beside it; clicking a field and then typing
+  works as it does for you; "开始按钮" finds the button that says 开始; and
+  Qwen3.5 9B, whose way of ending a button's name was read as no name at all,
+  can press buttons. A button with nothing behind it is said to have nothing
+  behind it, where the model saw no change and took it for the browser's
+  fault. A missing favicon is no longer counted as an error of the page.
+- **A server started in the background says where it is.** One that prints
+  nothing, like Python's, was "running, no output yet" for as long as the model
+  asked, and it asked until the turn was paused. A server whose port was taken
+  says that at once, and none is left running with no way to stop it.
+- **A command that prints nothing says so**, so that it is not run again to
+  see what it printed.
 - **Sending with no model loaded** opens the list of your models, where it had
   opened the system's folder picker. What you typed stays.
 - **Find in a chat** no longer covers the match it is on, as it did in the

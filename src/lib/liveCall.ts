@@ -191,10 +191,11 @@ const MARKUP_VALUES = new Set(["content", "old_string", "new_string", "code", "t
 
 /** Where an XML argument's value ends: at its closer, or at the closer of
  *  the other style where that is plainly the end — the next thing after it
- *  is another argument, the end of the call, or nothing. `param`: opened as
+ *  is another argument, the end of the call, or nothing. `whole`: the body is
+ *  all of the call's, so its end is the call's. `param`: opened as
  *  `<parameter=…>` (else as `<name>`). Null when it has not ended. Shared by the
  *  call parser and the live reader, so both end a value at the same place. */
-export function xmlValueEnd(body: string, from: number, key: string, param: boolean): { at: number; len: number } | null {
+export function xmlValueEnd(body: string, from: number, key: string, param: boolean, whole = false): { at: number; len: number } | null {
   // The value's own closer: `</parameter>` — or `</param>`, MiniCPM5's form —
   // when it was opened as a parameter, `</key>` when opened as an element.
   const find = (tags: string[]) =>
@@ -205,16 +206,26 @@ export function xmlValueEnd(body: string, from: number, key: string, param: bool
   const own = find(param ? ["</parameter>", "</param>"] : [`</${key}>`]);
   const other = param ? `</${key}>` : "</parameter>";
   // A file's text may hold `</content>` of its own (an Atom feed does), so a
-  // bulk value opened as a parameter ends only where parameters end.
-  let b = param && MARKUP_VALUES.has(key) ? -1 : body.indexOf(other, from);
+  // bulk value opened as a parameter ends there only with another parameter
+  // or the end of the call right after it. Never, and Qwen3.5 9B could press
+  // no button: `<parameter=text>\n开始</text>\n</function>`, six in six, was
+  // read as a call without its text.
+  const bulk = param && MARKUP_VALUES.has(key);
+  let b = body.indexOf(other, from);
   // The other style's closer counts only where an argument could end.
   while (b !== -1 && (!own || b < own.at)) {
     const next = body.slice(b + other.length).trimStart();
-    if (next === "" || /^<(?:param(?:eter)?\b|\/function>|\/tool_call>|\/param(?:eter)?>|[A-Za-z_][\w-]*(?:>|\s*=))/.test(next)) break;
+    if (bulk ? (whole && next === "") || /^<(?:parameter\s*=|\/function>|\/tool_call>)/.test(next) : next === "" || /^<(?:param(?:eter)?\b|\/function>|\/tool_call>|\/param(?:eter)?>|[A-Za-z_][\w-]*(?:>|\s*=))/.test(next)) break;
     b = body.indexOf(other, b + other.length);
   }
   if (b !== -1 && (!own || b < own.at)) return { at: b, len: other.length };
   return own;
+}
+
+/** `<parameter=bash>` right before the arguments of a bash call: the tool's
+ *  name once more, holding them, and not an argument (Qwen3.5 9B). */
+export function opensTheArgs(key: string, tool: string, after: string): boolean {
+  return key === tool && /^\s*<parameter\s*=/.test(after);
 }
 
 /** Tags that are the call's own scaffolding, never an argument. */
@@ -237,7 +248,7 @@ export function compactValue(v: string): string {
 // …and one element per argument (`<path>a.ts</path>`), mixed with the above
 // and closed either way — read in order, each value consumed whole, so markup
 // inside a value is never taken for an argument.
-function xmlArgs(body: string): Arg[] {
+function xmlArgs(body: string, whole: boolean, tool: string): Arg[] {
   const args: Arg[] = [];
   const param = new RegExp(xmlOpenTag("parameter"), "g");
   // `</name>` where nothing is open and a value follows opens one too.
@@ -264,8 +275,12 @@ function xmlArgs(body: string): Arg[] {
     if (!m) return args;
     const key = m === p ? m[1] : m[2];
     let start = m.index + m[0].length;
+    if (m === p && opensTheArgs(key.trim(), tool, body.slice(start))) {
+      i = start;
+      continue;
+    }
     if (body[start] === "\n") start++;
-    const end = xmlValueEnd(body, start, key, m === p);
+    const end = xmlValueEnd(body, start, key, m === p, whole);
     if (!end) {
       let v = body.slice(start);
       for (const c of ["</parameter>", "</param>", `</${key}>`]) v = withoutPartialMarker(v, `\n${c}`);
@@ -699,7 +714,7 @@ export function liveFileCall(raw: string): LiveView | null {
       if (!fn) return null;
       name = fn[1];
       const end = body.indexOf("</function>", fn.index + fn[0].length);
-      args = xmlArgs(body.slice(fn.index + fn[0].length, end === -1 ? undefined : end));
+      args = xmlArgs(body.slice(fn.index + fn[0].length, end === -1 ? undefined : end), end !== -1, fn[1].trim());
     }
     if (!name || !LIVE_TOOLS.has(name)) return null;
   }

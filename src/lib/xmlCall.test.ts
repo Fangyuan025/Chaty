@@ -12,7 +12,7 @@ g.localStorage ??= {
 };
 g.navigator ??= { userAgent: "chaty-test" };
 
-const { parseXmlToolCall, parseToolCall, parseBareJsonCall, xmlRunsOn, unreadArg } = await import("./agentLoop");
+const { parseXmlToolCall, parseToolCall, parseBareJsonCall, xmlRunsOn, unreadArg, otherArg, pageUnchanged } = await import("./agentLoop");
 const { liveFileCall } = await import("./liveCall");
 const { missingArgLadder } = await import("./jitHints");
 
@@ -121,6 +121,36 @@ describe("calls that mix the two XML styles", () => {
     expect(parseToolCall(edits)?.args).toEqual({ path: "cart.ts", edits: [{ old_string: "a", new_string: "b" }] });
   });
 
+  it("answers a page read again unchanged with what to do about it", () => {
+    const page = '页面可见文字(替代截图,直接读这个):\n番茄钟\n\n可交互元素(按可见文字点击/向这些输入):\n按钮: "开始"\n按钮: "重置"';
+    expect(pageUnchanged(page, "zh")).toContain("开始");
+    expect(pageUnchanged(page, "zh")).not.toContain("番茄钟");
+    expect(pageUnchanged("nothing to press", "en")).toContain("exactly as it was");
+  });
+
+  it("takes a field's name from an argument of the model's own making", () => {
+    expect(otherArg({ text: "30", text_field: "专注时长 (分钟)", note: "测试" })).toBe("专注时长 (分钟)");
+    expect(otherArg({ text: "30", note: "测试" })).toBe("");
+    // Two over: which is the field is a guess.
+    expect(otherArg({ text: "30", input: "a", form: "b" })).toBe("");
+  });
+
+  it("looks past the tool's own name opened around the arguments (verbatim, Qwen3.5 9B)", () => {
+    const run = "<tool_call>\n<function=bash>\n<parameter=bash>\n<parameter=command>\nnode src/main.js harbour.json 2>&1\n</parameter>\n</function>\n";
+    expect(parseXmlToolCall(run)?.args).toEqual({ command: "node src/main.js harbour.json 2>&1" });
+  });
+
+  it("ends a long value at its own name where nothing but the call's end or a parameter follows", () => {
+    // Qwen3.5 9B, verbatim, six calls in six: no button could be pressed.
+    const press = '<tool_call>\n<function=browser_click>\n<parameter=note>\n测试核心功能 1:点击"开始"按钮启动计时器</parameter>\n<parameter=text>\n开始</text>\n</function>\n';
+    expect(parseXmlToolCall(press)?.args).toEqual({ note: '测试核心功能 1:点击"开始"按钮启动计时器', text: "开始" });
+    expect(parseXmlToolCall("<function=browser_type>\n<parameter=text>\n45</text>\n<parameter=label>\n时长</parameter>\n</function>")?.args).toEqual({ text: "45", label: "时长" });
+    // Not in a call that broke off, whose value may go on.
+    expect(parseXmlToolCall("<function=write_file>\n<parameter=path>a.xml</parameter>\n<parameter=content>\n<entry><content>x</content>")?.args.content).toBeUndefined();
+    // Nor before what an argument written as an element would look like.
+    const feed = "<entry>\n<content>x</content>\n<author>y</author>\n<content>z</content>\n</entry>";
+    expect(parseXmlToolCall(`<function=write_file>\n<parameter=path>a.xml</parameter>\n<parameter=content>\n${feed}\n</parameter>\n</function>`)?.args.content).toBe(feed);
+  });
   it("ends a parameter at its element-style closer where that is plainly the end (verbatim)", () => {
     const raw =
       '<tool_call>\n<function=edit_file>\n<parameter=path>Weather.swift</path>\n<parameter=old_string>    case .mild: return "☀️"</parameter>\n<parameter=new_string>    case .mild: return "🌤️"</parameter>\n</function>\n</tool_call>';

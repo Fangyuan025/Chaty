@@ -65,7 +65,7 @@ describe("a UI cycle that never moves the page is stopped", () => {
     const script = Array.from({ length: 20 }, (_, i) => click(i % 2 ? "START" : "OPEN"));
     const { reason, final, steps } = await run(script, (label) => `Clicked: ${label}\nPage: home`);
     expect(reason).toBe("steps");
-    expect(final).toMatch(/same one or two states/i);
+    expect(final).toMatch(/back and forth/i);
     // Caught in the window, not at the step limit.
     expect(steps).toBeLessThan(14);
   });

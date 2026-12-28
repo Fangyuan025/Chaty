@@ -130,6 +130,12 @@ describe("jitHintFor", () => {
 });
 
 describe("missingArgLadder", () => {
+  test("says of a value opened right that it was not closed", () => {
+    const said = missingArgLadder("browser_click", "text", '{"text":"Submit"}', 1, "en", "<parameter=text>");
+    expect(said).toContain("not closed with </parameter>");
+    expect(said).not.toContain("is not how an argument is written");
+    expect(missingArgLadder("browser_click", "text", '{"text":"Submit"}', 1, "zh", "<text: 开始>")).toContain("不是参数的写法");
+  });
   const at = (n: number, lang: "zh" | "en" = "zh") =>
     missingArgLadder("search_code", "query", '{"query":"where login auth is handled"}', n, lang);
 

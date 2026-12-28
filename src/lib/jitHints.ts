@@ -99,6 +99,13 @@ export function missingArgLadder(
   // "Missing path" alone sends it back to write the same thing again — it can
   // see its path right there in its own call.
   if (seen && attempt <= 2) {
+    // Opened as it should be, and never closed: told that its opening "is not
+    // how an argument is written", Qwen3.5 9B went looking for another way.
+    if (/^<parameter\s*=\s*["']?[\w-]+["']?\s*>$/.test(seen)) {
+      return zh
+        ? `ERROR: 没读到 "${arg}" 参数——\`${seen}\` 开头是对的,但它的值没有用 </parameter> 收尾。按下面的格式重发 ${name}:\n${argsExample(example)}`
+        : `ERROR: no "${arg}" argument was read — \`${seen}\` opens it as it should, but its value is not closed with </parameter>. Re-issue ${name} in this form:\n${argsExample(example)}`;
+    }
     return zh
       ? `ERROR: 没读到 "${arg}" 参数——你写的 \`${seen}\` 不是参数的写法,所以这次调用等于没带 ${arg}。按下面的格式重发 ${name}:\n${argsExample(example)}`
       : `ERROR: no "${arg}" argument was read — \`${seen}\` is not how an argument is written, so the call went out without ${arg}. Re-issue ${name} in this form:\n${argsExample(example)}`;
