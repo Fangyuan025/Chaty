@@ -47,7 +47,7 @@ async function run(replies: string[], alone: string) {
     }
     if (cmd === "agent_list_dir") {
       ran.push("list_dir");
-      return "notes/";
+      return [{ name: "notes", is_dir: true, isDir: true, size: 0 }];
     }
     return null;
   });
@@ -84,6 +84,15 @@ describe("work done, and one more look", () => {
     const r = await run([MADE, LOOK, "The folder is made."], call("list_dir", { path: "." }));
     expect(r.steps).toEqual(["bash", "list_dir"]);
     expect(r.final).toBe("The folder is made.");
+  });
+  it("answers a question from what was read, at the length it needs", async () => {
+    const first = reply("A question about the folder. A listing tells.", call("list_dir", { path: ".", note: "Looking." }));
+    const more = reply("I have enough information to answer the user.", call("list_dir", { path: "notes", note: "And in there." }));
+    const r = await run([first, more], "It holds one folder, notes.");
+    expect(r.final).toBe("It holds one folder, notes.");
+    expect(r.steps).toEqual(["list_dir"]);
+    expect(r.side[0]).toContain("The user's question:");
+    expect(r.side[0]).toContain("as much detail as the question calls for");
   });
   it("leaves a look the thought still wants", async () => {
     const wants = reply("mkdir succeeded. Let me verify the folder before I summarize it for the user.", call("list_dir", { path: ".", note: "Checking." }));

@@ -848,8 +848,8 @@ export function grantsLine(dirs: string[], zh: boolean, history: ChatMessage[]):
  *  at the end of what it reads, it is the last thing before the work. */
 export function narrateLine(zh: boolean): string {
   return zh
-    ? "\n\n(边做边说:我看不到你的思考。每做完一小步或者有了发现,就在下一个调用里加上 note 参数,用一两句话告诉我刚才做了什么、发现了什么、接下来做什么;不要连续两三个调用都不带。都做完了就直接用文字答复,不要为了说话再调用工具。)"
-    : "\n\n(Talk as you work: I can't see your thinking. After each small step, or when you find something out, give your next call a note argument — a sentence or two on what you did or found and what's next. Never two or three calls without one. Once it is all done, just answer in words; don't call a tool to say so.)";
+    ? "\n\n(边做边说:我看不到你的思考。每做完一小步或者有了发现,就在下一个调用里加上 note 参数,用一两句话告诉我刚才做了什么、发现了什么、接下来做什么;不要连续两三个调用都不带。都做完了就直接用文字答复,不要为了说话再调用工具。如果我只是在问问题,弄清楚了就直接回答,不要改文件;发现了毛病,写在回答里。)"
+    : "\n\n(Talk as you work: I can't see your thinking. After each small step, or when you find something out, give your next call a note argument — a sentence or two on what you did or found and what's next. Never two or three calls without one. Once it is all done, just answer in words; don't call a tool to say so. If I am only asking something, answer as soon as you know, and change no files: what you'd fix goes in the answer.)";
 }
 
 /** The `note` rule's example, written in the call format the turn teaches. */
@@ -4418,9 +4418,12 @@ export async function runAgentTurn(
    *  had been one — and it said so again, and again a call. "" when there is
    *  none to be had. */
   const tellDone = async (thought: string): Promise<string> => {
-    let room = 6000;
+    // Nothing but looking: it was a question, and what was read is the answer's
+    // ground. It gets more of that, and the length it needs.
+    const asked = stepsRun.every((x) => onlyLooks(x.call));
+    let room = asked && (opts.nCtx ?? 32768) >= 16384 ? 12000 : 6000;
     const did: string[] = [];
-    for (const s of stepsRun.filter((x) => x.status === "done").slice(-8).reverse()) {
+    for (const s of stepsRun.filter((x) => x.status === "done").slice(asked ? -12 : -8).reverse()) {
       const { note: _, ...args } = s.call.args ?? {};
       const line = `${s.call.name} ${JSON.stringify(args).slice(0, 300)}\n→ ${String(s.result ?? "").trim().slice(0, 1800)}`;
       if ((room -= line.length) < 0) break;
@@ -4435,11 +4438,15 @@ export async function runAgentTurn(
               role: "user",
               content:
                 lang === "zh"
-                  ? `用户的要求:\n${userInput.slice(0, 2000)}\n\n为此已经做的事和结果:\n${did.join("\n\n")}\n\n你的判断:\n${thought.slice(-600)}\n\n事情已经做完。现在直接写给用户的答复:一到四句话,说清做了什么、结果如何;用户问了什么,就把答案写出来。用用户的语言,不要寒暄,不要写步骤编号。`
-                  : `What the user asked for:\n${userInput.slice(0, 2000)}\n\nWhat was done for it, and what came of it:\n${did.join("\n\n")}\n\nYour judgement:\n${thought.slice(-600)}\n\nThe work is done. Write the reply to the user now: one to four sentences on what you did and how it came out; if they asked something, the answer itself. In the user's language, no pleasantries, no numbered steps.`,
+                  ? asked
+                    ? `用户的问题:\n${userInput.slice(0, 2000)}\n\n为此看过的内容:\n${did.join("\n\n")}\n\n你的判断:\n${thought.slice(-1200)}\n\n已经看够了。现在直接写给用户的回答:先说结论,再按问题需要的详略说清楚;只写看到的,没看到的不要编。用用户的语言,不要寒暄,也不要说你看了哪些文件。`
+                    : `用户的要求:\n${userInput.slice(0, 2000)}\n\n为此已经做的事和结果:\n${did.join("\n\n")}\n\n你的判断:\n${thought.slice(-600)}\n\n事情已经做完。现在直接写给用户的答复:一到四句话,说清做了什么、结果如何;用户问了什么,就把答案写出来。用用户的语言,不要寒暄,不要写步骤编号。`
+                  : asked
+                    ? `The user's question:\n${userInput.slice(0, 2000)}\n\nWhat was looked at for it:\n${did.join("\n\n")}\n\nYour judgement:\n${thought.slice(-1200)}\n\nThat is enough. Write the answer to the user now: the conclusion first, then as much detail as the question calls for; only what was seen, nothing made up. In the user's language, no pleasantries, and not which files you looked at.`
+                    : `What the user asked for:\n${userInput.slice(0, 2000)}\n\nWhat was done for it, and what came of it:\n${did.join("\n\n")}\n\nYour judgement:\n${thought.slice(-600)}\n\nThe work is done. Write the reply to the user now: one to four sentences on what you did and how it came out; if they asked something, the answer itself. In the user's language, no pleasantries, no numbered steps.`,
             },
           ],
-          params: { temperature: 0.3, topP: opts.sampling?.topP ?? 0.9, maxTokens: 500, think: false, scratch: true },
+          params: { temperature: 0.3, topP: opts.sampling?.topP ?? 0.9, maxTokens: asked ? 1500 : 500, think: false, scratch: true },
         },
         (ev) => {
           if (ev.type !== "token") return;
@@ -5244,7 +5251,7 @@ export async function runAgentTurn(
       // step of its plan still open. What an answer has to pass, it passes.
       let told = "";
       if (
-        sent && !opts.planMode && doneAsks < 2 && onlyLooks(sent) && stepsRun.some((s) => s.status === "done") &&
+        sent && !opts.planMode && doneAsks < 2 && (onlyLooks(sent) || (sent.name === "validate_change" && editedFiles.size === 0)) && stepsRun.some((s) => s.status === "done") &&
         !currentPlan.some((t) => t.status !== "done") && saysDone(thinking)
       ) {
         doneAsks++;

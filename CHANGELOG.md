@@ -68,6 +68,11 @@
   answer, in half the time, seven in seven. A model whose thinking says the
   work is done, and which then only looks once more, is asked for the answer
   instead.
+- **A question in Code gets an answer, not a fix.** Asked what a project does,
+  the same model once read all of it, thought it could answer now, ran the
+  tests instead, set about a failing one and ran out of steps with the question open.
+  It is told that a question is answered as soon as it can be, with what it
+  would fix in the answer.
 - **Small models put a missed edit right more often.** After an edit whose text
   was not in the file, reading the file again was refused as a repeat, though
   the error asked for it; and an edit that differs from the file only in its

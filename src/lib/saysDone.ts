@@ -21,6 +21,9 @@ export function saysDone(thinking: string): boolean {
   if (!zh.test(next) && !en.test(next)) return false;
   if (/先|然后|之前|再(看|确认|检查|验证|运行|读|查|跑)|还(需|要|没|差)|确认一下|检查一下|验证一下|看一下/.test(next)) return false;
   if (/\b(before|first|then|after (that|which)|once|one (last|more)|double.?check|(let me|need to|should|will|going to|to) (check|verify|confirm|run|look|read|list|test|make sure))\b/i.test(next)) return false;
+  // "现在可以总结给用户了" — enough is known: a question's work is done so.
+  if (/现在[^。,,]{0,6}可以|(足够|够了|全面)[^。]{0,16}(总结|答复|回复|回答)|可以[^。]{0,20}了[。!!]?$/.test(next)) return true;
+  if (/\b(now I can|I can now|I have (enough|everything|all (the|I))|enough (information|context|detail))\b/i.test(next)) return true;
   const said = `${lines.slice(-3).join(" ")} ${last}`;
   return /完成|做完|已经?成功|成功(创建|执行|写入|修改|运行|了)|都?通过了?|搞定/.test(said) || /\b(complete[d]?|done|finished|successful(ly)?|succeeded|passed|works as expected)\b/i.test(said);
 }

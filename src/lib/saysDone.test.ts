@@ -10,6 +10,9 @@ describe("a thought that ends with the work done", () => {
       "说明 mkdir 命令成功创建了文件夹。任务完成,现在可以用简洁的中文总结给用户。",
       "所有验证都通过了,notes 文件夹已成功创建在工作区根目录下。现在可以用简洁的中文总结给用户。",
       "不过 notes 文件夹确实创建成功了(之前 list_dir 确认过)。现在只剩最后一步,可以直接交付最终答复了。",
+      "- 测试: 有两个单元测试,测试 tidesOn 和 fmtTime 功能\n\n现在可以总结给用户了。",
+      "三个文件都看完了,信息足够直接回答用户的问题了。",
+      "That covers all three files. I have enough information to answer the user.",
       "The folder is there. The task is complete, so I'll give the user a short summary.",
       "All 12 tests passed.\n\nNow I can summarize the change for the user, no need to run anything else.",
     ])
@@ -27,6 +30,8 @@ describe("a thought that ends with the work done", () => {
       "The user wants a summary of the README. Let me read it.",
       "用户想要一个 README 的总结。需要读取 README.md。",
       "用户要我总结这个项目,需要给用户一个总结。",
+      "用户问这个项目是做什么的,我可以直接回答,但先看一下 README。",
+      "现在可以回答一半,还需要看 utils.js 才能给用户完整的说明。",
     ])
       expect(saysDone(t), t).toBe(false);
   });
