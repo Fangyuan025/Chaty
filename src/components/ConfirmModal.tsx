@@ -46,22 +46,27 @@ export function useChoice(): ChoiceFn {
  */
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const { t } = useI18n();
-  const [opts, setOpts] = useState<ConfirmOptions | null>(null);
-  const resolver = useRef<((v: Choice) => void) | null>(null);
+  // One at a time, the rest in their order: a second question asked over the
+  // first (a failed save, say) took its place, and whoever asked the first
+  // waited for good.
+  const [queue, setQueue] = useState<{ opts: ConfirmOptions; resolve: (v: Choice) => void }[]>([]);
+  const front = queue[0];
+  const opts = front?.opts ?? null;
 
-  const choose = useCallback<ChoiceFn>((next) => {
-    return new Promise<Choice>((resolve) => {
-      resolver.current = resolve;
-      setOpts(next);
-    });
-  }, []);
+  const choose = useCallback<ChoiceFn>(
+    (next) => new Promise<Choice>((resolve) => setQueue((q) => [...q, { opts: next, resolve }])),
+    [],
+  );
 
-  const close = useCallback((value: Choice) => {
-    // Resolve immediately — only the unmount is delayed for the exit animation.
-    resolver.current?.(value);
-    resolver.current = null;
-    setOpts(null);
-  }, []);
+  const close = useCallback(
+    (value: Choice) => {
+      if (!front) return;
+      // Resolve immediately — only the unmount is delayed for the exit animation.
+      front.resolve(value);
+      setQueue((q) => (q[0] === front ? q.slice(1) : q));
+    },
+    [front],
+  );
 
   const { mounted, closing } = useExitTransition(opts != null);
   const box = useRef<HTMLDivElement>(null);
@@ -74,8 +79,15 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     if (!opts) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") close(null);
-      // Held down, it is the Enter that asked.
-      else if (e.key === "Enter" && !e.repeat) close("ok");
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        // Held down, it is the Enter that asked, on the button too.
+        if (e.repeat) return;
+        // On a button it is that button's: with Cancel reached by Tab, Enter
+        // went through with what was being cancelled.
+        if (e.target instanceof HTMLButtonElement && box.current?.contains(e.target)) e.target.click();
+        else close("ok");
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

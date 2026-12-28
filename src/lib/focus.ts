@@ -9,11 +9,40 @@ import { createContext, type RefObject, useContext, useLayoutEffect, useRef } fr
 /** Whether what is drawn here is on its way out (see Exit). */
 export const Leaving = createContext(false);
 
-/** Dialogs with the keyboard, now. */
-let dialogs = 0;
+/** Dialogs with the keyboard, now: the last is the one on top. */
+const dialogs: HTMLElement[] = [];
 
 /** Whether a dialog has the keyboard. */
-export const dialogOpen = (): boolean => dialogs > 0;
+export const dialogOpen = (): boolean => dialogs.length > 0;
+
+// Tab goes round in the dialog on top. It went on into the page behind, where
+// Enter pressed whatever it had come to.
+let tabbed: { at: number; back: boolean } | null = null;
+const onTab = (e: KeyboardEvent): void => {
+  tabbed = e.key === "Tab" ? { at: performance.now(), back: e.shiftKey } : null;
+};
+const onLeft = (e: FocusEvent): void => {
+  const top = dialogs[dialogs.length - 1];
+  if (!top || !tabbed || performance.now() - tabbed.at > 300 || top.contains(e.target as Node | null)) return;
+  const stops = [...top.querySelectorAll<HTMLElement>("a[href], button, input, textarea, select, [tabindex]")].filter(
+    (el) => el.tabIndex >= 0 && el.offsetParent !== null && !(el as HTMLButtonElement).disabled,
+  );
+  (stops[tabbed.back ? stops.length - 1 : 0] ?? top).focus();
+};
+function dialogOpens(el: HTMLElement): void {
+  if (!dialogs.length) {
+    window.addEventListener("keydown", onTab, true);
+    document.addEventListener("focusin", onLeft);
+  }
+  dialogs.push(el);
+}
+function dialogCloses(el: HTMLElement): void {
+  const i = dialogs.lastIndexOf(el);
+  if (i >= 0) dialogs.splice(i, 1);
+  if (dialogs.length) return;
+  window.removeEventListener("keydown", onTab, true);
+  document.removeEventListener("focusin", onLeft);
+}
 
 /** The message box of what is on screen: the chat's, Code's or a studio's. */
 export function composer(): HTMLTextAreaElement | null {
@@ -22,7 +51,7 @@ export function composer(): HTMLTextAreaElement | null {
 
 /** The keyboard to the message box, unless a field or a dialog has it. */
 export function toComposer(): void {
-  if (dialogs > 0) return;
+  if (dialogs.length) return;
   const at = document.activeElement as HTMLElement | null;
   // One gone from the screen with the mode it was in has it only by name.
   if (at?.offsetParent && at.matches("input, textarea, select, iframe, [contenteditable]")) return;
@@ -65,7 +94,7 @@ export function keepComposer(e: MouseEvent): void {
  *  element needs `tabIndex={-1}`. */
 export function useDialogFocus(ref: RefObject<HTMLElement | null>, open = true): void {
   const here = open && !useContext(Leaving);
-  const held = useRef<{ before: Element | null } | null>(null);
+  const held = useRef<{ before: Element | null; el: HTMLElement } | null>(null);
   // Before its own field takes the keyboard, as it is put in the page.
   const before = useRef<Element | null>(null);
   if (here && !held.current) before.current = document.activeElement;
@@ -73,12 +102,12 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, open = true):
     const was = held.current;
     if (!was) return;
     held.current = null;
-    dialogs--;
+    dialogCloses(was.el);
     const at = document.activeElement;
     if (at && at !== document.body && !ref.current?.contains(at)) return;
     const back = was.before as HTMLElement | null;
     if (back && back !== document.body && back.isConnected) back.focus({ preventScroll: true });
-    else if (dialogs === 0) composer()?.focus({ preventScroll: true });
+    else if (!dialogs.length) composer()?.focus({ preventScroll: true });
   };
   useLayoutEffect(() => {
     if (!here) {
@@ -87,8 +116,8 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, open = true):
     }
     const el = ref.current;
     if (!el || held.current) return;
-    held.current = { before: before.current };
-    dialogs++;
+    held.current = { before: before.current, el };
+    dialogOpens(el);
     if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
   });
   // eslint-disable-next-line react-hooks/exhaustive-deps

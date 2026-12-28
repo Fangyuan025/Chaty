@@ -1685,10 +1685,10 @@ export function CodeMode({
         console.error("code session save FAILED", id, e);
         if (!saveFailWarnedRef.current.has(id)) {
           saveFailWarnedRef.current.add(id);
-          alert(t("codeSaveFailed"));
+          void confirm({ message: t("codeSaveFailed"), confirmLabel: t("confirm"), hideCancel: true });
         }
       });
-  }, [refreshSessions, t]);
+  }, [confirm, refreshSessions, t]);
 
   /** Debounced mid-run persist: trailing 2s, drops when the session moved. */
   const persistTimerRef = useRef<number | null>(null);
@@ -1837,11 +1837,7 @@ export function CodeMode({
       setWorkspace(abs);
       agentListGrants().then(setDirGrants).catch(() => {});
     } catch (e) {
-      // window.alert doesn't render inside WKWebView — use the in-app modal.
-      void confirm({
-        message: e instanceof Error ? e.message : String(e),
-        confirmLabel: t("confirm"),
-      });
+      void confirm({ message: e instanceof Error ? e.message : String(e), confirmLabel: t("confirm"), hideCancel: true });
     }
   }
 
@@ -1853,7 +1849,7 @@ export function CodeMode({
       await agentGrantDir(dir);
       setDirGrants(await agentListGrants());
     } catch (e) {
-      void confirm({ message: e instanceof Error ? e.message : String(e), confirmLabel: t("confirm") });
+      void confirm({ message: e instanceof Error ? e.message : String(e), confirmLabel: t("confirm"), hideCancel: true });
     }
   }
 
@@ -2134,7 +2130,7 @@ export function CodeMode({
       });
     }
     if (failed.length) {
-      void confirm({ message: t("cmUndoFailed", { files: failed.join(", ") }), confirmLabel: t("confirm") });
+      void confirm({ message: t("cmUndoFailed", { files: failed.join(", ") }), confirmLabel: t("confirm"), hideCancel: true });
     }
   }
 
@@ -2149,7 +2145,7 @@ export function CodeMode({
     try {
       await agentCheckpointRevertTo(m.checkpointId);
     } catch (e) {
-      void confirm({ message: e instanceof Error ? e.message : String(e), confirmLabel: t("confirm") });
+      void confirm({ message: e instanceof Error ? e.message : String(e), confirmLabel: t("confirm"), hideCancel: true });
       return;
     }
     setMsgs((cur) => {

@@ -814,7 +814,7 @@ export default function App() {
     if (!chatSaveFailWarnedRef.current.has(convId)) {
       chatSaveFailWarnedRef.current.add(convId);
       // In the window's language, as every error is (it was both at once).
-      alert(t("chatSaveFailed"));
+      void confirm({ message: t("chatSaveFailed"), confirmLabel: t("confirm"), hideCancel: true });
     }
   };
   const [canvasStream, setCanvasStream] = useState<string | null>(null);
