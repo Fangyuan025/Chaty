@@ -2729,7 +2729,7 @@ async function execTool(
       };
     }
     case "multi_read": {
-      const paths = argPaths(a);
+      const { paths, more } = await namedFiles(argPaths(a));
       if (paths.length === 0) {
         return { result: missingArg("paths", '{"paths":["src/app.ts","src/db.ts"]}') };
       }
@@ -2759,7 +2759,11 @@ async function execTool(
             : `\n\nERROR: ${failures.length} of ${paths.length} files could not be read:\n`) +
           failures.map((f) => `- ${f}`).join("\n")
         : "";
-      return { result: parts.join("\n\n") + note, failed: failures.length > 0 };
+      const left = more.length
+        ? (isZh() ? `\n\n还有 ${more.length} 个匹配的文件没有读:\n` : `\n\n${more.length} more files match and were not read:\n`) +
+          more.slice(0, 40).join("\n")
+        : "";
+      return { result: parts.join("\n\n") + left + note, failed: failures.length > 0 };
     }
     case "list_dir": {
       const base = a.path ? asStr(a.path) : undefined;
@@ -3498,6 +3502,23 @@ export function withoutNul(content: string): string {
       ? `\n\n[输出里有二进制内容:${n} 个 NUL 字节,连续的已合并显示为 ␀。查看二进制文件请用 file 或 xxd。]`
       : `\n\n[the output contains binary data: ${n} NUL bytes, each run shown as one ␀. Use \`file\` or \`xxd\` to look at a binary file.]`)
   );
+}
+
+/** The files a list of paths names, `test/*.js` read as the files it matches:
+ *  a small model asks so for files it has not seen the names of, and "no such
+ *  file" cost it a listing and a second read. A pattern takes ten files at
+ *  most (they share one read's room); the rest are named. One that matches
+ *  nothing stays as written, to fail as itself. */
+async function namedFiles(asked: string[]): Promise<{ paths: string[]; more: string[] }> {
+  const paths = new Set<string>();
+  const more = new Set<string>();
+  for (const path of asked) {
+    const hits = path.includes("*") ? (await agentGlob(path).catch(() => [])).filter((h) => /node_modules|\.git/.test(path) || !/(^|\/)(node_modules|\.git)\//.test(h)) : [];
+    if (!hits.length) paths.add(path);
+    hits.forEach((h, n) => (n < 10 ? paths : more).add(h));
+  }
+  for (const p of paths) more.delete(p);
+  return { paths: [...paths], more: [...more] };
 }
 
 /** A call that only looks: a listing, a search, a read-only command. */

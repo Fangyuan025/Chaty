@@ -25,6 +25,11 @@ const FILES: Record<string, string> = {
   "src/db.ts": "export const db = 2;",
 };
 
+const GLOBS: Record<string, string[]> = {
+  "src/*.ts": ["src/app.ts", "src/db.ts"],
+  "**/*.md": ["node_modules/x/README.md", ...Array.from({ length: 13 }, (_, n) => `docs/${n}.md`)],
+};
+
 async function run(rounds: string[]) {
   const script = [...rounds];
   const asked: string[] = [];
@@ -36,6 +41,7 @@ async function run(rounds: string[]) {
       ch.onmessage?.({ type: "done", stats: { completionTokens: 8, tokensPerSecond: 50, promptTokens: 100 } });
       return null;
     }
+    if (cmd === "agent_glob") return GLOBS[String(a.pattern)] ?? [];
     if (cmd === "agent_read_file") {
       const path = String(a.path);
       asked.push(path);
@@ -77,6 +83,21 @@ async function run(rounds: string[]) {
 }
 
 describe("reading several files at once", () => {
+  it("reads the files a pattern names, each once", async () => {
+    const r = await run([call({ paths: ["src/app.ts", "src/*.ts"] })]);
+    expect(r.asked).toEqual(["src/app.ts", "src/db.ts"]);
+    expect(r.steps[0].status).toBe("done");
+  });
+  it("takes ten of a pattern and names the rest", async () => {
+    const r = await run([call({ paths: ["**/*.md"] })]);
+    expect(r.asked).toEqual(Array.from({ length: 10 }, (_, n) => `docs/${n}.md`));
+    expect(r.steps[0].result).toContain("3 more files match and were not read:\ndocs/10.md\ndocs/11.md\ndocs/12.md");
+  });
+  it("lets a pattern that matches nothing fail as written", async () => {
+    const r = await run([call({ paths: ["src/app.ts", "test/*.rs"] })]);
+    expect(r.asked).toEqual(["src/app.ts", "test/*.rs"]);
+    expect(r.steps[0].status).toBe("error");
+  });
   it("reads them all in one call", async () => {
     const { asked, steps } = await run([call({ paths: ["src/app.ts", "src/db.ts"] }), "Both read."]);
     expect(asked).toEqual(["src/app.ts", "src/db.ts"]);
