@@ -1,6 +1,7 @@
 import { memo, useRef, type MouseEvent, type MutableRefObject } from "react";
 import { useI18n, type TKey } from "../lib/i18n";
 import { offerItems } from "../lib/contextItems";
+import { namesOver } from "../lib/focus";
 import { imeEnter } from "../lib/ime";
 import { Icon } from "./Icon";
 import { IconEdit, IconPin, IconPinFilled } from "./icons";
@@ -48,6 +49,7 @@ export interface SideRowProps<T extends Row> {
 function RenameInput<T extends Row>({ row, draft, actions }: Pick<SideRowProps<T>, "row" | "actions"> & { draft: string }) {
   return (
     <input
+      ref={namesOver}
       className="conv-rename"
       autoFocus
       value={draft}

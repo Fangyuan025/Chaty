@@ -7,3 +7,14 @@
 export function imeEnter(e: { nativeEvent: KeyboardEvent; keyCode: number }): boolean {
   return e.nativeEvent.isComposing || e.keyCode === 229;
 }
+
+/** An Esc of the input method's puts its candidates away and nothing else: it
+ *  also closed the dialog typed in, or stopped the reply being written. Kept
+ *  from every listener here, ahead of them all, rather than in each. */
+export function imeEsc(e: KeyboardEvent): void {
+  if (e.key === "Escape" && (e.isComposing || e.keyCode === 229)) e.stopImmediatePropagation();
+}
+
+export function installImeEsc(): void {
+  window.addEventListener("keydown", imeEsc, true);
+}

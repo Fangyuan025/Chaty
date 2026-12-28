@@ -35,6 +35,15 @@
   came up also answered it. A key now answers a question that has been on
   screen a moment, with nothing being typed.
 
+- **Changing a message you sent** opens with all of its text on show and the
+  caret at the end of it; a long one had two lines and a half, and the caret
+  before its first word. What cannot be sent yet, with a reply still being
+  written or no model loaded, stays in the box, where Enter threw it away.
+- **Esc in an input method** puts its candidates away and does nothing else. It
+  also closed the dialog, or stopped the reply being written.
+- After renaming a conversation, changing a message or closing find, the
+  message box has the keyboard again. A name being changed comes selected.
+
 ### Easier to read, easier to reach
 
 - **A picture opens whole**, where a tall one was cut at the bottom of the

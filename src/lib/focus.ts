@@ -29,6 +29,26 @@ export function toComposer(): void {
   composer()?.focus({ preventScroll: true });
 }
 
+/** For a field that comes and goes in the page — a name being changed, a
+ *  message being edited: as `ref`, the keyboard goes to the message box when
+ *  the field goes with it. It went nowhere. */
+export function givesBack(el: HTMLElement | null): void | (() => void) {
+  if (!el) return;
+  return () => {
+    if (document.activeElement !== el) return;
+    // Once it is out of the page.
+    queueMicrotask(() => {
+      if (!document.activeElement || document.activeElement === document.body) toComposer();
+    });
+  };
+}
+
+/** The same for a name being changed, all of it selected: typing replaces it. */
+export function namesOver(el: HTMLInputElement | null): void | (() => void) {
+  el?.select();
+  return givesBack(el);
+}
+
 /** A button beside the message box — thinking, the tools, the effort — leaves
  *  the keyboard in it: in the Mac's web view a click on one took it away, and
  *  what was typed next went nowhere. For `mousedown`, before the default. */

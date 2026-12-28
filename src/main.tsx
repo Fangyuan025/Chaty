@@ -16,11 +16,15 @@ import { ConfirmProvider } from "./components/ConfirmModal";
 import { noteFrontendReady } from "./lib/ipc";
 import { installTopBandDrag } from "./lib/windowDrag";
 import { installTooltips } from "./lib/tooltip";
+import { installImeEsc } from "./lib/ime";
 
 // One call per page load. The backend counts them: a second one without the app
 // restarting is the webview having been reloaded under us, which is how an
 // unattended code run disappears without leaving an error anywhere.
 void noteFrontendReady().catch(() => {});
+
+// An input method's Esc is its own.
+installImeEsc();
 
 // The window moves from its top edge even under Live mode or a dialog.
 installTopBandDrag();

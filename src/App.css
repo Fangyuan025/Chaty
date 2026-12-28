@@ -7293,6 +7293,8 @@ body:has(.live-overlay) .win-btn.close:hover {
   width: 100%;
   max-width: 640px;
   margin-left: auto;
+  /* Clear of the top row, which floats over the transcript. */
+  scroll-margin: 64px 0 24px;
 }
 .edit-box textarea {
   width: 100%;
@@ -7303,10 +7305,13 @@ body:has(.live-overlay) .win-btn.close:hover {
   line-height: 1.6;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border-strong);
+  /* Its line takes no room, so the height of its text is its height. */
+  border: none;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
   border-radius: var(--r-lg);
   resize: none;
   outline: none;
+  display: block;
 }
 .edit-actions {
   display: flex;

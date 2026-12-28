@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "../lib/modKey";
 import { imeEnter } from "../lib/ime";
-import { answers, dialogOpen, toComposer } from "../lib/focus";
+import { answers, dialogOpen, givesBack, toComposer } from "../lib/focus";
 import { createPortal, flushSync } from "react-dom";
 import { RECENCY_LABEL, recencyGroups } from "../lib/recency";
 import { ImagePreview } from "./ImagePreview";
@@ -3798,6 +3798,7 @@ export function CodeMode({
               <div className="cm-approve-detail">{t("cmSudoHint")}</div>
               <input
                 type="password"
+                ref={givesBack}
                 className="cm-sudo-pw"
                 autoFocus
                 autoComplete="off"

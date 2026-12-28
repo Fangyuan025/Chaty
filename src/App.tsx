@@ -24,6 +24,7 @@ import { maybeAutorun } from "./lib/debugProbe";
 import { RECENCY_LABEL, recencyGroups } from "./lib/recency";
 
 import { ContextMenu } from "./components/ContextMenu";
+import { EditBox } from "./components/EditBox";
 import { FindBar } from "./components/FindBar";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { ImagePreview } from "./components/ImagePreview";
@@ -422,7 +423,6 @@ export default function App() {
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingText, setEditingText] = useState("");
   const [busy, setBusy] = useState(false);
   /** Where Code stands: the session a turn runs in holds the engine until it
    *  ends — chat waits, and the model stays as it is. */
@@ -4018,8 +4018,15 @@ ${pdf ? ready : ""}
   /** Edit a user message in place (drops anything after it) and regenerate. */
   async function editUser(index: number, newText: string) {
     const txt = newText.trim();
+    // What cannot be sent now stays in its box: Enter closed it, and what was
+    // typed in it was gone.
+    if (busy || sendingRef.current || codeRunRef.current || !conversationId || !txt) return;
+    if (!model) {
+      void refreshModels();
+      setShowModelMenu(true);
+      return;
+    }
     setEditingId(null);
-    if (busy || sendingRef.current || codeRunRef.current || !model || !conversationId || !txt) return;
     const target = messages[index];
     if (!target || target.role !== "user") return;
     keepVersions(conversationId, setAside(branches, messages, index));
@@ -4192,7 +4199,6 @@ ${pdf ? ready : ""}
       const last = [...messages].reverse().find((m) => m.role === "user");
       if (last) {
         e.preventDefault();
-        setEditingText(last.content);
         setEditingId(last.id);
       }
       return;
@@ -4813,41 +4819,13 @@ ${pdf ? ready : ""}
                 ) : (
                   <div key={m.id} className="msg user" data-mid={m.id}>
                     {editingId === m.id ? (
-                      <div className="edit-box">
-                        <textarea
-                          value={editingText}
-                          autoFocus
-                          rows={Math.min(8, editingText.split("\n").length + 1)}
-                          onChange={(e) => setEditingText(e.target.value)}
-                          onKeyDown={(e) => {
-                            // Sent the way the composer sends: with "⌘ Enter"
-                            // chosen, a plain Enter here is a new line too.
-                            const sends =
-                              e.key === "Enter" &&
-                              !e.nativeEvent.isComposing &&
-                              e.keyCode !== 229 &&
-                              (settings.sendKey === "modEnter" ? e.metaKey || e.ctrlKey : !e.shiftKey);
-                            if (sends) {
-                              e.preventDefault();
-                              editUser(i, editingText);
-                            } else if (e.key === "Escape") {
-                              setEditingId(null);
-                            }
-                          }}
-                        />
-                        <div className="edit-actions">
-                          <button className="msg-action" onClick={() => setEditingId(null)}>
-                            {t("cancel")}
-                          </button>
-                          <button
-                            className="msg-action primary"
-                            onClick={() => editUser(i, editingText)}
-                            disabled={busy || !!codeAct.run || !editingText.trim()}
-                          >
-                            {t("saveEdit")}
-                          </button>
-                        </div>
-                      </div>
+                      <EditBox
+                        text={m.content}
+                        modEnter={settings.sendKey === "modEnter"}
+                        busy={busy || !!codeAct.run}
+                        onSend={(text) => void editUser(i, text)}
+                        onCancel={() => setEditingId(null)}
+                      />
                     ) : (
                       <>
                         <div className="bubble" data-copy={m.content}>
@@ -4872,10 +4850,7 @@ ${pdf ? ready : ""}
                             <button
                               className="user-edit"
                               title={t("editMsg")}
-                              onClick={() => {
-                                setEditingText(m.content);
-                                setEditingId(m.id);
-                              }}
+                              onClick={() => setEditingId(m.id)}
                             >
                               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                                 <path d="M14.5 5.5l4 4M4 20l1-4L16 5a2 2 0 0 1 3 3L8 19l-4 1z" strokeLinecap="round" strokeLinejoin="round" />

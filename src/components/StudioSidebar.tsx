@@ -3,6 +3,7 @@ import { imeEnter } from "../lib/ime";
 
 import { useI18n } from "../lib/i18n";
 import { offerItems } from "../lib/contextItems";
+import { namesOver } from "../lib/focus";
 import { Icon } from "./Icon";
 import { IconEdit, IconPin, IconPinFilled } from "./icons";
 import { useConfirm } from "./ConfirmModal";
@@ -174,6 +175,7 @@ export function StudioSidebar<S extends StudioSessionItem>({
               {sel.selecting && <SelectCheck on={sel.selected.has(s.id)} />}
               {renamingId === s.id ? (
                 <input
+                  ref={namesOver}
                   className="conv-rename"
                   autoFocus
                   value={renameDraft}

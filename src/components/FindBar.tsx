@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef } from "react";
+import { composer, Leaving } from "../lib/focus";
 import { useI18n } from "../lib/i18n";
 import { imeEnter } from "../lib/ime";
 import { Icon } from "./Icon";
@@ -30,8 +31,20 @@ export function FindBar({
     input.current?.focus();
     input.current?.select();
   }, []);
+  // Closed, it gives the keyboard back at once, not when it has faded.
+  const leaving = useContext(Leaving);
+  useLayoutEffect(() => {
+    if (leaving && document.activeElement === input.current) composer()?.focus({ preventScroll: true });
+  }, [leaving]);
   return (
-    <div className="find-bar" role="search">
+    <div
+      className="find-bar"
+      role="search"
+      // Its arrows leave the keyboard in the field, for Enter to go on.
+      onMouseDown={(e) => {
+        if ((e.target as Element).closest("button")) e.preventDefault();
+      }}
+    >
       <Icon name="search" size={13} strokeWidth={1.9} />
       <input
         ref={input}
