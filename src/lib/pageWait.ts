@@ -74,10 +74,12 @@ export function waitedNote(seconds: number, lang: "zh" | "en"): string {
     : `(Waited ${seconds} s for you before this reading. If it is not there yet, read again.)`;
 }
 
-/** For a countdown with longer to go than a turn can wait. */
+/** For a countdown with longer to go than a turn can wait. The page may be
+ *  read for something else that is looked for on it: told only of the
+ *  countdown, Qwen3.5 9B left off looking for a button and set about that. */
 export function tooLongNote(left: number | null, lang: "zh" | "en"): string {
   const at = left === null ? "" : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
   return lang === "zh"
-    ? `${at ? `页面上的倒计时还剩 ${at},` : "页面上的计时还在走,"}这一轮等不到它走完,再读也一样。不要再读了:要看走完之后的样子,就把页面里的时长改成 1 分钟重新开始;否则现在就直接用文字答复用户,并说明走完之后的表现没有实测。`
-    : `${at ? `The countdown on the page has ${at} to go` : "The clock on the page is still running"}, longer than this turn can wait, and reading again will not change that. Do not read it again: to see what happens at the end, set the length in the page to 1 minute and start over; otherwise answer the user in words now, and say that the end of it was not tried.`;
+    ? `页面上只有时间在走${at ? `(还剩 ${at})` : ""},别的都和上次读到的一样,再读也一样。如果在找某个按钮或内容:页面上能点能填的都已经列出来了,要看源码就用 read_file 读它的文件。如果在等时间走完:这一轮等不到,不用再等。该试的都试过了,就直接用文字答复用户,并说明走完之后的表现没有实测。`
+    : `Only the time on the page has moved${at ? ` (${at} to go)` : ""}; all else is as it was last read, and will be again. If you are looking for a button or some words: all that can be clicked or filled in is listed already, and the source is in its file, for read_file. If you are waiting for the time to run out: it will not in this turn, so do not wait. If what needed trying has been tried, answer the user in words, and say that the end of it was not.`;
 }

@@ -69,6 +69,14 @@ Most of all with small models, which this version was tried on.
   line breaks or spaces now lands, the words it changes put into the file and
   the rest left as it is laid out. chaty-qwen3.5-4b, which writes a four-line
   JSON file as one line, changes a value in it at the first try, eight in eight.
+- **One edit that changes nothing no longer stops the rest.** Several changes
+  sent together were all refused where one of them left its text as it was; a
+  small model sent that one again and again, and in the end wrote the whole
+  page anew to change its title. The others go in now.
+- **A failed command points where its error does.** An error in Node's own
+  form was taken to name no line, and the model was told that its command was
+  wrong when its code was. And where a command fails after an edit exactly as
+  it did before, that is said, with the line it stops at.
 - **A page Code has made gets tried out for real.** Before it says a page is
   done, the model opens it and uses it, and there it often got stuck. A field
   now goes by the words you see beside it; clicking a field and then typing
@@ -101,6 +109,10 @@ Most of all with small models, which this version was tried on.
 - **One typeface throughout.** Model names, the settings' list and half the
   buttons were in the system's font — Arial on Windows — beside text that was
   not. The dots between two facts have room around them again.
+- **A picture stays the size it is drawn at.** It grew by a fifth as it was
+  finished, and pushed its prompt out of the window; a tall one in a narrow
+  window was cut. In the music studio the line of stages, the notes under a
+  finished piece and the icon for a score are drawn as they were meant to be.
 - **Right-click a conversation** to pin, rename or delete it — in chat, in
   Code and in the picture and music studios. The menu there had a greyed-out
   Copy and nothing else.

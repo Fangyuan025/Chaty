@@ -492,7 +492,7 @@ function RunView({ run, spec, keptSeconds, onStop }: { run: MusicRun; spec: Musi
       </div>
       <div className="is-run-info">
         <span className="is-run-label">
-          <span className="cm-spin" /> {run.stopping ? t("musStopping") : t(STAGE_KEY[cur] ?? "musStagePrepare")}
+          {run.stopping ? t("musStopping") : t(STAGE_KEY[cur] ?? "musStagePrepare")}
         </span>
         <span className="is-run-detail">{detail.join(" · ")}</span>
       </div>
@@ -983,8 +983,10 @@ export function MusicStudio({
             )}
             {spec.planning && (
               <button className={d.scorePath ? "on" : ""} title={t("musScoreHint")} onClick={() => void pickScore()}>
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
-                  <path d="M4 6h16M4 10h16M4 14h16M4 18h16" />
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                  <path d="M2.5 5h19M2.5 12h5M17 12h4.5M2.5 19h5M17 19h4.5" />
+                  <path d="M15 17.5V8.5" />
+                  <circle cx="12" cy="17.5" r="3" fill="currentColor" stroke="none" />
                 </svg>
                 {t("musModeScore")}
               </button>

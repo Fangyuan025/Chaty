@@ -1372,16 +1372,43 @@ pub fn agent_write_file(path: String, content: String) -> Result<String, String>
     }
     cp_record(&abs);
     let was_clean = abs.is_file().then(|| syntax_check(&abs)).flatten().map(|r| r.is_ok());
+    let cut = half_a_page(&abs, &content);
     write_text(&abs, &content)?;
     let root = workspace()?;
     Ok(trf!(
-        "已写入 {} ({} 字节){}{}",
-        "wrote {} ({} bytes){}{}",
+        "已写入 {} ({} 字节){}{}{cut}",
+        "wrote {} ({} bytes){}{}{cut}",
         rel_display(&root, &abs),
         content.len(),
         if spelled { spelled_note() } else { String::new() },
         syntax_note(&abs, was_clean)
     ))
+}
+
+/// A page whose text stops before its end, about to be written: said, for a
+/// browser shows such a page blank and without a word. A 4B wrote the first
+/// 50 of 241 lines over a finished one. Not of a page that did without
+/// `</html>` before, which it may.
+fn half_a_page(abs: &Path, content: &str) -> String {
+    let page = abs.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "html" | "htm"));
+    let ends = |t: &str| t.to_ascii_lowercase().contains("</html");
+    if !page || !content.to_ascii_lowercase().contains("<html") || ends(content) {
+        return String::new();
+    }
+    let before = std::fs::read_to_string(abs).unwrap_or_default();
+    if !before.is_empty() && !ends(&before) {
+        return String::new();
+    }
+    let lines = content.lines().count();
+    let was = match before.lines().count() {
+        0 => String::new(),
+        n => trf!(",原来有 {n} 行", ", where there were {n}"),
+    };
+    let last = content.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(80).collect::<String>();
+    trf!(
+        "\n注意:页面没有写完——只有 {lines} 行{was},停在「{last}」,后面到 </html> 的部分都没有。用 edit_file 从这一行接着补完,或者把整页重新写一遍。",
+        "\nNote: the page is not finished — it has {lines} lines{was} and stops at \"{last}\", with nothing after it up to </html>. Go on from that line with edit_file, or write the whole page again."
+    )
 }
 
 /// Said whenever `\n` written as two characters was taken as a line break.
@@ -1424,7 +1451,10 @@ pub fn agent_edit_file(
         ));
     }
     if old_string == new_string {
-        return Err(tr("old_string 与 new_string 相同", "old_string and new_string are identical — no-op edit"));
+        return Err(tr(
+            "old_string 与 new_string 一字不差,没有要改的:这一处现在就是你写的样子。不用改就去做下一步;要改就把 new_string 写成改后的文字。",
+            "old_string and new_string are word for word the same, so there is nothing to change: this place already reads as you wrote it. If it is right, go on to the next step; if not, write what it should become in new_string.",
+        ));
     }
     let (new_string, spelled) = match crate::edit_match::spelled_out_breaks(&new_string, &old_string) {
         Some(fixed) => (fixed, true),
@@ -1971,6 +2001,16 @@ pub fn agent_multi_edit(path: String, edits: Vec<EditOp>) -> Result<String, Stri
     let text = std::fs::read_to_string(&abs).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     let mut cur = text;
     let total = edits.len();
+    // An edit that changes nothing is no reason to refuse the others: with two
+    // good ones beside it, a 4B was told "nothing applied", took it that only
+    // the third had failed, sent that one five times and then rewrote the file.
+    let same: Vec<usize> = (1..=total).filter(|n| !edits[n - 1].old_string.is_empty() && edits[n - 1].old_string == edits[n - 1].new_string).collect();
+    if same.len() == total {
+        return Err(trf!(
+            "{total} 条编辑的 old_string 与 new_string 都一字不差,没有要改的:文件现在就是你写的样子。不用改就去做下一步;要改就把 new_string 写成改后的文字。",
+            "in all {total} edits old_string and new_string are word for word the same, so there is nothing to change: the file already reads as you wrote it. If it is right, go on to the next step; if not, write what it should become in new_string."
+        ));
+    }
     let mut fixed_before: Vec<EditOp> = Vec::with_capacity(edits.len());
     for (i, e) in edits.iter().enumerate() {
         let n = i + 1;
@@ -1978,7 +2018,7 @@ pub fn agent_multi_edit(path: String, edits: Vec<EditOp>) -> Result<String, Stri
             return Err(trf!("第 {n}/{total} 条 old_string 为空;未应用任何修改", "edit {n}/{total} has an empty old_string — nothing changed"));
         }
         if e.old_string == e.new_string {
-            return Err(trf!("第 {n}/{total} 条 old_string 与 new_string 相同;未应用任何修改", "edit {n}/{total} is a no-op — nothing changed"));
+            continue;
         }
         let fixed = crate::edit_match::spelled_out_breaks(&e.new_string, &e.old_string).unwrap_or_else(|| e.new_string.clone());
         let fixed = crate::edit_match::tabbed_like_file(&fixed, &e.old_string, &cur)
@@ -2016,6 +2056,16 @@ pub fn agent_multi_edit(path: String, edits: Vec<EditOp>) -> Result<String, Stri
     let was_clean = syntax_check(&abs).map(|r| r.is_ok());
     write_text(&abs, &cur)?;
     let root = workspace()?;
+    if !same.is_empty() {
+        let which = same.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        return Ok(trf!(
+            "已编辑 {}(应用 {} 处修改;第 {which} 条的新旧内容一样,那里不用改){}",
+            "edited {} ({} edits applied; in edit {which} old and new are the same, so there was nothing to change there){}",
+            rel_display(&root, &abs),
+            total - same.len(),
+            syntax_note(&abs, was_clean)
+        ));
+    }
     Ok(trf!(
         "已编辑 {}(应用全部 {total} 处修改){}",
         "edited {} (all {total} edits applied){}",
@@ -7036,6 +7086,41 @@ mod tests {
         .unwrap();
         assert!(ok.contains("2"), "{ok}");
         assert_eq!(std::fs::read_to_string(tmp.join("f.txt")).unwrap(), "one\nTWO\ngamma\n");
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_does_not_stop_the_others() {
+        let _g = serial();
+        let tmp = std::env::temp_dir().join(format!("chaty-agent-same-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        set_ws(&tmp);
+        std::fs::write(tmp.join("f.txt"), "one\ntwo\nthree\n").unwrap();
+        let op = |a: &str, b: &str| EditOp { old_string: a.into(), new_string: b.into(), replace_all: false };
+        let ok = agent_multi_edit("f.txt".into(), vec![op("one", "1"), op("two", "two"), op("three", "3")]).unwrap();
+        assert!(ok.contains('2'), "{ok}");
+        assert_eq!(std::fs::read_to_string(tmp.join("f.txt")).unwrap(), "1\ntwo\n3\n");
+        // All of them alike: nothing is written, and it is no failure to match.
+        let err = agent_multi_edit("f.txt".into(), vec![op("two", "two")]).unwrap_err();
+        assert!(err.contains("一字不差") || err.contains("word for word"), "{err}");
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn a_page_that_stops_half_way_is_said_to() {
+        let _g = serial();
+        let tmp = std::env::temp_dir().join(format!("chaty-agent-half-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        set_ws(&tmp);
+        let whole = "<!DOCTYPE html>\n<html>\n<body>\n<p>hi</p>\n</body>\n</html>\n";
+        let half = "<!DOCTYPE html>\n<html>\n<head>\n<style>\nheader {\n";
+        let said = |r: String| r.contains("没有写完") || r.contains("not finished");
+        assert!(!said(agent_write_file("index.html".into(), whole.into()).unwrap()));
+        let r = agent_write_file("index.html".into(), half.into()).unwrap();
+        assert!(said(r.clone()) && r.contains("header {") && r.contains('6'), "{r}");
+        // A page that did without its end stays as it is, and so do its parts.
+        assert!(!said(agent_write_file("index.html".into(), half.into()).unwrap()));
+        assert!(!said(agent_write_file("part.html".into(), "<p>hi</p>".into()).unwrap()));
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     /// A rename planned the way small models plan one (Pepe 32B, verbatim

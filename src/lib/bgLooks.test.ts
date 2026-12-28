@@ -127,12 +127,13 @@ describe("a page read while its clock runs", () => {
   it("with half an hour to go is not read on: said with the page, and then without it", async () => {
     const READ = reply("Still waiting for it to end.", call("browser_read", {}));
     const pages = ["29:56", "29:52", "29:48", "29:44", "29:40"].map((t) => at(t));
-    const r = await run([READ, READ, READ, "It runs. Its end was not tried."], { tail: "" }, 8, pages);
-    expect(r.reads).toBe(3);
-    expect(r.main[2]).toContain("29:52 to go");
-    expect(r.main[2]).toContain("Done today: 0");
+    const r = await run([READ, READ, READ, READ, "It runs. Its end was not tried."], { tail: "" }, 8, pages);
+    expect(r.reads).toBe(4);
+    expect(r.main[2]).not.toContain("to go");
     expect(r.main[3]).toContain("29:48 to go");
-    expect(r.main[3]).not.toContain("Done today: 0");
+    expect(r.main[3]).toContain("Done today: 0");
+    expect(r.main[4]).toContain("29:44 to go");
+    expect(r.main[4]).not.toContain("Done today: 0");
     expect(r.final).toContain("Its end was not tried.");
   });
   it("is watched until something else on it changes", async () => {

@@ -11216,6 +11216,9 @@ body,
   display: flex;
   width: fit-content;
 }
+.ms-bubble > .is-from {
+  align-self: flex-start;
+}
 .is-chips {
   display: flex;
   flex-wrap: wrap;
@@ -11259,9 +11262,12 @@ body,
   box-shadow: var(--shadow-2);
 }
 /* One picture: as tall as the view allows, as wide as its shape then asks,
-   never wider than the column — the frame keeps the picture's proportions. */
-.is-pic.big {
-  width: min(100%, calc(min(62vh, 720px) * var(--ar, 1)));
+   never wider than the column — the frame keeps the picture's proportions.
+   Being drawn it has the size it will have, with room for the prompt above
+   and the progress below; it used to grow by a fifth as it was finished. */
+.is-pic.big,
+.is-run-stage {
+  width: min(100%, calc(min(56vh, 660px) * var(--ar, 1)));
   height: auto;
 }
 .is-pic .img-thumb.is-pic-img {
@@ -11379,8 +11385,6 @@ body,
 .is-run-stage {
   position: relative;
   align-self: center;
-  width: min(100%, calc(min(52vh, 600px) * var(--ar, 1)));
-  height: auto;
   border-radius: var(--r-lg);
   overflow: hidden;
   background: var(--surface);
@@ -11951,10 +11955,6 @@ body,
   .is-grid.n4 {
     grid-template-columns: minmax(0, 1fr);
   }
-  .is-pic.big {
-    height: auto;
-    width: 100%;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .is-run-ph {
@@ -12033,6 +12033,7 @@ body,
 
 /* ---- a finished piece ---- */
 .ms-track {
+  margin-bottom: 14px;
   padding: 12px 14px 10px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -12260,7 +12261,7 @@ body,
   position: absolute;
   top: 10px;
   right: 50%;
-  width: 100%;
+  width: calc(100% - 26px);
   height: 2px;
   margin-right: 13px;
   background: var(--border-strong);

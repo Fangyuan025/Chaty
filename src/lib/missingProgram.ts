@@ -19,6 +19,7 @@
  *  missing program only when x is one the command starts (a tool can say
  *  "config.yaml: not found" about a file). */
 export function missingProgram(output: string, command?: string): string | null {
+  if (quotedWhole(output)) return null;
   const patterns: RegExp[] = [
     // zsh, fish
     /command not found: ([\w.+-]+)/,
@@ -47,6 +48,24 @@ export function missingProgram(output: string, command?: string): string | null 
     if (commandPrograms(command).includes(name)) return name;
   }
   return null;
+}
+
+/** The command that was quoted as a whole, so that the shell took all of it for
+ *  one program's name: "bash: node count.js --top 2: command not found". Told
+ *  that the machine had no `2`, a 4B went on quoting it. */
+export function quotedWhole(output: string): string | null {
+  for (const line of output.split("\n")) {
+    const m = /^(?:\S*sh(?:\.exe)?: )?(?:line \d+: |\d+: )?(.+): command not found\s*$/.exec(line) ?? /command not found: (.+)$/.exec(line);
+    const name = m?.[1].split(": ").pop()!.trim();
+    if (name && /^[\w./~+-]+\s+\S/.test(name)) return name;
+  }
+  return null;
+}
+
+export function quotedWholeNote(command: string, zh: boolean): string {
+  return zh
+    ? `[提示] 整条命令被引号括了起来,shell 把它当成了一个程序的名字。去掉最外层的引号:${command}`
+    : `[note] The whole command was in quotes, so the shell took it for the name of one program. Leave out the outer quotes: ${command}`;
 }
 
 /** A program's name as a command starts it: no folder, no .exe, lower case. */

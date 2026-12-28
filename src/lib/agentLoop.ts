@@ -134,6 +134,7 @@ import {
   type LiveView,
 } from "./liveCall";
 import { countdown, ticking, tooLongNote, waitedNote, waitFor, watchPage } from "./pageWait";
+import { failureIsInCode, failureSite, sameFailure, sameFailureNote } from "./failedCommand";
 import { exampleArgs, notTwice, printsOnly, readsPageSource, toolInShell, toolMeant } from "./shellTool";
 import { platform } from "@tauri-apps/plugin-os";
 
@@ -144,27 +145,6 @@ import { platform } from "@tauri-apps/plugin-os";
  *  its own switch via agent_set_lang). */
 let currentLang: "zh" | "en" = "zh";
 const isZh = () => currentLang === "zh";
-
-/** Does a command's output point at a line of source — `src/app.ts:12`,
- *  `main.rs:4:5`, tsc's `a.ts(3,5)`, Python's `File "x.py", line 3`? */
-export function namesSourceLine(output: string): boolean {
-  return (
-    /(?:^|[\s"'(])[\w./\\-]*\w\.[A-Za-z]\w*(?::\d+|\(\d+,\d+\))/m.test(output) ||
-    /File "[^"\n]+", line \d+/.test(output)
-  );
-}
-
-/** Is a failed command's fault in the code rather than in the command? Its
- *  output names a line of source, or it builds, tests or checks — a build
- *  that went red is usually right, whatever it printed ("error: build
- *  failed", "1 failed"). Anything else that failed without naming a line is
- *  the command's own: BSD sed refusing GNU's `-i`, a mistyped path. */
-export function failureIsInCode(command: string, output: string): boolean {
-  return (
-    namesSourceLine(output) ||
-    /\b(?:build|test|tests|check|lint|tsc|pytest|jest|vitest|mocha|make|cmake|ninja|gradlew?|mvn|xcodebuild|cargo|rustc|gcc|g\+\+|clang|javac|go\s+(?:vet|run)|swift\s+run|npm\s+run|npx|pnpm|yarn|bun)\b/.test(command)
-  );
-}
 
 /** GNU's `sed -i 's/a/b/' f` on a Mac, whose sed is BSD's: `-i` takes the
  *  next word as the backup suffix, the script as a file, and fails with a
@@ -213,7 +193,7 @@ import {
   UNTRUSTED_TOOLS,
 } from "./toolRegistry";
 import { callMcpTool } from "./mcp";
-import { commandPrograms, missingProgram, missingProgramNote } from "./missingProgram";
+import { commandPrograms, missingProgram, missingProgramNote, quotedWhole, quotedWholeNote } from "./missingProgram";
 import { officialSkillSupport, skillBody, skillIndex, skillRoot, type SkillFile } from "./skillFiles";
 import { MEMORY_DIR, memoryIndexDoc, memoryWriteNudge, rememberFact } from "./memoryFiles";
 export type { AgentToolName } from "./toolRegistry";
@@ -4551,6 +4531,9 @@ export async function runAgentTurn(
    *  missingProgram): told once, and a command that starts one again is
    *  answered without being run. */
   const missingPrograms = new Set<string>();
+  /** How each command last failed, and after how many edits. */
+  const failedAs = new Map<string, { output: string; edits: number }>();
+  let editsMade = 0;
   /** A turn pausing because the model keeps making the same call: its own
    *  few lines on what is done, what stands in the way and what the user can
    *  do, to go above the notice. The notice alone ("issued the same call 3
@@ -6645,6 +6628,8 @@ export async function runAgentTurn(
             resultText += `\n\n${missingProgramNote(gone, lang === "zh")}`;
             out = { ...out, result: resultText };
           }
+          const quoted = gone ? null : quotedWhole(resultText);
+          if (quoted) out = { ...out, result: (resultText += `\n\n${quotedWholeNote(quoted, lang === "zh")}`) };
         }
         // A call that did part of its job (multi_read with a file it could not
         // read) hands back what it has AND says it failed.
@@ -6665,9 +6650,28 @@ export async function runAgentTurn(
           stepObj.fullDiff = true;
           cb.onStepDiff?.(stepObj.id, out.diff);
         }
+        // The same command, the same failure, and an edit in between: said, with
+        // the line it names. chaty-qwen3.5-4b made `--top` work everywhere but
+        // where the file's name was read, ran it six times more, and settled on
+        // the shell being broken.
+        if (call.name === "bash" && !call.args.background) {
+          const cmd = asStr(call.args.command).trim();
+          const output = resultText;
+          if (/\[exit (?!0\])-?\d+/.test(output)) {
+            const was = failedAs.get(cmd);
+            if (was && editsMade > was.edits && sameFailure(was.output, output)) {
+              const site = failureSite(output, workspace);
+              const code = site ? await agentReadFileRaw(site.path).then((t) => String(t ?? "").split("\n")[site.line - 1] ?? "", () => "") : "";
+              resultText += `\n\n${sameFailureNote(site, code, lang === "zh")}`;
+              out = { ...out, result: resultText };
+            }
+            failedAs.set(cmd, { output, edits: editsMade });
+          } else failedAs.delete(cmd);
+        }
         if (["edit_file", "edit_lines", "multi_edit", "write_file"].includes(call.name)) {
           const p = asStr(call.args?.path);
           if (p && !resultText.startsWith("ERROR")) {
+            editsMade++;
             editedFiles.add(p);
             if (/\.html?$/i.test(p)) {
               htmlEdited = true;
@@ -6924,7 +6928,9 @@ export async function runAgentTurn(
         if (clock && pageRead) {
           const left = countdown(pageRead.text, resultText);
           const ms = waitFor(left, pageWaits);
-          if (ms) {
+          if (!ms && pageWaits === 1) {
+            // Read once more, and no word of it yet: it may be for a look.
+          } else if (ms) {
             const from = Date.now();
             resultText = await watchPage(resultText, clock, ms, () => browserRead(sel.trim() || undefined), () => opts.signal.cancelled);
             stepObj.result = resultText;
@@ -6972,9 +6978,9 @@ export async function runAgentTurn(
             ? "\n\n(要等页面上的时间走,不用再点:用 browser_read 读,接着再读,会自动等一会儿再返回。)"
             : "\n\n(To let the time on the page run, there is no need to click: read it with browser_read, and again, which waits a while by itself.)";
       }
-      // Said a second time that it will not end in time, without the page: the
+      // Said a second time that there is no use in it, without the page: the
       // words under it were passed over five times.
-      if (waited) resultText = waited.over && pageWaits > 1 ? waited.note : `${resultText}\n\n${waited.note}`;
+      if (waited) resultText = waited.over && pageWaits > 2 ? waited.note : `${resultText}\n\n${waited.note}`;
       if (!REPEAT_EXEMPT.has(call.name) && !PAGE_TOOLS.has(call.name)) {
         cycleRing.push({
           key: `${call.name}:${JSON.stringify(call.args)}`,

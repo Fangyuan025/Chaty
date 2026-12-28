@@ -2823,6 +2823,18 @@ impl BrowserSession {
                             ||fs.find(function(x){{return gist(w)&&gist(x.n)===gist(w);}});
                         if(f){{if(f.e.tagName==='SELECT')return 'IS_SELECT';hit=f.e;}}
                     }}
+                    // Words that are on the page and in no control: clicked all
+                    // the same, as a person would. What hears a click need not
+                    // look like a button, and what does not is said to
+                    // (clicked_is_wired); "not found" sent a 9B through the
+                    // page nine times for a heading it could see.
+                    if(!hit&&g){{
+                        var best=1e9;
+                        [].forEach.call(document.body.querySelectorAll('*'),function(e){{
+                            if(/^(SCRIPT|STYLE|HTML|BODY|OPTION)$/.test(e.tagName)||!vis(e)||gist(e.innerText)!==g)return;
+                            var r=e.getBoundingClientRect(),a=r.width*r.height;if(a<=best){{best=a;hit=e;}}
+                        }});
+                    }}
                     if(!hit)return 'NOT_FOUND';
                     // A disabled control swallows the click and changes
                     // nothing. Reported as a success it reads as "it worked",
@@ -4357,6 +4369,15 @@ mod tests {
             let live = click(None, Some(name.into())).expect(name);
             assert!(!live.contains("click handler") && !live.contains("绑定点击事件"), "{live}");
         }
+        // Words in no control are clicked too: what hears it works, and a
+        // heading is said to hear nothing.
+        eval("(function(){var d=document.createElement('div');d.textContent='⚙ 打开面板';d.addEventListener('click',function(){window.__open=1});document.body.prepend(d);var h=document.createElement('h3');h.textContent='⚙ 面板说明';document.body.prepend(h);return 1})()").unwrap();
+        let gear = click(None, Some("⚙️ 打开面板".into())).expect("a div that hears a click");
+        assert_eq!(eval("window.__open").unwrap_or_default(), "1");
+        assert!(!gear.contains("click handler") && !gear.contains("绑定点击事件"), "{gear}");
+        let head = click(None, Some("面板说明".into())).expect("a heading");
+        assert!(head.contains("click handler") || head.contains("绑定点击事件"), "{head}");
+        assert!(click(None, Some("没有这几个字".into())).is_err());
         // Clicked by its name, a field takes what is typed next, once.
         click(None, Some("休息时长 (分钟)".into())).expect("click a field by its words");
         let said = type_text(None, None, "8".into()).expect("into the field just clicked");

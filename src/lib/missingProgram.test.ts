@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandPrograms, missingProgram, missingProgramNote } from "./missingProgram";
+import { commandPrograms, missingProgram, missingProgramNote, quotedWhole } from "./missingProgram";
 
 describe("a program the machine does not have", () => {
   it("is told from every shell's way of saying so", () => {
@@ -23,6 +23,15 @@ describe("a program the machine does not have", () => {
     expect(missingProgram("error TS2304: Cannot find name 'foo'.")).toBeNull();
     expect(missingProgram("npm ERR! 404 Not Found - GET https://registry.npmjs.org/nope")).toBeNull();
     expect(missingProgram("")).toBeNull();
+  });
+});
+
+describe("a command quoted as a whole", () => {
+  it("is no missing program", () => {
+    expect(quotedWhole("/bin/bash: node count.js --top 2: command not found\n\n[exit 127]")).toBe("node count.js --top 2");
+    expect(missingProgram("/bin/bash: node count.js --top 2: command not found")).toBeNull();
+    expect(quotedWhole("zsh: command not found: npm run dev")).toBe("npm run dev");
+    for (const plain of ["bash: python: command not found", "/bin/bash: line 1: pyton3: command not found", "zsh: command not found: node", "make: foo: command not found"]) expect(quotedWhole(plain), plain).toBeNull();
   });
 });
 

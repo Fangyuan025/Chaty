@@ -337,3 +337,26 @@ describe("a parameter with no name", () => {
     expect(parseToolCall("<tool_call>\n<function=read_file>\n<parameter=path>\nb.ts\n</parameter>\n<parameter>\nsrc/a.ts\n</parameter>\n</function>")?.args).toEqual({ path: "b.ts" });
   });
 });
+
+describe("an argument of one line that is never closed", () => {
+  const call = (body: string) => `<tool_call>\n<function=${body}\n</function>\n</tool_call>`;
+  it("ends with its line where the call or another argument goes on", () => {
+    expect(parseXmlToolCall(call("write_file>\n<parameter=path>index.html"))).toEqual({ name: "write_file", args: { path: "index.html" } });
+    expect(parseXmlToolCall(call("bash>\n<parameter=command>\nls -la\n<parameter=note>\nLooking.\n</parameter>"))?.args).toEqual({ command: "ls -la", note: "Looking." });
+    expect(parseXmlToolCall(call("write_file>\n<parameter=path>a.html\n<parameter=content>\n<p>x</p>\n</parameter>"))?.args).toEqual({ path: "a.html", content: "<p>x</p>" });
+  });
+  it("is still being written where the call is not over", () => {
+    expect(parseXmlToolCall("<tool_call>\n<function=write_file>\n<parameter=path>index.ht")?.args).toEqual({});
+  });
+  it("leaves a value that is closed alone, whatever tags are in it", () => {
+    const grep = 'grep -rn "<parameter=path>" src';
+    expect(parseXmlToolCall(call(`bash>\n<parameter=command>\n${grep}\n</parameter>`))?.args).toEqual({ command: grep });
+    const doc = "cat > call.txt <<'EOF'\n<parameter=path>\nx\n</parameter>\nEOF";
+    expect(parseXmlToolCall(call(`bash>\n<parameter=command>\nls\n</parameter>\n<parameter=note>\nLooking.\n</parameter>`))?.args).toEqual({ command: "ls", note: "Looking." });
+    const got = parseXmlToolCall(call(`bash>\n<parameter=command>\n${doc}\n</parameter>`))?.args.command as string;
+    expect(got.startsWith("cat > call.txt <<'EOF'\n<parameter=path>")).toBe(true);
+  });
+  it("does not take a file's text for whole", () => {
+    expect(parseXmlToolCall(call("write_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=content>\none line"))?.args).toEqual({ path: "a.txt" });
+  });
+});

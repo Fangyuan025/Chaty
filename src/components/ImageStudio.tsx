@@ -262,7 +262,7 @@ function RunView({ run, onStop }: { run: ImageRun; onStop: (mode: "all" | "after
       </div>
       <div className="is-run-info">
         <span className="is-run-label">
-          <span className="cm-spin" /> {run.stopping ? t("imgStopping") : stage}
+          {run.stopping ? t("imgStopping") : stage}
         </span>
         <span className="is-run-detail">{detail.join(" · ")}</span>
       </div>

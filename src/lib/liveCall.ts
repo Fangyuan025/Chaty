@@ -196,6 +196,22 @@ const MARKUP_VALUES = new Set(["content", "old_string", "new_string", "code", "t
  *  `<parameter=…>` (else as `<name>`). Null when it has not ended. Shared by the
  *  call parser and the live reader, so both end a value at the same place. */
 export function xmlValueEnd(body: string, from: number, key: string, param: boolean, whole = false): { at: number; len: number } | null {
+  // One line, never closed, with the next argument or the end of the call
+  // right after it: that is where it ends. A 4B began write_file with
+  // `<parameter=path>index.html\n</function>`, was told it had given no path —
+  // it was the text that it had left out — and began it so again.
+  // The next one has to open on a line of its own, and to leave this one
+  // without a closer: a command may have such tags in its text.
+  if (param && !MARKUP_VALUES.has(key)) {
+    const rest = body.slice(from);
+    const line = /^\s*[^\s<][^\n<]*(?=\n|$)/.exec(rest);
+    if (line) {
+      const next = rest.slice(line[0].length).trimStart();
+      const count = (re: RegExp) => (rest.match(re) ?? []).length;
+      const open = count(/<\/param(?:eter)?>/g) <= count(/<parameter\s*=/g);
+      if (open && (/^<parameter\s*=/.test(next) || (whole && next === ""))) return { at: from + line[0].trimEnd().length, len: 0 };
+    }
+  }
   // The value's own closer: `</parameter>` — or `</param>`, MiniCPM5's form —
   // when it was opened as a parameter, `</key>` when opened as an element.
   const find = (tags: string[]) =>

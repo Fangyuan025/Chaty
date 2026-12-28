@@ -287,7 +287,7 @@ export function PodcastPanel({
             <div className="setup-hw">{t("podcastSub")}</div>
           </div>
           {!busy && (
-            <button className="preview-close" onClick={onClose}>
+            <button className="preview-close" onClick={onClose} title={t("close")} aria-label={t("close")}>
               <Icon name="x" size={12} strokeWidth={2.2} />
             </button>
           )}

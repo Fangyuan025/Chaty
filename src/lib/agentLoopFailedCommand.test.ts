@@ -13,7 +13,8 @@ g.localStorage ??= {
 g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
-const { runAgentTurn, namesSourceLine, failureIsInCode, bsdSedInPlaceHint } = await import("./agentLoop");
+const { runAgentTurn, bsdSedInPlaceHint } = await import("./agentLoop");
+const { namesSourceLine, failureIsInCode, failureSite, sameFailure } = await import("./failedCommand");
 
 type Chan = { onmessage?: (ev: { type: string; [k: string]: unknown }) => void };
 
@@ -99,6 +100,9 @@ describe("a failed command sent again", () => {
       "src/a.ts(3,5): error TS2322",
       '  File "/w/tool.py", line 3, in <module>',
       "./main.go:5:2: undefined: x",
+      "    at file:///private/tmp/ws/count.js:17:20",
+      "C:\\work\\app.js:3",
+      "/Users/me/我的项目/主程序.py:8: SyntaxWarning",
     ]) {
       expect(namesSourceLine(named), named).toBe(true);
     }
@@ -108,8 +112,78 @@ describe("a failed command sent again", () => {
       "zsh: command not found: pyhton",
       "npm ERR! Missing script: \"build\"",
       "[exit 1]",
+      "    at Object.readFileSync (node:fs:539:20)",
+      "http://localhost:3000 refused",
     ]) {
       expect(namesSourceLine(none), none).toBe(false);
     }
   });
 });
+
+const ENOENT = `node:fs:539
+Error: ENOENT: no such file or directory, open '--top'
+    at Object.readFileSync (node:fs:539:20)
+    at file:///private/tmp/ws/count.js:17:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)
+[exit 1]`;
+
+describe("the line a failure names", () => {
+  it("is the workspace's own, by its path in it", () => {
+    expect(failureSite(ENOENT, "/tmp/ws")).toEqual({ path: "count.js", line: 17 });
+    expect(failureSite('  File "/usr/lib/python3/json.py", line 9\n  File "/tmp/ws/a b/tool.py", line 3, in <module>', "/tmp/ws")).toEqual({ path: "a b/tool.py", line: 3 });
+    expect(failureSite("at x (/tmp/ws/node_modules/y/i.js:4:1)\n at main (/tmp/ws/src/i.js:9:1)", "/tmp/ws/")).toEqual({ path: "src/i.js", line: 9 });
+    expect(failureSite("./main.go:5:2: undefined: x", "/tmp/ws")).toEqual({ path: "main.go", line: 5 });
+    expect(failureSite("C:\\Work\\app.js:3", "c:\\work")).toEqual({ path: "app.js", line: 3 });
+    expect(failureSite("file:///tmp/ws/%E8%AF%8D.js:2", "/tmp/ws")).toEqual({ path: "词.js", line: 2 });
+    expect(failureSite("/tmp/wsother/a.js:2", "/tmp/ws")).toBeNull();
+  });
+
+  it("the same failure is the same however long it took", () => {
+    expect(sameFailure("1 failed in 0.12s", "1 failed in 0.34s")).toBe(true);
+    expect(sameFailure("1 failed in 0.12s", "2 failed in 0.12s")).toBe(false);
+  });
+});
+
+describe("a command that fails after an edit as it did before", () => {
+  afterEach(() => clearMocks());
+  async function edited(second: string) {
+    const results: string[] = [];
+    const outputs = [
+      call("bash", { command: "node count.js --top 2" }),
+      call("write_file", { path: "other.js", content: "1" }),
+      call("bash", { command: "node count.js --top 2" }),
+      "没修好。",
+    ];
+    const errs = [ENOENT, second];
+    mockIPC(async (cmd, args) => {
+      if (cmd === "generate") {
+        const a = args as { request: { messages: { role: string; content: string }[] }; onEvent: Chan };
+        const last = a.request.messages[a.request.messages.length - 1];
+        if (/tool_result/.test(last.content)) results.push(last.content);
+        a.onEvent.onmessage?.({ type: "token", text: outputs.shift() ?? "完成。" });
+        a.onEvent.onmessage?.({ type: "done", stats: { promptTokens: 100, completionTokens: 1, tokensPerSecond: 1, stopReason: "eos" } });
+        return null;
+      }
+      if (cmd === "agent_bash") return { stdout: "", stderr: errs.shift(), code: 1, timedOut: false, bgId: null };
+      if (cmd === "agent_read_file_raw") return `${"\n".repeat(16)}const content = readFileSync(filePath);\n`;
+      return null;
+    });
+    await runAgentTurn("加一个 --top N", [], "/tmp/ws", "zh",
+      { thinkMode: "off", maxSteps: 8, nCtx: 32768, signal: { cancelled: false }, approve: async () => true, approveDir: async () => false, approveSudo: async () => ({ ok: false }) } as never,
+      { onThinking: () => {}, onAssistantText: () => {}, onStep: () => {}, onFinal: () => {}, onError: (m: string) => { throw new Error(m); } } as never);
+    return results;
+  }
+
+  it("is told the edit was not where the fault is, with the line it names", async () => {
+    const r = await edited(ENOENT);
+    expect(r[0]).not.toContain("一模一样");
+    expect(r[2]).toContain("一模一样");
+    expect(r[2]).toContain("count.js:17");
+    expect(r[2]).toContain("const content = readFileSync(filePath);");
+  });
+
+  it("is not where it fails another way", async () => {
+    expect((await edited("TypeError: x is undefined\n    at file:///private/tmp/ws/count.js:20:3"))[2]).not.toContain("一模一样");
+  });
+});
+
