@@ -43,8 +43,7 @@ pub struct LiveTurn {
     /// otherwise read the newcomer's (empty) text and then wipe its slot.
     pub id: u64,
     /// Where the reply belongs, so it can be written down and found again.
-    pub conversation_id: String,
-    pub message_id: String,
+    pub to: crate::inference::SaveTarget,
     /// Everything generated so far.
     pub text: Arc<Mutex<String>>,
     /// Whoever is currently receiving events — swapped when a page takes over,

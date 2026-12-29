@@ -733,9 +733,11 @@ export default function App() {
           model: m.model || undefined,
           modelContent: m.modelContent || undefined,
         }));
-        // The reply is still being written, so it is not in the conversation
-        // yet — put the bubble back where it was.
-        if (!rows.some((m) => m.id === turn.messageId)) {
+        // The reply is still being written: it is in the conversation as far
+        // as it had come some seconds ago, or not yet at all.
+        const there = rows.find((m) => m.id === turn.messageId);
+        if (there) there.content = acc;
+        else {
           rows.push({ id: turn.messageId, role: "assistant", content: acc, images: undefined, sources: undefined, model: undefined, modelContent: undefined });
         }
         const doc = await conversationDocGet(turn.conversationId).catch(() => "");
@@ -3993,7 +3995,7 @@ ${pdf ? ready : ""}
         },
         // The app owns this turn: it keeps generating if this page goes away,
         // and hands the rest to whichever page comes back.
-        { conversationId: convId, messageId: asstId, model: writer },
+        { conversationId: convId, messageId: asstId, model: writer, sources: turnSources.length ? turnSources : undefined },
       );
     } catch (e) {
       console.error(e);

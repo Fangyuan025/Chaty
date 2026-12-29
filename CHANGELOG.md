@@ -113,6 +113,9 @@
 - **Live over a long conversation answers.** One longer than the model can hold
   got silence. The latest of it is what goes along now, with the document the
   conversation is about.
+- **A reply cut off is not lost.** Quit in the middle of one, or a power cut, and
+  the question was there with nothing under it. What had been written is there
+  now, some seconds short at most, in chat and in Code.
 
 ### The knowledge base, while you do something else
 

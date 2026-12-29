@@ -780,6 +780,9 @@ pub struct SaveTarget {
     /// The model writing the reply, recorded with it.
     #[serde(default)]
     pub model: Option<String>,
+    /// The sources its citations count from.
+    #[serde(default)]
+    pub sources: Option<Vec<crate::store::MsgSource>>,
 }
 
 /// Streaming protocol pushed to the frontend over a Tauri `Channel`.

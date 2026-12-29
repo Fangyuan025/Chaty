@@ -1705,12 +1705,14 @@ export function CodeMode({
   // step scheduled a save for its own session, and the new session's steps
   // inside those two seconds found the timer taken and were never saved.
   const persistIdRef = useRef("");
+  const persistedAt = useRef(0);
   const persistSoon = useCallback(
     (id: string) => {
       persistIdRef.current = id;
       if (persistTimerRef.current !== null) return;
       persistTimerRef.current = window.setTimeout(() => {
         persistTimerRef.current = null;
+        persistedAt.current = performance.now();
         const id = persistIdRef.current;
         if (goneRef.current.has(id)) return;
         if (bodyRef.current.sid === id) {
@@ -2724,7 +2726,11 @@ export function CodeMode({
           setAsk({ question, options, resolve });
         });
       },
-      onAssistantText: (full) => update((m) => ({ ...m, text: full })),
+      onAssistantText: (full) => {
+        update((m) => ({ ...m, text: full }));
+        // An answer of some minutes has no step to be saved with.
+        if (performance.now() - persistedAt.current > 10_000) persistSoon(turnSid);
+      },
       onLiveStep: (step) =>
         update((m) => {
           const steps = [...m.steps];

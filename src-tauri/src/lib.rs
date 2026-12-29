@@ -908,6 +908,7 @@ pub fn run() {
                         let st = app.state::<AppState>();
                         st.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                         st.stop_reading_ahead();
+                        commands::write_down_live(app);
                         let engine = st.engine.try_read().ok().and_then(|g| g.clone());
                         if let Some(engine) = engine {
                             for w in app.webview_windows().values() {

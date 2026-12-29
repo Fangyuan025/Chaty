@@ -64,7 +64,7 @@ export interface GenRequest {
   /** Where the finished reply belongs. Given this, the app keeps the reply
    *  itself: a turn outlives the page that asked for it, and one that ends
    *  after the webview was replaced is written down rather than lost. */
-  save?: { conversationId: string; messageId: string; model?: string };
+  save?: { conversationId: string; messageId: string; model?: string; sources?: SearchResult[] };
 }
 
 export interface ModelInfo {
@@ -1813,7 +1813,7 @@ export async function generate(
   /** Where the reply belongs. With it, the app owns the turn: generation is
    *  not stopped by this page going away, and a page that comes back can pick
    *  the stream up where it left off. */
-  save?: { conversationId: string; messageId: string; model?: string },
+  save?: { conversationId: string; messageId: string; model?: string; sources?: SearchResult[] },
 ): Promise<void> {
   const tagged =
     save?.conversationId && !request.params?.keepTag && !request.params?.scratch

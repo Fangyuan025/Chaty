@@ -2144,7 +2144,7 @@ pub fn set_tray_language(app: tauri::AppHandle, lang: String) -> Result<(), Stri
 fn turn_already_running(state: &AppState, to: &SaveTarget) -> bool {
     state.live.lock().ok().is_some_and(|l| {
         l.as_ref()
-            .is_some_and(|t| t.conversation_id == to.conversation_id && t.message_id == to.message_id)
+            .is_some_and(|t| t.to.conversation_id == to.conversation_id && t.to.message_id == to.message_id)
     })
 }
 
@@ -2169,8 +2169,7 @@ fn live_sink(
     if let Ok(mut live) = state.live.lock() {
         *live = Some(crate::state::LiveTurn {
             id,
-            conversation_id: to.conversation_id.clone(),
-            message_id: to.message_id.clone(),
+            to,
             text: text.clone(),
             listener: listener.clone(),
         });
@@ -2194,6 +2193,45 @@ fn live_sink(
         Ok(())
     });
     (sink, kept, id)
+}
+
+/// How often a reply being written goes to disk.
+const WRITE_DOWN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether there is anything in a reply yet: a thought that was opened and has
+/// no word in it is not.
+fn says_something(text: &str) -> bool {
+    !text.replace("<think>", "").replace("</think>", "").trim().is_empty()
+}
+
+/// Put a reply, as far as it has come, into its conversation.
+fn write_down(app: &tauri::AppHandle, to: &SaveTarget, text: String) {
+    if !says_something(&text) {
+        return;
+    }
+    let _ = crate::store::save_message(
+        app.state(),
+        to.message_id.clone(),
+        to.conversation_id.clone(),
+        "assistant".into(),
+        text,
+        None,
+        to.sources.clone(),
+        to.model.clone(),
+    );
+}
+
+/// The app is closing: the reply being written is kept as far as it has come.
+pub fn write_down_live(app: &tauri::AppHandle) {
+    let turn = app
+        .state::<AppState>()
+        .live
+        .lock()
+        .ok()
+        .and_then(|l| l.as_ref().map(|t| (t.to.clone(), t.text.lock().map(|x| x.clone()).unwrap_or_default())));
+    if let Some((to, text)) = turn {
+        write_down(app, &to, text);
+    }
 }
 
 /// What a page that has just loaded needs in order to rejoin a turn already
@@ -2231,8 +2269,8 @@ fn attach_to_live(state: &AppState, on_event: Channel<StreamEvent>) -> Option<Li
         *l = Some(on_event);
     }
     Some(LiveTurnInfo {
-        conversation_id: turn.conversation_id.clone(),
-        message_id: turn.message_id.clone(),
+        conversation_id: turn.to.conversation_id.clone(),
+        message_id: turn.to.message_id.clone(),
         text,
     })
 }
@@ -2291,25 +2329,37 @@ pub async fn generate(
     // reply that had already failed.
     let ending = sink.clone();
     drop_other_models_caches(&state, &request).await;
-    let outcome = backend.generate(request, sink, cancel).await;
+    // Written down as it comes, too: a crash, a forced quit or a power cut in
+    // the middle of a reply of some minutes left the question with nothing
+    // under it.
+    let outcome = {
+        let run = backend.generate(request, sink, cancel);
+        tokio::pin!(run);
+        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + WRITE_DOWN, WRITE_DOWN);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut written = 0;
+        loop {
+            tokio::select! {
+                out = &mut run => break out,
+                _ = every.tick(), if mine.is_some() => {
+                    if let (Some(to), Some(mine)) = (&save, &mine) {
+                        let text = mine.lock().map(|t| t.clone()).unwrap_or_default();
+                        if text.len() != written {
+                            written = text.len();
+                            write_down(&app, to, text);
+                        }
+                    }
+                }
+            }
+        }
+    };
 
     // The turn is over, however it ended. Write the reply down and let go of
     // it — a page that was replaced mid-generation finds it in the
     // conversation, complete, instead of finding nothing.
     if let (Some(to), Some(mine)) = (save, mine) {
         let text = mine.lock().map(|t| t.clone()).unwrap_or_default();
-        if !text.trim().is_empty() {
-            let _ = crate::store::save_message(
-                app.state(),
-                to.message_id,
-                to.conversation_id,
-                "assistant".into(),
-                text,
-                None,
-                None,
-                to.model,
-            );
-        }
+        write_down(&app, &to, text);
         // Let go of the slot only if it is still this turn's.
         if let Ok(mut l) = state.live.lock() {
             if l.as_ref().is_some_and(|t| Some(t.id) == turn_id) {
@@ -2785,6 +2835,16 @@ mod tests {
     /// to the empty one and watched a reply start over from the beginning
     /// while the real one carried on unseen.
     #[test]
+    fn a_thought_with_no_word_in_it_is_not_written_down() {
+        for empty in ["", " \n", "<think>", "<think>\n", "<think>\n\n</think>\n\n"] {
+            assert!(!super::says_something(empty), "{empty:?}");
+        }
+        for said in ["Yes", "<think>\nThe user", "<think></think>\n\n4"] {
+            assert!(super::says_something(said), "{said:?}");
+        }
+    }
+
+    #[test]
     fn the_same_turn_arriving_twice_starts_one_generation() {
         use super::{AppState, Channel, SaveTarget, StreamEvent};
         let state = AppState::default();
@@ -2792,6 +2852,7 @@ mod tests {
             conversation_id: "c1".into(),
             message_id: "m1".into(),
             model: None,
+            sources: None,
         };
         assert!(!super::turn_already_running(&state, &to), "nothing is running yet");
 
@@ -2808,7 +2869,7 @@ mod tests {
         assert!(
             !super::turn_already_running(
                 &state,
-                &SaveTarget { conversation_id: "c1".into(), message_id: "m2".into(), model: None }
+                &SaveTarget { conversation_id: "c1".into(), message_id: "m2".into(), model: None, sources: None }
             ),
             "a different message is a different turn"
         );
@@ -2838,6 +2899,7 @@ mod tests {
                 conversation_id: "c1".into(),
                 message_id: "m1".into(),
                 model: None,
+                sources: None,
             },
             dead,
         );
@@ -2875,6 +2937,7 @@ mod tests {
                 conversation_id: "c1".into(),
                 message_id: "m1".into(),
                 model: None,
+                sources: None,
             },
             dead,
         );
