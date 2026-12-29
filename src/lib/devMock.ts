@@ -1293,6 +1293,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "rag_status":
       return { modelReady: true, docs: 12, chunks: 486 };
     case "rag_clear_all":
+    case "rag_stop_indexing":
       return null;
     // A dropped path with no extension is a folder holding two documents.
     case "rag_list_supported_files": {
@@ -1303,7 +1304,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "rag_add_document": {
       const w = window as unknown as { __ragAdded?: string[] };
       (w.__ragAdded ??= []).push(`${String(args?.path)}${args?.root ? ` @${String(args.root)}` : ""}`);
-      return null;
+      return true;
     }
     case "rag_list_documents":
       return [

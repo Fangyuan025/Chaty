@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useDialogFocus } from "../lib/focus";
+import { useDialogFocus, useEsc } from "../lib/focus";
 import { BusyNote } from "./BusyNote";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
@@ -292,6 +292,7 @@ export function PodcastPanel({
   }
 
   const busy = phase === "transcript" || phase === "synth";
+  useEsc(busy ? () => {} : onClose, shown);
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   const durationSec = audioRef.current
     ? audioRef.current.samples.length / audioRef.current.sampleRate

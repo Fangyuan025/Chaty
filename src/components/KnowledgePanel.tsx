@@ -1,18 +1,16 @@
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
-import { useDialogFocus } from "../lib/focus";
+import { useDialogFocus, useEsc } from "../lib/focus";
 import { BusyNote } from "./BusyNote";
 import { createPortal } from "react-dom";
 import { open } from "../lib/dialog";
 import { useI18n } from "../lib/i18n";
-import { etaSeconds, fmtTime, type EtaSample } from "../lib/eta";
+import { fmtTime } from "../lib/eta";
+import { kbFetchModel, kbSeen, kbState, kbStop, kbTakeIn, useKbState } from "../lib/kbRun";
 import { IconKb, IconDoc, IconMic, IconResearch } from "./icons";
 import { useConfirm } from "./ConfirmModal";
 import {
-  DOWNLOAD_CANCELLED,
-  ragAddDocument,
   ragCancelDownload,
   ragClearAll,
-  ragDownloadModel,
   ragListDocuments,
   ragListSupportedFiles,
   ragRemoveDocument,
@@ -34,12 +32,16 @@ export function KnowledgePanel({
   onReport,
   captionImages = true,
   held = null,
+  loading = false,
   dropRef,
 }: {
   onClose: () => void;
-  /** The model is at work elsewhere (a Code turn): reading the library is
-   *  fine, adding to it (pictures are described by the model) waits. */
+  /** The model is at work elsewhere (a Code turn): a report or a podcast is
+   *  made by it and waits. Documents can be added; their pictures are looked
+   *  at when it is free. */
   held?: string | null;
+  /** A model is being loaded: whether pictures can be seen is not known. */
+  loading?: boolean;
   onPodcast?: () => void;
   /** `docs`: which documents the report would be on. */
   onReport?: (docs: string) => void;
@@ -51,91 +53,36 @@ export function KnowledgePanel({
   const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   useDialogFocus(box);
+  useEsc(onClose);
   const confirm = useConfirm();
   const [status, setStatus] = useState<RagStatus | null>(null);
   const [docs, setDocs] = useState<RagDoc[]>([]);
-  const [dl, setDl] = useState<{ pct: number; eta: number | null; waiting?: boolean } | null>(null);
-  const dlEtaStore = useRef<EtaSample[]>([]);
-  const [indexing, setIndexing] = useState<{ name: string; pct: number } | null>(null);
-  const indexingRef = useRef(false);
-  indexingRef.current = !!indexing;
-  const heldRef = useRef(held);
-  heldRef.current = held;
+  const kb = useKbState();
+  const { taking, took, model: dl } = kb;
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
   const [error, setError] = useState("");
 
   const refresh = () => {
     ragStatus().then(setStatus).catch(() => {});
     ragListDocuments().then(setDocs).catch(() => {});
   };
-  useEffect(refresh, []);
+  useEffect(refresh, [kb.changed]);
+  useEffect(() => kbSeen, []);
 
-  async function downloadModel() {
-    setError("");
-    setDl({ pct: 0, eta: null });
-    dlEtaStore.current = [];
-    try {
-      await ragDownloadModel((p) => {
-        if (p.type === "progress" && p.total > 0) {
-          setDl({
-            pct: Math.round((p.downloaded / p.total) * 100),
-            eta: etaSeconds(dlEtaStore.current, p.downloaded, p.total),
-          });
-        } else if (p.type === "waiting") {
-          dlEtaStore.current = [];
-          setDl((d) => ({ pct: d?.pct ?? 0, eta: null, waiting: true }));
-        } else if (p.type === "error" && p.message !== DOWNLOAD_CANCELLED) {
-          setError(p.message);
-        }
-      });
-      setDl(null);
-      refresh();
-    } catch (e) {
-      setDl(null);
-      const msg = e instanceof Error ? e.message : String(e);
-      if (msg !== DOWNLOAD_CANCELLED) setError(msg);
-    }
-  }
-
-  /** Ingest a list of file paths one by one, streaming per-file progress.
-   *  When more than one file is queued the label shows its position (3/20).
-   *  `root` (folder import) preserves each file's path relative to the folder. */
-  async function ingestPaths(paths: string[], root?: string) {
-    // A file dialog stays open as long as it likes: the engine may have been
-    // taken by a reply or a Code turn by the time it closes.
-    if (heldRef.current) return;
-    const total = paths.length;
-    for (let i = 0; i < total; i++) {
-      const path = paths[i];
-      const base = path.split(/[/\\]/).pop() ?? path;
-      const name = total > 1 ? `${base} · ${i + 1}/${total}` : base;
-      setIndexing({ name, pct: 0 });
-      try {
-        await ragAddDocument(
-          path,
-          (p) => {
-            setIndexing({ name, pct: Math.round(p.frac * 100) });
-          },
-          root,
-          captionImages,
-        );
-      } catch (e) {
-        // Folder import (root set): a file with no extractable text — or that's
-        // otherwise unreadable — is silently skipped, like a single-file add
-        // would just be ignored. Manual file picks still surface the error.
-        if (root) console.warn("KB: skipped", path, e);
-        else setError(e instanceof Error ? e.message : String(e));
-      }
-    }
-    setIndexing(null);
-    refresh();
+  /** Take in what was picked. */
+  function takeIn(paths: string[], root?: string) {
+    // A file dialog stays open as long as it likes.
+    if (!loadingRef.current) void kbTakeIn(paths, captionImages, root);
   }
 
   /** Files and folders dropped on the window while the panel is open. They
    *  went to the chat's input behind it, as an attachment, out of sight. */
   async function dropIn(paths: string[]) {
     setError("");
+    if (!kbState().taking) kbSeen();
     if (!ready) return setError(t("kbDropWait"));
-    if (indexingRef.current || heldRef.current) return;
+    if (loadingRef.current) return;
     const files: string[] = [];
     const folders: { dir: string; files: string[] }[] = [];
     const refused: string[] = [];
@@ -163,8 +110,8 @@ export function KnowledgePanel({
     ) {
       folders.length = 0;
     }
-    if (files.length) await ingestPaths(files);
-    for (const f of folders) await ingestPaths(f.files, f.dir);
+    takeIn(files);
+    for (const f of folders) takeIn(f.files, f.dir);
     if (refused.length) setError(t("kbDropUnsupported", { names: refused.join(t("listSep")) }));
     else if (!files.length && folders.length && !many) setError(t("kbFolderEmpty"));
   }
@@ -185,7 +132,7 @@ export function KnowledgePanel({
       filters: [{ name: t("docFilter"), extensions: DOC_EXTS }],
     });
     const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
-    if (paths.length) await ingestPaths(paths);
+    takeIn(paths);
   }
 
   /** Pick a folder and ingest every supported file inside it (and its
@@ -215,7 +162,7 @@ export function KnowledgePanel({
     ) {
       return;
     }
-    await ingestPaths(files, dir);
+    takeIn(files, dir);
   }
 
   async function clearAll() {
@@ -276,7 +223,10 @@ export function KnowledgePanel({
                 </button>
               </div>
             ) : (
-              <button className="setup-dl ready" onClick={() => void downloadModel()}>
+              <button className="setup-dl ready" onClick={() => {
+                setError("");
+                void kbFetchModel();
+              }}>
                 {t("kbDownloadModel")}
               </button>
             )}
@@ -325,7 +275,7 @@ export function KnowledgePanel({
             {docs.length > 0 && (
               <div className="kb-scope-row">
                 <span className="kb-scope-hint">{t("kbScopeHint")}</span>
-                {!indexing && (
+                {!taking && (
                   <button className="kb-clear" onClick={() => void clearAll()}>
                     {t("kbClear")}
                   </button>
@@ -333,35 +283,40 @@ export function KnowledgePanel({
               </div>
             )}
             <div className="kb-foot-actions">
-              {indexing ? (
-                <div className="setup-progress">
-                  <div
-                    className="setup-progress-fill"
-                    style={{ width: `${indexing.pct}%` }}
-                  />
-                  <span>
-                    {t("kbIndexing")} {indexing.name} · {indexing.pct}%
-                  </span>
+              {held && (docs.length > 0 || loading) && <BusyNote text={held} />}
+              {taking ? (
+                <div className="setup-progress-row">
+                  <div className="setup-progress">
+                    <div className="setup-progress-fill" style={{ width: `${taking.pct}%` }} />
+                    <span className="kb-taking">
+                      {taking.stopping ? `${t("kbStopping")} ` : taking.waiting ? "" : `${t("kbIndexing")} `}
+                      {taking.of > 1 ? `${taking.at}/${taking.of} · ` : ""}
+                      {taking.name}
+                      {taking.waiting && !taking.stopping ? ` · ${t("kbWaiting")}` : ""}
+                    </span>
+                  </div>
+                  <button className="dl-cancel" title={t("kbStop")} aria-label={t("kbStop")} disabled={taking.stopping} onClick={kbStop}>
+                    <Icon name="x" size={12} strokeWidth={2.2} />
+                  </button>
                 </div>
               ) : (
                 <>
-                  {held && <BusyNote text={held} />}
                   {/* Icons as the two below have them — the first had a "+"
                       typed into its label, the second none. */}
-                  <button className="setup-dl" onClick={() => void addDocuments()} disabled={!!held}>
+                  <button className="setup-dl" onClick={() => void addDocuments()} disabled={loading}>
                     <Icon name="plus" size={15} strokeWidth={1.8} style={{ marginRight: 6 }} /> {t("kbAdd")}
                   </button>
-                  <button className="setup-dl" onClick={() => void addFolder()} disabled={!!held}>
+                  <button className="setup-dl" onClick={() => void addFolder()} disabled={loading}>
                     <Icon name="folder" size={15} strokeWidth={1.7} style={{ marginRight: 6 }} /> {t("kbAddFolder")}
                   </button>
                 </>
               )}
-              {onReport && docs.length > 0 && !indexing && (
+              {onReport && docs.length > 0 && !taking && (
                 <button className="setup-dl kb-report" onClick={() => onReport(docs.filter((d) => d.enabled).map((d) => d.id).join())} disabled={!!held}>
                   <IconResearch size={15} style={{ marginRight: 6 }} /> {t("kbReport")}
                 </button>
               )}
-              {onPodcast && docs.length > 0 && !indexing && (
+              {onPodcast && docs.length > 0 && !taking && (
                 <button className="setup-dl kb-podcast" onClick={onPodcast} disabled={!!held}>
                   <IconMic size={15} style={{ marginRight: 6 }} /> {t("kbPodcast")}
                 </button>
@@ -370,7 +325,29 @@ export function KnowledgePanel({
           </>
         )}
 
-        {error && <div className="setup-err">{error.slice(0, 600)}</div>}
+        {took && !taking && (took.folder || took.left.length > 1) && (
+          <div className="kb-took">
+            {[
+              took.added && t("kbTookIn", { n: took.added }),
+              took.same && t("kbTookSame", { n: took.same }),
+              took.left.length && t("kbTookLeft", { n: took.left.length }),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </div>
+        )}
+        {took && took.left.length > 0 && !taking && (
+          <div className="setup-err kb-left">
+            {took.left.length === 1 && !took.folder
+              ? took.left[0].why.slice(0, 600)
+              : took.left.slice(0, 40).map((f, i) => (
+                  <div key={i}>
+                    <b>{f.name}</b> {f.why.slice(0, 240)}
+                  </div>
+                ))}
+          </div>
+        )}
+        {(error || kb.modelError) && <div className="setup-err">{(error || kb.modelError).slice(0, 600)}</div>}
       </div>
     </div>,
     document.body,

@@ -7,7 +7,7 @@ import { CAT_LABEL_KEY, flashSetting, searchSettings, settingsCatGroups } from "
 import { chatyFacts, chatyPrompt } from "../lib/chatyPrompt";
 import { startUpdateDownload, useUpdateDownload } from "../lib/updateDownload";
 import { useExitTransition } from "../lib/useExit";
-import { useDialogFocus } from "../lib/focus";
+import { useDialogFocus, useEsc } from "../lib/focus";
 import { Icon } from "./Icon";
 import {
   agentSetShell,
@@ -602,14 +602,7 @@ export function SettingsPanel({
   const [rootError, setRootError] = useState("");
   const [rootHidden, setRootHidden] = useState(0);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  useEsc(onClose, open);
 
   // Mounted through the exit animation; fully unmounted after.
   const { mounted, closing } = useExitTransition(open);

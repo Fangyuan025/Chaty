@@ -445,6 +445,11 @@ jobs:
             from where it broke off, by itself, or with "Try again" later, even after a restart. Room on
             the disk is looked for before it begins, and the store says what you already have.
 
+            ## The knowledge base, while you do something else
+
+            Close the window while a folder is read: it goes on, shows how far it is when you look again,
+            can be stopped, and names what it could not read. A message you send meanwhile goes first.
+
             ## Code gets to the end of a job
 
             Small models went on after the work was done until they ran out of steps. A finished job now

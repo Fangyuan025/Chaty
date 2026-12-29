@@ -886,7 +886,8 @@ export interface RagHit {
 }
 
 export interface RagProgress {
-  /** "extract" | "embed" | "done" */
+  /** "extract" | "wait" (for the model, which is answering) | "vision" |
+   *  "embed" | "done" */
   phase: string;
   frac: number;
 }
@@ -947,15 +948,21 @@ export async function ragAddDocument(
   /** Send a document's embedded images to the vision model. Costs a vision run
    *  per image on top of the resident chat model; off indexes the text alone. */
   captionImages?: boolean,
-): Promise<void> {
+  /** Whether it was read: one of a folder that has not changed is not. */
+): Promise<boolean> {
   const channel = new Channel<RagProgress>();
   channel.onmessage = onProgress;
-  await invoke("rag_add_document", {
+  return invoke<boolean>("rag_add_document", {
     path,
     root: root ?? null,
     captionImages: captionImages ?? null,
     onProgress: channel,
   });
+}
+
+/** Drop the document being read, and have its call end. */
+export async function ragStopIndexing(): Promise<void> {
+  await invoke("rag_stop_indexing");
 }
 
 /** Recursively list ingestable files under a folder (for folder import). */

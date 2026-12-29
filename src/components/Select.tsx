@@ -1,3 +1,4 @@
+import { useEsc } from "../lib/focus";
 import { useEffect, useRef, useState } from "react";
 
 export type SelectOption<T extends string | number> = { value: T; label: string };
@@ -32,16 +33,12 @@ export function Select<T extends string | number>({
     const onDoc = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDoc);
-      document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+  useEsc(() => setOpen(false), open);
 
   return (
     <div className={`csel${open ? " open" : ""}${up ? " up" : ""}${className ? " " + className : ""}`} ref={rootRef}>

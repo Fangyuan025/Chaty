@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::inference::llama_sidecar::EmbedClient;
@@ -130,6 +131,8 @@ fn with_db<T>(
             "ALTER TABLE docs ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1",
             [],
         );
+        // What the file was when it was read (see `mark_of`).
+        let _ = conn.execute("ALTER TABLE docs ADD COLUMN mark TEXT", []);
         let dropped = repair_incomplete_docs(&conn);
         if dropped > 0 {
             crate::errlog::append_error(
@@ -172,6 +175,98 @@ fn repair_incomplete_docs(conn: &Connection) -> usize {
     // by hand — the same sweep the ingest path already does before an insert.
     let _ = conn.execute("DELETE FROM chunks WHERE doc_id NOT IN (SELECT id FROM docs)", []);
     dropped
+}
+
+// ── Taking a document in ──
+// The copy that is there stays until the new one is whole: it was deleted
+// first, and a document read again and stopped, or failing half way, was gone.
+
+/// What a document read from `path` is called: `wanted`, or, for one picked
+/// by itself, the name it has already. Two different files of one name (the
+/// README of two projects) are two documents, the second with its folder; it
+/// used to take the place of the first without a word.
+fn doc_name(conn: &Connection, path: &str, wanted: &str, picked: bool) -> String {
+    let had: Option<String> = conn
+        .query_row("SELECT name FROM docs WHERE path = ?1 AND chunks > 0", params![path], |r| r.get(0))
+        .ok();
+    if let (true, Some(had)) = (picked, had) {
+        return had;
+    }
+    let taken = |name: &str| {
+        conn.query_row("SELECT path FROM docs WHERE name = ?1 AND chunks > 0", params![name], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .ok()
+        .flatten()
+        // One whose file has gone was this one before it was moved.
+        .is_some_and(|other| other != path && std::path::Path::new(&other).exists())
+    };
+    if !taken(wanted) {
+        return wanted.to_string();
+    }
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let own = wanted.split('/').count();
+    (own + 1..=parts.len())
+        .map(|n| parts[parts.len() - n..].join("/"))
+        .find(|name| !taken(name))
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// A row for the document being read, not in use until `finish_doc`.
+fn begin_doc(conn: &Connection, name: &str, path: &str) -> Result<i64, String> {
+    // chunks = 0 means "indexing, not usable yet". Recording the final count
+    // here was issue #13's second symptom: a run that died mid-embed left a
+    // document that claimed 1500 chunks, held a handful, and answered nothing,
+    // while looking perfectly indexed.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    conn.execute(
+        "INSERT INTO docs(name, path, chunks, created_at) VALUES(?1, ?2, 0, ?3)",
+        params![name, path, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Every chunk is in: the document is in use, and what it takes the place of
+/// goes. Whether it is ticked stays as it was.
+fn finish_doc(conn: &Connection, id: i64, total: usize, mark: &str) -> Result<(), String> {
+    let old = "SELECT o.id FROM docs o, docs n WHERE n.id = ?1 AND o.id <> n.id AND (o.path = n.path OR o.name = n.name)";
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let run = |sql: &str| tx.execute(sql, params![id]).map_err(|e| e.to_string());
+    run(&format!("UPDATE docs SET enabled = COALESCE((SELECT MAX(enabled) FROM docs WHERE id IN ({old})), 1) WHERE id = ?1"))?;
+    run(&format!("DELETE FROM chunks WHERE doc_id IN ({old})"))?;
+    run(&format!("DELETE FROM docs WHERE id IN ({old})"))?;
+    tx.execute("UPDATE docs SET chunks = ?2, mark = ?3 WHERE id = ?1", params![id, total as i64, mark])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// A document that did not come to its end leaves nothing.
+fn drop_doc(conn: &Connection, id: i64) -> Result<(), String> {
+    conn.execute("DELETE FROM chunks WHERE doc_id = ?1", params![id]).map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM docs WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What a file was when it was read: its size and time, whether its pictures
+/// were looked at, and which Chaty read it (a later one may read more out of
+/// the same file). A folder brought in again takes in what has changed.
+fn mark_of(path: &str, eyes: bool) -> Option<String> {
+    let m = std::fs::metadata(path).ok()?;
+    let at = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{}:{}:{at}:{}", env!("CARGO_PKG_VERSION"), m.len(), u8::from(eyes)))
+}
+
+fn is_unchanged(conn: &Connection, path: &str, name: &str, mark: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM docs WHERE path = ?1 AND name = ?2 AND mark = ?3 AND chunks > 0",
+        params![path, name, mark],
+        |_| Ok(()),
+    )
+    .is_ok()
 }
 
 fn vec_to_blob(v: &[f32]) -> Vec<u8> {
@@ -940,7 +1035,7 @@ pub fn rag_search(app: tauri::AppHandle, query: String, k: Option<usize>) -> Res
             .prepare(
                 "SELECT c.id, c.doc_id, d.name, c.seq, c.text, c.embedding
                  FROM chunks c JOIN docs d ON d.id = c.doc_id
-                 WHERE d.enabled = 1",
+                 WHERE d.enabled = 1 AND d.chunks > 0",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -1058,7 +1153,8 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RagProgress {
-    /// "extract" | "embed" | "done"
+    /// "extract" | "wait" (for the model, which is answering) | "vision" |
+    /// "embed" | "done"
     pub phase: &'static str,
     pub frac: f32,
 }
@@ -1079,48 +1175,94 @@ async fn vision_ready(app: &tauri::AppHandle) -> bool {
     ready
 }
 
-/// Ask the loaded vision model about an image — `prompt` says what for.
-/// Returns `None` (not an error) when no vision model is active; the caller
-/// falls back to OCR-only indexing.
-async fn vision_caption(
+/// Set while the indexing in hand is to stop.
+static STOP: AtomicBool = AtomicBool::new(false);
+/// What the command says where it was stopped; the panel says nothing then.
+const STOPPED: &str = "KB_STOPPED";
+
+fn stopped() -> bool {
+    STOP.load(Ordering::SeqCst)
+}
+
+/// Stop taking documents in. What is whole stays; the one in hand is dropped.
+#[tauri::command]
+pub fn rag_stop_indexing(state: tauri::State<'_, crate::state::AppState>) {
+    STOP.store(true, Ordering::SeqCst);
+    state.stop_reading_ahead();
+}
+
+/// What came of looking at a picture.
+enum Look {
+    Said(String),
+    /// It was looked at, and nothing was said of it.
+    Nothing,
+    /// No model that sees is loaded.
+    Blind,
+    Stopped,
+}
+
+/// Ask the loaded vision model about an image — `prompt` says what for. The
+/// model is somebody's: a message sent meanwhile goes first, and the picture is
+/// looked at again after it. A page of a scan takes half a minute, and a
+/// message sent while one was read waited for all of it.
+async fn look_at(
     app: &tauri::AppHandle,
     path: &str,
     on_progress: &Channel<RagProgress>,
     prompt: &str,
     max_tokens: u32,
     frac: f32,
-) -> Option<String> {
+) -> Look {
     use tauri::Manager;
-    if !vision_ready(app).await {
-        return None;
-    }
     let state = app.state::<crate::state::AppState>();
-    let backend = state.backend().await?;
-    let _ = on_progress.send(RagProgress { phase: "vision", frac });
-    let req = crate::inference::GenRequest {
-        messages: vec![crate::inference::ChatMessage {
-            role: crate::inference::Role::User,
-            content: prompt.to_string(),
-            reasoning_content: None,
-            images: vec![path.to_string()],
-        }],
-        params: crate::inference::GenParams {
-            temperature: 0.3,
-            max_tokens,
-            think: Some(false),
-            ..Default::default()
-        },
-    };
-    state.cancel.store(false, std::sync::atomic::Ordering::SeqCst);
-    match backend.generate_collect(req, state.cancel.clone()).await {
-        Ok(t) => {
-            let t = crate::commands::strip_think_blocks(&t).trim().to_string();
-            (!t.is_empty()).then_some(t)
+    let mut said_wait = false;
+    loop {
+        while !stopped() && !state.quiet() {
+            if !said_wait {
+                said_wait = true;
+                let _ = on_progress.send(RagProgress { phase: "wait", frac });
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
-        Err(e) => {
-            eprintln!("vision caption failed (indexing OCR only): {e:#}");
-            None
+        if stopped() {
+            return Look::Stopped;
         }
+        if !vision_ready(app).await {
+            return Look::Blind;
+        }
+        let Some((backend, stop)) = state.read_ahead().await else { return Look::Blind };
+        said_wait = false;
+        let _ = on_progress.send(RagProgress { phase: "vision", frac });
+        let req = crate::inference::GenRequest {
+            messages: vec![crate::inference::ChatMessage {
+                role: crate::inference::Role::User,
+                content: prompt.to_string(),
+                reasoning_content: None,
+                images: vec![path.to_string()],
+            }],
+            params: crate::inference::GenParams {
+                temperature: 0.3,
+                max_tokens,
+                think: Some(false),
+                ..Default::default()
+            },
+        };
+        let got = backend.generate_collect(req, stop.clone()).await;
+        if stop.load(Ordering::SeqCst) {
+            // Something else was asked, or the model is being let go.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            continue;
+        }
+        return match got {
+            Ok(t) => match crate::commands::strip_think_blocks(&t).trim() {
+                "" => Look::Nothing,
+                t => Look::Said(t.to_string()),
+            },
+            Err(e) => {
+                eprintln!("vision caption failed (indexing OCR only): {e:#}");
+                Look::Nothing
+            }
+        };
     }
 }
 
@@ -1160,7 +1302,20 @@ async fn read_scanned_pdf(
     let mut texts = Vec::with_capacity(pages.len());
     for (i, img) in pages.iter().enumerate() {
         let frac = i as f32 / pages.len() as f32;
-        texts.push(vision_caption(app, img, on_progress, TRANSCRIBE_PROMPT, 1500, frac).await);
+        texts.push(match look_at(app, img, on_progress, TRANSCRIBE_PROMPT, 1500, frac).await {
+            Look::Said(t) => Some(t),
+            Look::Nothing => None,
+            Look::Stopped => return Err(STOPPED.into()),
+            // Half of a document that says it is the whole is no use.
+            Look::Blind => {
+                return Err(trf!(
+                    "读到第 {} 页(共 {} 页)时,能看图的模型被换掉或弹出了,所以这份扫描件没有加入。加载回来后再导入一次。",
+                    "The model that sees images was switched or ejected at page {} of {}, so this scan was not added. Load it again and import the scan once more.",
+                    i + 1,
+                    pages.len()
+                ))
+            }
+        });
     }
     scan_document(&texts).ok_or_else(|| {
         trf!(
@@ -1204,7 +1359,8 @@ pub async fn rag_add_document(
     // did before there was a switch.
     caption_images: Option<bool>,
     on_progress: Channel<RagProgress>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    STOP.store(false, Ordering::SeqCst);
     // Images are indexed two ways, both async so they run before the blocking
     // section: (1) a vision-model description of what the image SHOWS (objects,
     // scene, any chart/diagram meaning) when a vision model is loaded, and
@@ -1217,6 +1373,34 @@ pub async fn rag_add_document(
         .unwrap_or("")
         .to_lowercase();
     let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif");
+    let caption_images = caption_images.unwrap_or(true);
+    let has_pictures = is_image || matches!(ext.as_str(), "pdf" | "docx" | "xlsx" | "pptx");
+
+    // Folder import → name by path relative to the root folder's parent, so
+    // the project folder name and subdirectory layout are kept (and shown to
+    // the model). Single-file add (no root) keeps the bare file name.
+    let wanted = root
+        .as_deref()
+        .map(std::path::Path::new)
+        .map(|r| r.parent().unwrap_or(r))
+        .and_then(|base| std::path::Path::new(&path).strip_prefix(base).ok())
+        .and_then(|rel| rel.to_str())
+        .map(|s| s.replace('\\', "/"))
+        .unwrap_or_else(|| {
+            std::path::Path::new(&path).file_name().and_then(|s| s.to_str()).unwrap_or("document").to_string()
+        });
+    let eyes = has_pictures && (is_image || caption_images) && vision_ready(&app).await;
+    let mut mark = mark_of(&path, eyes).unwrap_or_default();
+    // Taken in from a folder before, and the same since: nothing to read. One
+    // picked by itself is read again, as asked.
+    let (name, same) = with_db(&app, |conn| {
+        let name = doc_name(conn, &path, &wanted, root.is_none());
+        let same = root.is_some() && !mark.is_empty() && is_unchanged(conn, &path, &name, &mark);
+        Ok((name, same))
+    })?;
+    if same {
+        return Ok(false);
+    }
     // Say what is being indexed BEFORE indexing it. Everything below can end
     // the process outright rather than returning an error — the vision model
     // captioning a PDF's embedded figures and the embedder both allocate on
@@ -1241,7 +1425,15 @@ pub async fn rag_add_document(
     );
     let (ocr_text, vision_text) = if is_image {
         // (1) Vision caption — best-effort; skipped when no vision model is loaded.
-        let vision_text = vision_caption(&app, &path, &on_progress, CAPTION_PROMPT, 480, 0.0).await;
+        let vision_text = match look_at(&app, &path, &on_progress, CAPTION_PROMPT, 480, 0.0).await {
+            Look::Said(t) => Some(t),
+            Look::Stopped => return Err(STOPPED.into()),
+            Look::Nothing => None,
+            Look::Blind => {
+                mark = mark_of(&path, false).unwrap_or_default();
+                None
+            }
+        };
         // (2) OCR text.
         let _ = on_progress.send(RagProgress { phase: "extract", frac: 0.0 });
         let dir = app
@@ -1274,7 +1466,6 @@ pub async fn rag_add_document(
     // resident, which is the least predictable memory cost in the whole
     // pipeline and the first thing to try turning off when indexing takes the
     // app down with it (issue #13).
-    let caption_images = caption_images.unwrap_or(true);
 
     // A PDF's text is read first: whether it has any decides what its
     // pictures are — figures beside the text, or the pages themselves.
@@ -1301,8 +1492,14 @@ pub async fn rag_add_document(
             .unwrap_or_default();
         let mut caps = Vec::new();
         for (i, img) in imgs.iter().enumerate() {
-            if let Some(c) = vision_caption(&app, img, &on_progress, CAPTION_PROMPT, 480, 0.0).await {
-                caps.push(format!("[文档内嵌图片 {} (embedded image)] {c}", i + 1));
+            match look_at(&app, img, &on_progress, CAPTION_PROMPT, 480, 0.0).await {
+                Look::Said(c) => caps.push(format!("[文档内嵌图片 {} (embedded image)] {c}", i + 1)),
+                Look::Nothing => {}
+                Look::Blind => {
+                    mark = mark_of(&path, false).unwrap_or_default();
+                    break;
+                }
+                Look::Stopped => return Err(STOPPED.into()),
             }
         }
         caps
@@ -1311,24 +1508,6 @@ pub async fn rag_add_document(
     };
 
     tokio::task::spawn_blocking(move || {
-        let basename = || {
-            std::path::Path::new(&path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("document")
-                .to_string()
-        };
-        // Folder import → name by path relative to the root folder's parent, so
-        // the project folder name and subdirectory layout are kept (and shown to
-        // the model). Single-file add (no root) keeps the bare file name.
-        let name = root
-            .as_deref()
-            .map(std::path::Path::new)
-            .map(|r| r.parent().unwrap_or(r))
-            .and_then(|base| std::path::Path::new(&path).strip_prefix(base).ok())
-            .and_then(|rel| rel.to_str())
-            .map(|s| s.replace('\\', "/"))
-            .unwrap_or_else(basename);
         let _ = on_progress.send(RagProgress { phase: "extract", frac: 0.0 });
         crumb.update(&format!("{name}: extracting text"));
         let text = match ocr_text {
@@ -1388,57 +1567,23 @@ pub async fn rag_add_document(
             return Err(trf!("文档中没有可索引的文本", "no indexable text in document").into());
         }
 
-        // Replace an existing doc of the same name.
-        with_db(&app, |conn| {
-            conn.execute("DELETE FROM docs WHERE name = ?1", params![name])
-                .map_err(|e| e.to_string())?;
-            conn.execute(
-                "DELETE FROM chunks WHERE doc_id NOT IN (SELECT id FROM docs)",
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-            // chunks = 0 means "indexing, not usable yet". The real count is
-            // written once every chunk is in — see the update below. Recording
-            // the final count HERE was issue #13's second symptom: a run that
-            // died mid-embed left a document that claimed 1500 chunks, held a
-            // handful, and answered nothing, while looking perfectly indexed.
-            conn.execute(
-                "INSERT INTO docs(name, path, chunks, created_at) VALUES(?1, ?2, ?3, ?4)",
-                params![
-                    name,
-                    path,
-                    0i64,
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0)
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(())
-        })?;
-        let doc_id: i64 = with_db(&app, |conn| {
-            conn.query_row("SELECT id FROM docs WHERE name = ?1", params![name], |r| {
-                r.get(0)
-            })
-            .map_err(|e| e.to_string())
-        })?;
+        if stopped() {
+            return Err(STOPPED.into());
+        }
+        let doc_id = with_db(&app, |conn| begin_doc(conn, &name, &path))?;
 
         // Embed in small batches, streaming progress. Anything that goes
         // wrong from here on has a half-written document to answer for, so it
         // leaves through `fail`, which takes it back out.
         let total = chunks.len();
         let fail = |e: String| -> String {
-            let _ = with_db(&app, |conn| {
-                conn.execute("DELETE FROM chunks WHERE doc_id = ?1", params![doc_id])
-                    .map_err(|x| x.to_string())?;
-                conn.execute("DELETE FROM docs WHERE id = ?1", params![doc_id])
-                    .map_err(|x| x.to_string())?;
-                Ok(())
-            });
+            let _ = with_db(&app, |conn| drop_doc(conn, doc_id));
             e
         };
         for (i, batch) in chunks.chunks(8).enumerate() {
+            if stopped() {
+                return Err(fail(STOPPED.into()));
+            }
             crumb.update(&format!(
                 "{name}: embedding chunk {}/{total}",
                 (i * 8 + batch.len()).min(total)
@@ -1458,18 +1603,9 @@ pub async fn rag_add_document(
             let done = ((i * 8 + batch.len()) as f32 / total as f32).min(1.0);
             let _ = on_progress.send(RagProgress { phase: "embed", frac: done });
         }
-        // Every chunk is in: the document is usable, and now says so.
-        with_db(&app, |conn| {
-            conn.execute(
-                "UPDATE docs SET chunks = ?1 WHERE id = ?2",
-                params![total as i64, doc_id],
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(())
-        })
-        .map_err(&fail)?;
+        with_db(&app, |conn| finish_doc(conn, doc_id, total, &mark)).map_err(&fail)?;
         let _ = on_progress.send(RagProgress { phase: "done", frac: 1.0 });
-        Ok(())
+        Ok(true)
     })
     .await
     .map_err(|e| trf!("索引任务异常:{e}", "indexing task panicked: {e}"))?
@@ -1566,7 +1702,7 @@ pub struct RagDoc {
 pub fn rag_list_documents(app: tauri::AppHandle) -> Result<Vec<RagDoc>, String> {
     with_db(&app, |conn| {
         let mut stmt = conn
-            .prepare("SELECT id, name, chunks, enabled FROM docs ORDER BY created_at DESC")
+            .prepare("SELECT id, name, chunks, enabled FROM docs WHERE chunks > 0 ORDER BY created_at DESC, id DESC")
             .map_err(|e| e.to_string())?;
         let docs = stmt
             .query_map([], |r| {
@@ -1595,7 +1731,7 @@ pub fn rag_corpus(app: tauri::AppHandle, max_chars: Option<usize>) -> Result<Str
             .prepare(
                 "SELECT d.name, c.text
                  FROM chunks c JOIN docs d ON d.id = c.doc_id
-                 WHERE d.enabled = 1
+                 WHERE d.enabled = 1 AND d.chunks > 0
                  ORDER BY c.doc_id, c.seq",
             )
             .map_err(|e| e.to_string())?;
@@ -1645,7 +1781,7 @@ pub fn rag_corpus_docs(
     let cap = max_chars.unwrap_or(16000).clamp(2000, 60000);
     with_db(&app, |conn| {
         let n_docs: i64 = conn
-            .query_row("SELECT COUNT(*) FROM docs WHERE enabled = 1", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM docs WHERE enabled = 1 AND chunks > 0", [], |r| r.get(0))
             .unwrap_or(0);
         if n_docs == 0 {
             return Err(trf!("知识库为空或全部文档已禁用", "knowledge base is empty or all documents are disabled").into());
@@ -1656,7 +1792,7 @@ pub fn rag_corpus_docs(
             .prepare(
                 "SELECT d.name, c.text
                  FROM chunks c JOIN docs d ON d.id = c.doc_id
-                 WHERE d.enabled = 1
+                 WHERE d.enabled = 1 AND d.chunks > 0
                  ORDER BY c.doc_id, c.seq",
             )
             .map_err(|e| e.to_string())?;
@@ -1713,13 +1849,7 @@ pub fn rag_set_doc_enabled(app: tauri::AppHandle, id: i64, enabled: bool) -> Res
 
 #[tauri::command(async)]
 pub fn rag_remove_document(app: tauri::AppHandle, id: i64) -> Result<(), String> {
-    with_db(&app, |conn| {
-        conn.execute("DELETE FROM chunks WHERE doc_id = ?1", params![id])
-            .map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM docs WHERE id = ?1", params![id])
-            .map_err(|e| e.to_string())?;
-        Ok(())
-    })
+    with_db(&app, |conn| drop_doc(conn, id))
 }
 
 /// Empty the whole knowledge base — drop every document and its chunks. The
@@ -1748,10 +1878,10 @@ pub fn rag_status(app: tauri::AppHandle) -> Result<RagStatus, String> {
     let model_ready = embed_model_path(&app).map(|p| p.exists()).unwrap_or(false);
     let (docs, chunks) = with_db(&app, |conn| {
         let docs: i64 = conn
-            .query_row("SELECT COUNT(*) FROM docs", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM docs WHERE chunks > 0", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         let chunks: i64 = conn
-            .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))
+            .query_row("SELECT COALESCE(SUM(chunks), 0) FROM docs", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
         Ok((docs, chunks))
     })?;
@@ -1946,6 +2076,81 @@ mod tests {
         assert_eq!(orphans, 0, "their chunks go with them");
         // Idempotent: a second open finds nothing left to repair.
         assert_eq!(super::repair_incomplete_docs(&conn), 0);
+    }
+
+    fn kb() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE docs(id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT, chunks INTEGER NOT NULL DEFAULT 0,
+               created_at INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, mark TEXT);
+             CREATE TABLE chunks(id INTEGER PRIMARY KEY, doc_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+               text TEXT NOT NULL, embedding BLOB NOT NULL);",
+        )
+        .unwrap();
+        conn
+    }
+    fn take_in(conn: &rusqlite::Connection, path: &str, name: &str, texts: &[&str], mark: &str) -> i64 {
+        let id = super::begin_doc(conn, name, path).unwrap();
+        for (i, t) in texts.iter().enumerate() {
+            conn.execute("INSERT INTO chunks(doc_id, seq, text, embedding) VALUES(?1, ?2, ?3, x'')", rusqlite::params![id, i as i64, t])
+                .unwrap();
+        }
+        super::finish_doc(conn, id, texts.len(), mark).unwrap();
+        id
+    }
+    fn listed(conn: &rusqlite::Connection) -> Vec<(String, i64, i64, i64)> {
+        conn.prepare("SELECT name, chunks, enabled, (SELECT COUNT(*) FROM chunks WHERE doc_id = docs.id) FROM docs ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .flatten()
+            .collect()
+    }
+
+    /// Read again, a document stays in use until the new copy is whole, keeps
+    /// its tick, and a copy that did not come to its end leaves it as it was.
+    #[test]
+    fn a_document_read_again_is_there_all_the_while() {
+        let conn = kb();
+        take_in(&conn, "/p/a.md", "a.md", &["one", "two"], "m1");
+        conn.execute("UPDATE docs SET enabled = 0", []).unwrap();
+        let half = super::begin_doc(&conn, "a.md", "/p/a.md").unwrap();
+        assert_eq!(listed(&conn)[0], ("a.md".into(), 2, 0, 2));
+        super::drop_doc(&conn, half).unwrap();
+        assert_eq!(listed(&conn), [("a.md".into(), 2, 0, 2)]);
+        take_in(&conn, "/p/a.md", "a.md", &["three"], "m2");
+        assert_eq!(listed(&conn), [("a.md".into(), 1, 0, 1)]);
+        // And the same file, come with its folder, is not there twice.
+        take_in(&conn, "/p/a.md", "p/a.md", &["three"], "m2");
+        assert_eq!(listed(&conn), [("p/a.md".into(), 1, 0, 1)]);
+        assert!(super::is_unchanged(&conn, "/p/a.md", "p/a.md", "m2"));
+        assert!(!super::is_unchanged(&conn, "/p/a.md", "p/a.md", "m3"));
+        assert!(!super::is_unchanged(&conn, "/p/a.md", "a.md", "m2"));
+        // Picked by itself after that, it keeps the name its folder gave it.
+        assert_eq!(super::doc_name(&conn, "/p/a.md", "a.md", true), "p/a.md");
+    }
+
+    /// The README of a second project took the place of the first's.
+    #[test]
+    fn two_files_of_one_name_are_two_documents() {
+        let conn = kb();
+        let one = temp_file("README.md", b"one");
+        let two = temp_file("README.md", b"two");
+        let (one, two) = (one.to_str().unwrap(), two.to_str().unwrap());
+        take_in(&conn, one, "README.md", &["one"], "m");
+        let name = super::doc_name(&conn, two, "README.md", true);
+        let folder = std::path::Path::new(two).parent().unwrap().file_name().unwrap().to_str().unwrap();
+        assert_eq!(name, format!("{folder}/README.md"));
+        take_in(&conn, two, &name, &["two"], "m");
+        assert_eq!(listed(&conn).len(), 2);
+        assert_eq!(super::doc_name(&conn, two, "README.md", true), name);
+        // A file that was moved is the same document still.
+        std::fs::remove_file(one).unwrap();
+        assert_eq!(super::doc_name(&conn, "/elsewhere/README.md", "README.md", true), "README.md");
+        let m = super::mark_of(two, false).unwrap();
+        assert_ne!(super::mark_of(two, true).unwrap(), m);
+        std::fs::write(two, b"three").unwrap();
+        assert_ne!(super::mark_of(two, false).unwrap(), m);
     }
 
     /// A parser that asserts must reach the caller as an error, never as a

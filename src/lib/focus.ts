@@ -4,7 +4,7 @@
 // message box behind, what was typed over the settings went into it unseen,
 // and Enter sent it. And a conversation opened, or the app, is ready to be
 // typed in: nothing had the keyboard until the box was clicked.
-import { createContext, type RefObject, useContext, useLayoutEffect, useRef } from "react";
+import { createContext, type RefObject, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 /** Whether what is drawn here is on its way out (see Exit). */
 export const Leaving = createContext(false);
@@ -130,6 +130,36 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, open = true):
   });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => giveBack, []);
+}
+
+/** What Esc closes, the last one first. */
+const escs: { close: () => void }[] = [];
+const onEsc = (e: KeyboardEvent): void => {
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  escs[escs.length - 1]?.close();
+};
+
+/** Whether something on screen is closed by Esc, before it stops a reply. */
+export const escTaken = (): boolean => escs.length > 0;
+
+/** Esc closes this while it is `open`, and only this: a window, a menu or a
+ *  panel over the page. Half of them had an Esc each and half had none, and
+ *  one over another closed with it. */
+export function useEsc(close: () => void, open = true): void {
+  const latest = useRef(close);
+  latest.current = close;
+  const here = open && !useContext(Leaving);
+  useEffect(() => {
+    if (!here) return;
+    const me = { close: () => latest.current() };
+    if (!escs.length) window.addEventListener("keydown", onEsc);
+    escs.push(me);
+    return () => {
+      escs.splice(escs.indexOf(me), 1);
+      if (!escs.length) window.removeEventListener("keydown", onEsc);
+    };
+  }, [here]);
 }
 
 /** How long a question is on screen, and the keys at rest, before a key

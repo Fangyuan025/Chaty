@@ -8,7 +8,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { attachmentName, pastedFile } from "./lib/paste";
 import { liveRate } from "./lib/liveRate";
 import { useMedia } from "./lib/useMedia";
-import { keepComposer, noteTyping, toComposer } from "./lib/focus";
+import { escTaken, keepComposer, noteTyping, toComposer, useEsc } from "./lib/focus";
 import { ConvOutline, type OutlineItem } from "./components/ConvOutline";
 import { SUGGEST_KIND_KEY, drawSuggestions } from "./lib/suggestions";
 import VersionNav from "./components/VersionNav";
@@ -1508,7 +1508,7 @@ export default function App() {
         const t = e.target as HTMLElement | null;
         const field = t?.closest?.("input, textarea, select, [contenteditable]");
         if (field && !field.closest(".input-row")) return;
-        if (document.querySelector(OVERLAYS)) return;
+        if (escTaken() || document.querySelector(OVERLAYS)) return;
         e.preventDefault();
         s.stop();
       }
@@ -1579,6 +1579,9 @@ export default function App() {
     return () => window.removeEventListener("mousedown", close);
   }, [showModelMenu]);
 
+  useEsc(() => setShowModelMenu(false), showModelMenu);
+  useEsc(() => setShowToolsMenu(false), showToolsMenu);
+  useEsc(() => setShowExport(false), showExport);
   // Close the tools menu when clicking outside it.
   useEffect(() => {
     if (!showToolsMenu) return;
@@ -4272,10 +4275,22 @@ ${pdf ? ready : ""}
       images: m.images?.length ?? 0,
     }));
 
+  /** Answer from the knowledge base, or not. With nothing in it yet it is
+   *  opened: from the palette it was turned on all the same, and had no word
+   *  to say to any question. */
+  function toggleKb() {
+    if (ragEnabled) return setRagEnabled(false);
+    const open = () => {
+      setShowToolsMenu(false);
+      setShowKb(true);
+    };
+    ragStatus().then((st) => (st.modelReady && st.docs > 0 ? setRagEnabled(true) : open()), open);
+  }
+
   // Command-palette actions: static commands + load-model + jump-to-conversation.
   // The image studio keeps only what applies to it (no chat/code mode, no
   // knowledge base, web search or voice), and jumps to generations instead.
-  const chatOnly = new Set(["mode", "live", "kb", "web"]);
+  const chatOnly = new Set(["mode", "live", "kb", "kb-open", "web"]);
   const commands: Command[] = [
     // Code mode's "New" is a new Code session: a new chat behind it changed
     // nothing that could be seen.
@@ -4321,8 +4336,9 @@ ${pdf ? ready : ""}
       id: "kb", icon: "book", group: "action" as const,
       label: ragEnabled ? t("cmdkKbOff") : t("cmdkKbOn"),
       keywords: "knowledge base rag 知识库",
-      run: () => setRagEnabled((v) => !v),
+      run: toggleKb,
     },
+    { id: "kb-open", icon: "book", group: "action" as const, label: t("kbTitle"), keywords: "knowledge base documents 知识库 文档 管理", run: () => setShowKb(true) },
     {
       id: "web", icon: "globe", group: "action" as const,
       label: webEnabled ? t("cmdkWebOff") : t("cmdkWebOn"),
@@ -5143,23 +5159,7 @@ ${pdf ? ready : ""}
                       <div className="tool-submenu">
                         <button
                           className={`tool-item ${ragEnabled ? "on" : ""}`}
-                          onClick={() => {
-                            const next = !ragEnabled;
-                            if (next) {
-                              ragStatus()
-                                .then((st) => {
-                                  if (!st.modelReady || st.docs === 0) {
-                                    setShowToolsMenu(false);
-                                    setShowKb(true);
-                                  } else {
-                                    setRagEnabled(true);
-                                  }
-                                })
-                                .catch(() => setShowKb(true));
-                            } else {
-                              setRagEnabled(false);
-                            }
-                          }}
+                          onClick={toggleKb}
                         >
                           <span className="ti-label">{t("toolKb")}</span>
                           <span className="ti-check">{ragEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
@@ -6050,6 +6050,7 @@ ${pdf ? ready : ""}
           captionImages={settings.kbCaptionImages}
           dropRef={kbDropRef}
           held={codeHeldPanel}
+          loading={!!loadingModel}
           onClose={() => setShowKb(false)}
           onPodcast={() => {
             setShowKb(false);

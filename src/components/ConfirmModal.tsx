@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { useExitTransition } from "../lib/useExit";
-import { useDialogFocus } from "../lib/focus";
+import { useDialogFocus, useEsc } from "../lib/focus";
 
 export interface ConfirmOptions {
   message: string;
@@ -71,6 +71,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const { mounted, closing } = useExitTransition(opts != null);
   const box = useRef<HTMLDivElement>(null);
   useDialogFocus(box, opts != null && mounted);
+  useEsc(() => close(null), opts != null);
   const lastOpts = useRef<ConfirmOptions | null>(null);
   if (opts) lastOpts.current = opts;
   const shown = opts ?? lastOpts.current;
@@ -78,8 +79,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!opts) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") close(null);
-      else if (e.key === "Enter") {
+      if (e.key === "Enter") {
         e.preventDefault();
         // Held down, it is the Enter that asked, on the button too.
         if (e.repeat) return;

@@ -32,6 +32,8 @@ pub struct AppState {
     /// Stops the engine reading ahead (`commands::prime_opening`), while it
     /// does: anything else asked of it goes first.
     prime: Mutex<Option<Arc<AtomicBool>>>,
+    /// When the engine was last asked for by something that is waited for.
+    asked: Mutex<Option<std::time::Instant>>,
 }
 
 /// A generation in progress, held by the app rather than by a page.
@@ -55,12 +57,25 @@ impl AppState {
     /// Whoever asks for it is about to use it: what it was reading ahead stops.
     pub async fn backend(&self) -> Option<Arc<dyn InferenceBackend>> {
         self.stop_reading_ahead();
+        if let Ok(mut at) = self.asked.lock() {
+            *at = Some(std::time::Instant::now());
+        }
         self.engine.read().await.clone()
+    }
+
+    /// Whether nobody waits for the engine: no turn under way, and nothing
+    /// asked of it for a moment. Between two steps of a Code turn, or a reply
+    /// and its title, it is only quiet for so long.
+    pub fn quiet(&self) -> bool {
+        const MOMENT: std::time::Duration = std::time::Duration::from_secs(3);
+        self.live.lock().map(|l| l.is_none()).unwrap_or(true)
+            && self.asked.lock().map(|at| at.is_none_or(|at| at.elapsed() >= MOMENT)).unwrap_or(true)
     }
 
     /// The engine, to read ahead with, and what stops it.
     pub async fn read_ahead(&self) -> Option<(Arc<dyn InferenceBackend>, Arc<AtomicBool>)> {
-        let backend = self.backend().await?;
+        self.stop_reading_ahead();
+        let backend = self.engine.read().await.clone()?;
         let stop = Arc::new(AtomicBool::new(false));
         *self.prime.lock().ok()? = Some(stop.clone());
         Some((backend, stop))

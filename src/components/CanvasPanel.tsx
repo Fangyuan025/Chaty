@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useDialogFocus } from "../lib/focus";
+import { useDialogFocus, useEsc } from "../lib/focus";
 import { imeEnter } from "../lib/ime";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
@@ -781,15 +781,7 @@ export function CanvasPanel({
     frameRef.current?.contentWindow?.postMessage({ __chatyCvSetSel: selected.map(String) }, "*");
   }, [selected, srcDoc, reloadNonce]);
 
-  // Esc closes the studio.
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  useEsc(onClose, open);
 
   if (!open || !current) return null;
 

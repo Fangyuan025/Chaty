@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "../lib/modKey";
 import { imeEnter } from "../lib/ime";
-import { answers, dialogOpen, givesBack, toComposer } from "../lib/focus";
+import { answers, dialogOpen, givesBack, toComposer, escTaken } from "../lib/focus";
 import { createPortal, flushSync } from "react-dom";
 import { RECENCY_LABEL, recencyGroups } from "../lib/recency";
 import { ImagePreview } from "./ImagePreview";
@@ -1573,7 +1573,7 @@ export function CodeMode({
   useEffect(() => {
     if (!active || !asked || (running && runSid !== null && runSid !== sid)) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229 || dialogOpen()) return;
+      if (e.isComposing || e.keyCode === 229 || dialogOpen() || (e.key === "Escape" && escTaken())) return;
       const digit = /^[1-9]$/.test(e.key);
       if (e.key !== "Enter" && e.key !== "Escape" && !digit) return;
       const at = e.target as HTMLElement | null;
@@ -1625,7 +1625,12 @@ export function CodeMode({
   useEffect(() => {
     if (!active || asked || !running || (runSid !== null && runSid !== sid)) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") stop();
+      // Esc closes what is open over the session, and a search has its own:
+      // the settings closed with it, and the turn behind them was stopped too.
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || escTaken() || dialogOpen()) return;
+      const field = (e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]");
+      if (field && !field.matches("[data-composer]")) return;
+      stop();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

@@ -137,7 +137,7 @@ import {
   type LiveView,
 } from "./liveCall";
 import { countdown, ticking, tooLongNote, waitedNote, waitFor, watchPage } from "./pageWait";
-import { askedWithABlank, askedWithABlankNote, type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, triedNote, urlTakenForFile } from "./failedCommand";
+import { sameTextNote, scriptOf, askedWithABlank, askedWithABlankNote, type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, triedNote, urlTakenForFile } from "./failedCommand";
 import { exampleArgs, notTwice, printsOnly, readsPageSource, toolInShell, toolMeant } from "./shellTool";
 import { platform } from "@tauri-apps/plugin-os";
 
@@ -2828,7 +2828,8 @@ async function execTool(
   /** Present when a `sudo` command was approved and the user entered a
    *  password — piped to `sudo -S` on stdin by the backend. */
   sudoPassword?: string,
-): Promise<{ result: string; diff?: ToolStep["diff"]; failed?: boolean; ended?: number }> {
+  /** `unchanged`: a file written as it already was. */
+): Promise<{ result: string; diff?: ToolStep["diff"]; failed?: boolean; ended?: number; unchanged?: boolean }> {
   const a = call.args;
   switch (call.name) {
     case "read_file": {
@@ -2975,7 +2976,7 @@ async function execTool(
       // edit_file cost more than it saved: measured, it mostly derailed the
       // model into a round of failed edits for a file it had already written.
       const result = await agentWriteFile(path, after);
-      return { result, diff: { path, before, after } };
+      return { result, diff: { path, before, after }, unchanged: before !== "" && before === after };
     }
     // One edit tool: a single replacement (old_string/new_string) OR several
     // at once (edits array) — both applied atomically. `multi_edit` is kept as
@@ -6759,8 +6760,10 @@ export async function runAgentTurn(
             const siteText = site ? await read(site.path) : "";
             const code = site ? (siteText.split("\n")[site.line - 1] ?? "") : "";
             // What is wrong, where the error itself is enough to tell.
+            const script = scriptOf(cmd);
             const plainly =
-              optionTakenForFile(cmd, output, lang === "zh") ??
+              (optionTakenForFile(cmd, output, lang === "zh") &&
+                optionTakenForFile(cmd, output, lang === "zh", script ? await read(script) : "")) ??
               urlTakenForFile(output, lang === "zh") ??
               (site ? outOfScopeNote(output, site.line, siteText, lang === "zh") : null);
             let same = 0;
@@ -6791,7 +6794,12 @@ export async function runAgentTurn(
         }
         if (["edit_file", "edit_lines", "multi_edit", "write_file"].includes(call.name)) {
           const p = asStr(call.args?.path);
-          if (p && !resultText.startsWith("ERROR")) {
+          if (p && out.unchanged) {
+            // Written again as it was: not an edit, and to be told so, where
+            // "written, 1010 bytes" was read as the change being in.
+            resultText = sameTextNote(p, tried.failedNow(), lang === "zh");
+            out = { ...out, result: resultText };
+          } else if (p && !resultText.startsWith("ERROR")) {
             editsMade++;
             editedFiles.add(p);
             const failedThen = tried.edited(normPath(p, workspace), await agentReadFileRaw(p).then((t) => String(t ?? ""), () => ""));

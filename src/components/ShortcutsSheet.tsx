@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { useDialogFocus } from "../lib/focus";
+import { useRef } from "react";
+import { useDialogFocus, useEsc } from "../lib/focus";
 import { createPortal } from "react-dom";
 import { useI18n, type TKey } from "../lib/i18n";
 import { Icon } from "./Icon";
@@ -13,17 +13,7 @@ export function ShortcutsSheet({ mac, onClose }: { mac: boolean; onClose: () => 
   const mod = mac ? "⌘" : "Ctrl";
   const shift = mac ? "⇧" : "Shift";
   const alt = mac ? "⌥" : "Alt";
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose]);
+  useEsc(onClose);
   const groups: { title: TKey; rows: [string[], TKey][] }[] = [
     {
       title: "skGeneral",

@@ -130,13 +130,8 @@ export function printedAt(
  *  and where. An option added to a script that reads its first argument as a
  *  file ends so, and chaty-qwen3.5-4b, which saw as much, rewrote the lines
  *  around it twenty times over. Null for any other failure. */
-export function optionTakenForFile(command: string, output: string, zh: boolean): string | null {
-  const words = (command.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
-  const script = words.findIndex(
-    (w, i) =>
-      /\.(?:[mc]?[jt]sx?|py|rb|pl|php|sh)$/i.test(w) &&
-      (/^\.{0,2}\//.test(w) || words.slice(0, i).some((p) => /^(?:.*\/)?(?:node|bun|deno|tsx|ts-node|python[\d.]*|ruby|perl|php|bash|sh|zsh)$/.test(p))),
-  );
+export function optionTakenForFile(command: string, output: string, zh: boolean, text = ""): string | null {
+  const [words, script] = scriptIn(command);
   if (script < 0) return null;
   const rest = words.slice(script + 1);
   const end = rest.findIndex((w) => /^(?:[|&;<>]|\d?>)/.test(w));
@@ -151,7 +146,7 @@ export function optionTakenForFile(command: string, output: string, zh: boolean)
     if (isOption(w)) return missing.some((l) => new RegExp(`(?:^|[\\s'"\`/\\\\::(「])${esc(w)}(?:$|[\\s'"\`),,。」])`).test(l));
     // A number is a file's name only where it was an option's.
     if (!isNumber(w) || i === 0 || !isOption(args[i - 1])) return false;
-    return missing.some((l) => new RegExp(`['"\`/\\\\「]${esc(w)}['"\`」]|[\\s::]${esc(w)}\\s*$`).test(l));
+    return missing.some((l) => new RegExp(`['"\`/\\\\「]${esc(w)}['"\`」]|[\\s::/\\\\]${esc(w)}\\s*$`).test(l));
   });
   if (taken === undefined) return null;
   const python = words.slice(0, script).some((w) => /python/.test(w)) || /\.py$/i.test(words[script]);
@@ -167,7 +162,14 @@ export function optionTakenForFile(command: string, output: string, zh: boolean)
   const valued = !isOption(taken) || (!taken.includes("=") && isNumber(args[at + 1]));
   const after = zh ? "要放在拿走选项之后;… 换成默认的文件名" : "after the option is out, not before; … is the default name";
   const how = taken.includes("=")
-    ? ""
+    ? js
+      ? [
+          "const args = process.argv.slice(2);",
+          `const at = args.findIndex((a) => a === "${option}" || a.startsWith("${option}="));`,
+          `const value = at < 0 ? undefined : args[at].includes("=") ? args.splice(at, 1)[0].split("=")[1] : args.splice(at, 2)[1];`,
+          `const file = args[0] || "…"; // ${after}`,
+        ].join("\n    ")
+      : ""
     : js
       ? [
           "const args = process.argv.slice(2);",
@@ -184,10 +186,57 @@ export function optionTakenForFile(command: string, output: string, zh: boolean)
             `file = args[0] if args else "…"  # ${after}`,
           ].join("\n    ")
         : "";
-  const shown = how ? (zh ? `\n照这样写,替换掉原来取参数和取文件名的几行:\n    ${how}` : `\nWrite it like this, in place of the lines that read the arguments and the file's name now:\n    ${how}`) : "";
+  // Its own lines, by number: chaty-qwen3.5-4b wrote the whole file anew five
+  // times, the one line it had to change as it was each time.
+  const now = argumentLines(text).map(([n, l]) => `    ${words[script]}:${n}  ${l}`).join("\n");
+  const own = now ? (zh ? `\n文件里现在是这几行:\n${now}` : `\nIn the file now:\n${now}`) : "";
+  const shown =
+    own +
+    (how
+      ? zh
+        ? `\n${now ? "用 edit_file 把它们换成这样" : "照这样写,替换掉原来取参数和取文件名的几行"}:\n    ${how}`
+        : `\n${now ? "Put this in their place with edit_file" : "Write it like this, in place of the lines that read the arguments and the file's name now"}:\n    ${how}`
+      : "");
   return (zh
     ? `[提示] 报错里的 ${taken} 不是文件,是命令里的选项:${given}。取文件名的那一行把它当成了文件名。先把选项${valued ? "和它的值(两个单独的参数)" : ""}从参数里拿走,剩下的第一个才是文件名;${file ? `这条命令里是 ${file}。` : "这条命令没有写文件名,该用默认的那个。"}`
     : `[note] ${taken} in the error is no file but one of the command's options: ${given}. The line that gets the file's name took it for one. Take the option${valued ? " and its value, which are two arguments," : ""} out of the arguments first; the first of what is left is the file's name${file ? `, here ${file}.` : ". This command names no file, so the default is the one to use."}`) + shown;
+}
+
+/** The words of a command, and which of them is the script it runs (-1). */
+function scriptIn(command: string): [string[], number] {
+  const words = (command.match(/"[^"]*"|'[^']*'|[^\s"']+/g) ?? []).map((w) => w.replace(/^(["'])(.*)\1$/, "$2"));
+  return [
+    words,
+    words.findIndex(
+      (w, i) =>
+        /\.(?:[mc]?[jt]sx?|py|rb|pl|php|sh)$/i.test(w) &&
+        (/^\.{0,2}\//.test(w) || words.slice(0, i).some((p) => /^(?:.*\/)?(?:node|bun|deno|tsx|ts-node|python[\d.]*|ruby|perl|php|bash|sh|zsh)$/.test(p))),
+    ),
+  ];
+}
+
+/** The script a command runs, as it writes it. */
+export function scriptOf(command: string): string | null {
+  const [words, at] = scriptIn(command);
+  return words[at] ?? null;
+}
+
+/** The lines of a script that take its arguments up, at most six. */
+function argumentLines(text: string): [number, string][] {
+  return text
+    .split("\n")
+    .map((l, i): [number, string] => [i + 1, l.trim().slice(0, 160)])
+    .filter(([, l]) => /\b(?:process\.argv|sys\.argv|argv|ARGV|\w*[aA]rgs)\b/.test(l) && !/^(?:\/\/|#|\*|import\b)|console\.|print\(/.test(l))
+    .slice(0, 6);
+}
+
+/** For a file written again as it already was: nothing has changed, and what
+ *  failed on it fails still. */
+export function sameTextNote(path: string, failed: string | null, zh: boolean): string {
+  const c = failed && failed.length > 160 ? `${failed.slice(0, 160)}…` : failed;
+  return zh
+    ? `这次写的内容和 ${path} 里原来的一字不差,文件没有任何变化。${c ? `\`${c}\` 在这份代码上是失败的,再跑一遍还是一样。找到真正要改的那几行,用 edit_file 只改它们。` : "不用再写,做下一步。"}`
+    : `What was written is what ${path} already held, letter for letter: nothing has changed. ${c ? `\`${c}\` failed on this very code, and will again. Find the lines that have to change and change only those, with edit_file.` : "No need to write it again; do the next thing."}`;
 }
 
 /** An option the user wrote with a blank after it (`--top N`), tried with an
@@ -338,6 +387,11 @@ export class TriedTexts {
     this.now.set(path, mark(text));
     this.at = [...this.now].sort(([a], [b]) => (a < b ? -1 : 1)).map((e) => e.join(":")).join("|");
     return this.at === before ? null : (this.failedOn.get(this.at) ?? null);
+  }
+
+  /** What failed on the files as they are, if anything did. */
+  failedNow(): string | null {
+    return this.failedOn.get(this.at) ?? null;
   }
 
   /** `command` failed, or worked, on the files as they are. */

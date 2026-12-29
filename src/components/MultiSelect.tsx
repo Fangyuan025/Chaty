@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEsc } from "../lib/focus";
+import { useCallback, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
 
@@ -51,14 +52,7 @@ export function useMultiSelect() {
     });
   }, []);
 
-  useEffect(() => {
-    if (!selecting) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") exit();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [selecting, exit]);
+  useEsc(exit, selecting);
 
   return {
     selecting,

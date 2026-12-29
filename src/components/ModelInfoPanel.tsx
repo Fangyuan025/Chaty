@@ -1,3 +1,4 @@
+import { useEsc } from "../lib/focus";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
 import type { ModelInfo } from "../lib/ipc";
@@ -13,6 +14,7 @@ export function ModelInfoPanel({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  useEsc(onClose);
 
   const cap = (on: boolean) =>
     on ? <span className="mi-cap on"><Icon name="check" size={12} strokeWidth={2.4} /></span> : <span className="mi-cap off">—</span>;

@@ -1,3 +1,4 @@
+import { useEsc } from "../lib/focus";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { MOD } from "../lib/modKey";
 import { open as openDialog } from "../lib/dialog";
@@ -78,14 +79,12 @@ function Pop({ open, onClose, children, className }: { open: boolean; onClose: (
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.parentElement?.contains(e.target as Node)) onClose();
     };
-    const esc = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", esc);
     return () => {
       window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", esc);
     };
   }, [open, onClose]);
+  useEsc(onClose, open);
   if (!open) return null;
   return (
     <div ref={ref} className={`is-pop ${className ?? ""}`}>

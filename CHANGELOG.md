@@ -34,6 +34,10 @@
   one that ended your message, or a word in Chinese input, as the question
   came up also answered it. A key now answers a question that has been on
   screen a moment, with nothing being typed.
+- **Esc closes what is on top, and only that.** The model store, the knowledge
+  base, the podcast, the menus under the message box and half a dozen more had
+  no Esc. And in Code, the Esc that closed the settings stopped the turn that
+  was running behind them.
 - **Tab stays in the dialog that is open**, where it went on into the page
   behind. And with Cancel reached by Tab, Enter cancels: a deletion was gone
   through with.
@@ -64,6 +68,22 @@
 - **Stop is at once**, also while nothing arrives, and leaves nothing behind;
   the parts of a split model stayed on the disk, and in the model list. An MLX
   model downloaded again stays usable until the new copy is whole.
+
+### The knowledge base, while you do something else
+
+- **It goes on out of sight, and says so when you look.** Close the window
+  while a folder is read and open it again: how far it is, and a button to stop
+  it, where it showed nothing and would have set about the folder a second time.
+- **What could not be read is named**, with the reason. A folder's were passed
+  over without a word, and of several files only the last one's reason stayed.
+- **Your message goes first.** A page of a scan takes the model half a minute,
+  and a message sent meanwhile waited for it. The page is read after your
+  answer now, and documents can be added while Code is at work.
+- **A folder brought in again** takes in only what has changed since. A
+  document read again stays in use until the new reading is whole, and keeps
+  its tick.
+- **Two files of the same name are two documents.** The README of a second
+  project took the place of the first's.
 
 ### Code gets to the end of a job
 
@@ -102,6 +122,9 @@ Most of all with small models, which this version was tried on.
   open a file called `--top`, and a small model that saw as much still turned
   the code over twenty times. It is told what each argument is and how to take
   the option out. And where you wrote `--top N`, `--top=3` alone will not do.
+- **A file written again as it was** is said to be just that, with the command
+  that still fails on it. "Written, 1010 bytes" was taken for a change, five
+  times in a row.
 - **What an answer tells you to type has been typed.** Where a change is too
   small for a check of its own but the answer gives a command to run, that
   command is run first. Qwen3.5 9B had ended with one that no longer worked.

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useDialogFocus } from "../lib/focus";
+import { useDialogFocus, useEsc } from "../lib/focus";
 import { createPortal } from "react-dom";
 import { platform } from "@tauri-apps/plugin-os";
 import { useI18n } from "../lib/i18n";
@@ -82,6 +82,7 @@ export function SetupModal({
   const { t, lang } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   useDialogFocus(box);
+  useEsc(onClose);
   const [hw, setHw] = useState<HardwareInfo | null>(null);
   const [mac] = useState(() => {
     try {

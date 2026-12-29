@@ -1,3 +1,4 @@
+import { useEsc } from "../lib/focus";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { etaSeconds as dlEta, fmtTime, type EtaSample } from "../lib/eta";
@@ -36,6 +37,7 @@ export function MusicComponentsModal({
   const [probe, setProbe] = useState<MusicProbe | null>(null);
   const [error, setError] = useState("");
   const [active, setActive] = useState(false);
+  useEsc(active ? () => {} : onClose);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [waiting, setWaiting] = useState(false);
   const [eta, setEta] = useState<number | null>(null);

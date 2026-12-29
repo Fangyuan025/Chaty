@@ -1,3 +1,4 @@
+import { useEsc } from "../lib/focus";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "../lib/i18n";
 import { copyToClipboard, readFromClipboard } from "../lib/clipboard";
@@ -41,6 +42,7 @@ export function ContextMenu() {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
 
+  useEsc(() => setMenu(null), !!menu);
   useEffect(() => {
     const onCtx = (e: MouseEvent) => {
       e.preventDefault();
@@ -115,20 +117,15 @@ export function ContextMenu() {
     };
 
     const dismiss = () => setMenu(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(null);
-    };
     window.addEventListener("contextmenu", onCtx);
     window.addEventListener("mousedown", dismiss);
     window.addEventListener("blur", dismiss);
     window.addEventListener("resize", dismiss);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("contextmenu", onCtx);
       window.removeEventListener("mousedown", dismiss);
       window.removeEventListener("blur", dismiss);
       window.removeEventListener("resize", dismiss);
-      window.removeEventListener("keydown", onKey);
     };
   }, [t]);
 

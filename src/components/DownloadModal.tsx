@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useDialogFocus } from "../lib/focus";
+import { useDialogFocus, useEsc } from "../lib/focus";
 import { dlCancel, dlDismiss, useDownloads, type DlTask } from "../lib/downloads";
 import { runStoreDownload, storeInstalled, storeNeedBytes, storeTaskId } from "../lib/storeDownload";
 import { Exit } from "./Exit";
@@ -153,6 +153,7 @@ export function DownloadModal({
   const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   useDialogFocus(box);
+  useEsc(onClose);
   // -- browse state --
   const [query, setQuery] = useState("");
   const [format, setFormat] = useState<"gguf" | "mlx">("gguf");

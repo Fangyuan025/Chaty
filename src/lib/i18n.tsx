@@ -1272,6 +1272,12 @@ export const T = {
   },
   kbRemove: { zh: "移除", en: "Remove", pt: "Remover" },
   kbIndexing: { zh: "索引中", en: "Indexing", pt: "Indexando" },
+  kbWaiting: { zh: "等模型回答完再看图", en: "Waiting for the model to finish its answer", pt: "Aguardando o modelo terminar a resposta" },
+  kbStop: { zh: "停止索引", en: "Stop indexing", pt: "Parar a indexação" },
+  kbStopping: { zh: "正在停止", en: "Stopping", pt: "Parando" },
+  kbTookIn: { zh: "加入了 {n} 个文件", en: "{n} added", pt: "{n} adicionados" },
+  kbTookSame: { zh: "{n} 个没有变化", en: "{n} unchanged", pt: "{n} sem alterações" },
+  kbTookLeft: { zh: "{n} 个没有加入", en: "{n} not added", pt: "{n} não adicionados" },
   // deep-dive podcast (NotebookLM-style)
   kbPodcast: { zh: "生成深度播客", en: "Generate deep-dive podcast", pt: "Gerar podcast aprofundado" },
   kbReport: { zh: "生成报告", en: "Generate report", pt: "Gerar relatório" },

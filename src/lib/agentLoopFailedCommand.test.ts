@@ -14,7 +14,7 @@ g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
 const { runAgentTurn, bsdSedInPlaceHint, emptyArgvHint, nodeOwnOptionHint } = await import("./agentLoop");
-const { askedWithABlank, namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, urlTakenForFile } = await import("./failedCommand");
+const { sameTextNote, askedWithABlank, namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, urlTakenForFile } = await import("./failedCommand");
 
 type Chan = { onmessage?: (ev: { type: string; [k: string]: unknown }) => void };
 
@@ -123,6 +123,32 @@ describe("a failed command sent again", () => {
     expect(outOfScopeNote("ReferenceError: content is not defined", 11, text, true)).toBeNull();
     expect(outOfScopeNote("ReferenceError: filename is not defined", 8, `${text}\n}`, true)).toBeNull();
     expect(outOfScopeNote("TypeError: filename.x is not a function", 8, text, true)).toBeNull();
+  });
+
+  it("shows the script's own lines, and a way that reads both `--top 3` and `--top=3`", () => {
+    const text = "// args: a file\nconst args = process.argv.slice(2);\nconst filename = args[0] || 'notes.txt';\nconsole.log(args);\n";
+    const told = optionTakenForFile("node count.js --top=3", "Error: ENOENT: no such file or directory, open '/w/--top=3'", false, text)!;
+    expect(told).toContain("count.js:2  const args");
+    expect(told).toContain("count.js:3  const filename");
+    expect(told).not.toMatch(/count\.js:[14]/);
+    const how = told.slice(told.indexOf("const args = process.argv.slice(2);\n    const at")).split("\n").slice(1, 4).join("\n");
+    const run = (argv: string[]) => new Function("args", `${how}\nreturn [value, file];`)(argv);
+    expect(run(["--top=3"])).toEqual(["3", "…"]);
+    expect(run(["--top", "3", "a.txt"])).toEqual(["3", "a.txt"]);
+    expect(run(["a.txt"])).toEqual([undefined, "a.txt"]);
+    // The number, as the last of a path.
+    expect(optionTakenForFile("node count.js --top 2", "错误：无法读取 /private/w/2\n\n[exit 1]", true)).toContain("--top");
+    expect(optionTakenForFile("node count.js 2", "错误：无法读取 /private/w/2", true)).toBeNull();
+  });
+
+  it("knows a file written again as it was", () => {
+    const tried = new TriedTexts();
+    tried.edited("/w/a.js", "one");
+    expect(tried.failedNow()).toBeNull();
+    tried.ran("node a.js", false);
+    expect(tried.failedNow()).toBe("node a.js");
+    expect(sameTextNote("a.js", tried.failedNow(), false)).toContain("`node a.js` failed on this very code");
+    expect(sameTextNote("a.js", null, true)).toContain("一字不差");
   });
 
   it("wants an option tried the way the user wrote it", () => {

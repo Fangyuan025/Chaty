@@ -1,3 +1,4 @@
+import { useEsc } from "../lib/focus";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
@@ -58,13 +59,7 @@ export function BgTasksPanel({
   const running = jobs.filter((j) => j.running);
   const finished = jobs.filter((j) => !j.running);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEsc(onClose);
 
   // Output of every opened job: fetched when it opens, every second while it
   // runs, and once more when it ends (the running set changes then).

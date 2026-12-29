@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useDialogFocus } from "../lib/focus";
+import { useDialogFocus, useEsc } from "../lib/focus";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { imageDataUrl, saveImageAs } from "../lib/ipc";
@@ -46,11 +46,7 @@ export function ImagePreview({
       live = false;
     };
   }, [path]);
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEsc(onClose);
   const save = async () => {
     try {
       const name = path.split(/[/\\]/).pop() || "screenshot.png";

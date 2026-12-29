@@ -1,3 +1,4 @@
+import { useEsc } from "../lib/focus";
 import { useEffect, useState } from "react";
 import { fmtGbFromMb } from "../lib/fmt";
 import { useI18n } from "../lib/i18n";
@@ -19,6 +20,7 @@ export function HardwarePanel({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  useEsc(onClose);
   const [hw, setHw] = useState<HardwareInfo | null>(null);
   const [usage, setUsage] = useState<GpuUsage | null>(null);
 

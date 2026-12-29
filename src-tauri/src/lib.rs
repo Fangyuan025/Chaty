@@ -720,6 +720,7 @@ pub fn run() {
             rag::rag_status,
             rag::rag_download_model,
             rag::rag_add_document,
+            rag::rag_stop_indexing,
             rag::rag_list_supported_files,
             rag::rag_list_documents,
             rag::rag_remove_document,
