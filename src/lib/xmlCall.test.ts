@@ -366,4 +366,16 @@ describe("an argument of one line that is never closed", () => {
     const d = parseXmlToolCall("<function=bash>\n<parameter=command>\necho '<parameter=edits=x'\n</parameter>\n</function>")!;
     expect(d.args).toEqual({ command: "echo '<parameter=edits=x'" });
   });
+  it("ends one half of an edit closed with the other half's name", () => {
+    const head = "<function=edit_file>\n<path>a.js</path>\n<old_string>let a;</old_string>\n";
+    const want = { path: "a.js", old_string: "let a;", new_string: "let a = 1;\nlet b;" };
+    for (const end of ["</old_string>\n</parameter>\n</function>", "</old_string>\n</function>", "</old_string></parameter></function>"])
+      expect(parseXmlToolCall(`${head}<new_string>let a = 1;\nlet b;${end}`)?.args, end).toEqual(want);
+    expect(parseXmlToolCall("<function=edit_file>\n<parameter=path>a.js</parameter>\n<parameter=old_string>let a;</new_string>\n<parameter=new_string>\nlet a = 1;\nlet b;\n</old_string>\n</parameter>\n</function>")?.args).toEqual(want);
+    // Text about such calls is left as it is.
+    const doc = "Write <old_string>x</old_string>\nthen </old_string> again.";
+    expect(parseXmlToolCall(`${head}<new_string>${doc}</new_string>\n</function>`)?.args.new_string).toBe(doc);
+    const say = 'const end = "</old_string>";\ncall(end);';
+    expect(parseXmlToolCall(`${head}<new_string>${say}</new_string>\n</function>`)?.args.new_string).toBe(say);
+  });
 });

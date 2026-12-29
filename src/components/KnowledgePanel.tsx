@@ -41,7 +41,8 @@ export function KnowledgePanel({
    *  fine, adding to it (pictures are described by the model) waits. */
   held?: string | null;
   onPodcast?: () => void;
-  onReport?: () => void;
+  /** `docs`: which documents the report would be on. */
+  onReport?: (docs: string) => void;
   /** Settings → Chat → describe images inside documents. */
   captionImages?: boolean;
   /** Where the window sends files dropped on it while the panel is open. */
@@ -353,7 +354,7 @@ export function KnowledgePanel({
                 </>
               )}
               {onReport && docs.length > 0 && !indexing && (
-                <button className="setup-dl kb-report" onClick={onReport} disabled={!!held}>
+                <button className="setup-dl kb-report" onClick={() => onReport(docs.filter((d) => d.enabled).map((d) => d.id).join())} disabled={!!held}>
                   <IconResearch size={15} style={{ marginRight: 6 }} /> {t("kbReport")}
                 </button>
               )}

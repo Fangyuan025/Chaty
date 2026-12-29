@@ -98,6 +98,7 @@ import {
   type CallFormat,
 } from "./callFormat";
 import {
+  usageNeverRun,
   wrapupNudge,
   planEcho,
   isWebSourceFile,
@@ -136,7 +137,7 @@ import {
   type LiveView,
 } from "./liveCall";
 import { countdown, ticking, tooLongNote, waitedNote, waitFor, watchPage } from "./pageWait";
-import { type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, plainCommand, printedAt, sameFailure, sameFailureNote } from "./failedCommand";
+import { type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, triedNote, urlTakenForFile } from "./failedCommand";
 import { exampleArgs, notTwice, printsOnly, readsPageSource, toolInShell, toolMeant } from "./shellTool";
 import { platform } from "@tauri-apps/plugin-os";
 
@@ -162,6 +163,32 @@ export function bsdSedInPlaceHint(cmd: string, stderr: string, code: number | nu
   return isZh()
     ? "提示:这台机器的 sed 是 macOS 自带的 BSD 版,-i 后面必须跟一个备份后缀参数:就地修改要写 sed -i '' 's/旧/新/' 文件。改文件内容更稳妥的是直接用 edit_file。"
     : "Note: this machine's sed is macOS's BSD sed, where -i takes a backup suffix as its own argument: edit in place with sed -i '' 's/old/new/' file. To change a file's contents, edit_file is the surer way.";
+}
+
+/** `node -e "…" --top 2`: Node reads what follows as its own options, and says
+ *  only "bad option: --top". A 4B took it for the shell's doing, and sent the
+ *  same thing in other quotes ten times over. */
+export function nodeOwnOptionHint(cmd: string, stderr: string, code: number | null | undefined): string | null {
+  const bad = code ? /^\S*node(?:\.exe)?: bad option: (\S+)/m.exec(stderr)?.[1] : undefined;
+  if (!bad || !/\bnode(?:\.exe)?\s+(?:-\S+\s+)*(?:-e|--eval|-p|--print|-pe)\b/.test(cmd)) return null;
+  return isZh()
+    ? `提示:node 把 ${bad} 当成了它自己的选项。要传给代码的参数,前面单独加一个 --:node -e "…" -- ${bad} …,代码里从 process.argv[1] 开始取。`
+    : `Note: node took ${bad} for an option of its own. Put a -- of its own before the arguments meant for the code: node -e "…" -- ${bad} …; the code finds them from process.argv[1] on.`;
+}
+
+/** `node -e "console.log(process.argv)"`, to see what a script is given: this
+ *  one is given nothing, and a 4B that saw the empty list settled on bash not
+ *  passing arguments on, three times in three. */
+export function emptyArgvHint(cmd: string, code: number | null | undefined): string | null {
+  if (code) return null;
+  const c = plainCommand(cmd, "");
+  const node = /^\S*node(?:\.exe)?\s+(?:-\S+\s+)*(?:-e|--eval|-p|--print|-pe)\s+("(?:[^"\\]|\\.)*"|'[^']*')$/.exec(c)?.[1];
+  const python = /^\S*python[\d.]*\s+-c\s+("(?:[^"\\]|\\.)*"|'[^']*')$/.exec(c)?.[1];
+  if (!node?.includes("process.argv") && !python?.includes("sys.argv")) return null;
+  const how = node ? 'node -e "…" -- --top 3' : 'python3 -c "…" --top 3';
+  return isZh()
+    ? `提示:这条命令没有给代码传参数,所以看不到参数,不是 bash 没有传。要传就写在后面,如 ${how};要看某个脚本实际收到了什么,在那个脚本里打印。`
+    : `Note: this command gives the code no arguments, so there are none to see; it is not that bash keeps them back. Put them after it, as in ${how}; to see what a script is given, print it in that script.`;
 }
 
 export const IS_WINDOWS = (() => {
@@ -1639,7 +1666,7 @@ export function parseXmlToolCall(text: string): ToolCall | null {
     if (!e) break;
     const key = e[2];
     const start = e.index + e[0].length;
-    const end = xmlValueEnd(scaffold, start, key, false);
+    const end = xmlValueEnd(scaffold, start, key, false, whole);
     if (!end) break;
     from = end.at + end.len;
     if (key in args) continue;
@@ -3145,6 +3172,10 @@ async function execTool(
       parts.push(`[exit ${r.code}${r.timedOut ? (isZh() ? " · 超时" : " · timed out") : ""}]`);
       const bsdSed = bsdSedInPlaceHint(cmd, r.stderr ?? "", r.code);
       if (bsdSed) parts.push(bsdSed);
+      const nodeOption = nodeOwnOptionHint(cmd, r.stderr ?? "", r.code);
+      if (nodeOption) parts.push(nodeOption);
+      const noArgv = emptyArgvHint(cmd, r.code);
+      if (noArgv) parts.push(noArgv);
       return { result: parts.join("\n") };
     }
     case "bash_bg": {
@@ -4561,11 +4592,13 @@ export async function runAgentTurn(
    *  missingProgram): told once, and a command that starts one again is
    *  answered without being run. */
   const missingPrograms = new Set<string>();
+  /** The files' texts this turn, and what failed on each. */
+  const tried = new TriedTexts();
   /** Background jobs whose end a result has already told of. */
   const toldEnded = new Set<number>();
   /** How each command last failed, after how many edits, and how many times
    *  over it has failed so with an edit in between. */
-  const failedAs = new Map<string, Failure & { edits: number; same: number }>();
+  const failedAs = new Map<string, (Failure & { edits: number; same: number })[]>();
   let editsMade = 0;
   /** A turn pausing because the model keeps making the same call: its own
    *  few lines on what is done, what stands in the way and what the user can
@@ -5667,6 +5700,7 @@ export async function runAgentTurn(
           const nudge = wrapupNudge(
             {
               pageOnDisk,
+              usage: usageNeverRun(answer, [...codeEditsSinceExec.files]),
               macAppMissingBundle,
               macAppStaleBundle,
               functionalUnverified,
@@ -6707,36 +6741,55 @@ export async function runAgentTurn(
           const cmd = plainCommand(asStr(call.args.command), workspace);
           const output = resultText;
           if (/\[exit (?!0\])-?\d+/.test(output)) {
-            const was = failedAs.get(cmd);
-            failedBefore = was !== undefined;
+            // Every way it has failed so far, the latest last: one that comes
+            // back after another has been there all along.
+            const ways = failedAs.get(cmd) ?? [];
+            failedBefore = ways.length > 0;
             const read = (p: string) => agentReadFileRaw(p).then((t) => String(t ?? ""), () => "");
             let site = failureSite(output, workspace);
-            let code = site ? ((await read(site.path)).split("\n")[site.line - 1] ?? "") : "";
+            const siteText = site ? await read(site.path) : "";
+            const code = site ? (siteText.split("\n")[site.line - 1] ?? "") : "";
+            // What is wrong, where the error itself is enough to tell.
+            const plainly =
+              optionTakenForFile(cmd, output, lang === "zh") ??
+              urlTakenForFile(output, lang === "zh") ??
+              (site ? outOfScopeNote(output, site.line, siteText, lang === "zh") : null);
             let same = 0;
-            if (was && sameFailure(was, { output, code })) {
+            const was = ways.find((w) => sameFailure(w, { output, code }));
+            if (was) {
+              const back = was !== ways[ways.length - 1];
               same = was.same + (editsMade > was.edits ? 1 : 0);
               if (editsMade > was.edits) {
-                const named = code;
+                let said = code;
                 if (!site) {
                   // Reported in the program's own words: the line that says them.
                   const texts = await Promise.all([...editedFiles].slice(-6).map(async (path) => ({ path, text: await read(path) })));
                   const by = printedAt(output, texts);
-                  if (by) [site, code] = [by, by.code];
+                  if (by) [site, said] = [by, by.code];
                 }
-                resultText += `\n\n${sameFailureNote(site, code, lang === "zh", same)}`;
-                out = { ...out, result: resultText };
-                code = named;
+                resultText += `\n\n${sameFailureNote(site, said, lang === "zh", same, back, plainly !== null)}`;
                 if (same >= SAME_FAILURE_LIMIT) stuckOn = { cmd, times: same };
               }
             }
-            failedAs.set(cmd, { output, code, edits: editsMade, same });
-          } else failedAs.delete(cmd);
+            if (plainly) resultText += `\n\n${plainly}`;
+            out = { ...out, result: resultText };
+            failedAs.set(cmd, [...ways.filter((w) => w !== was), { output, code, edits: editsMade, same }]);
+            tried.ran(cmd, false);
+          } else {
+            failedAs.delete(cmd);
+            tried.ran(cmd, true);
+          }
         }
         if (["edit_file", "edit_lines", "multi_edit", "write_file"].includes(call.name)) {
           const p = asStr(call.args?.path);
           if (p && !resultText.startsWith("ERROR")) {
             editsMade++;
             editedFiles.add(p);
+            const failedThen = tried.edited(normPath(p, workspace), await agentReadFileRaw(p).then((t) => String(t ?? ""), () => ""));
+            if (failedThen) {
+              resultText += `\n\n${triedNote(failedThen, lang === "zh")}`;
+              out = { ...out, result: resultText };
+            }
             if (/\.html?$/i.test(p)) {
               htmlEdited = true;
               pageDirs.add(dirOf(normPath(p, workspace)));

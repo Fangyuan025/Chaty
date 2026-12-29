@@ -238,8 +238,26 @@ export function xmlValueEnd(body: string, from: number, key: string, param: bool
     if (bulk ? (whole && next === "") || /^<(?:parameter\s*=|\/function>|\/tool_call>)/.test(next) : next === "" || /^<(?:param(?:eter)?\b|\/function>|\/tool_call>|\/param(?:eter)?>|[A-Za-z_][\w-]*(?:>|\s*=))/.test(next)) break;
     b = body.indexOf(other, b + other.length);
   }
-  if (b !== -1 && (!own || b < own.at)) return { at: b, len: other.length };
-  return own;
+  const end = b !== -1 && (!own || b < own.at) ? { at: b, len: other.length } : own;
+  // One half of an edit closed with the other half's name: a 4B ended its
+  // `<new_string>` with `</old_string>\n</parameter>`, and those words were
+  // written into the file, which no longer parsed; it wrote the file anew.
+  // Not where the value has an opener of that name, or goes on after it.
+  const twin = /^(old|new)(_str(?:ing)?)$/.exec(key);
+  if (twin) {
+    const name = `${twin[1] === "old" ? "new" : "old"}${twin[2]}`;
+    const tag = `</${name}>`;
+    for (let at = body.indexOf(tag, from); at !== -1 && (!end || at < end.at); at = body.indexOf(tag, at + tag.length)) {
+      if (body.slice(from, at).includes(`<${name}>`)) break;
+      const rest = body.slice(at + tag.length);
+      const closer = /^\s*<\/param(?:eter)?>/.exec(rest)?.[0] ?? "";
+      const next = rest.slice(closer.length).trimStart();
+      if ((whole && next === "") || /^<(?:param(?:eter)?\s*=|\/function>|\/tool_call>|(?:old|new)_str(?:ing)?>)/.test(next)) {
+        return { at, len: tag.length + closer.length };
+      }
+    }
+  }
+  return end;
 }
 
 /** `<parameter=bash>` right before the arguments of a bash call: the tool's

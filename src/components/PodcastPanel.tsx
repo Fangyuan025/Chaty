@@ -81,6 +81,7 @@ export function PodcastPanel({
   onClose,
   onLockChange,
   held = null,
+  shown = true,
 }: {
   model: ModelInfo | null;
   /** The model is at work elsewhere (a Code turn): making one waits. */
@@ -89,10 +90,13 @@ export function PodcastPanel({
   onClose: () => void;
   /** Lock/unlock other LLM features while the podcast is being produced. */
   onLockChange: (locked: boolean) => void;
+  /** Closed it keeps what it made: a click beside the box threw minutes of
+   *  work away. */
+  shown?: boolean;
 }) {
   const { t, lang } = useI18n();
   const box = useRef<HTMLDivElement>(null);
-  useDialogFocus(box);
+  useDialogFocus(box, shown);
   const [phase, setPhase] = useState<Phase>("idle");
   const [transcript, setTranscript] = useState("");
   const [lines, setLines] = useState<Line[]>([]);
@@ -102,8 +106,12 @@ export function PodcastPanel({
   const [error, setError] = useState("");
   const [playing, setPlaying] = useState(false);
 
-  const cancelRef = useRef(false);
+  /** Which run is the one on screen. One cancelled goes on until the line it
+   *  is reading is done, and must leave the next one be. */
+  const runRef = useRef(0);
   const audioRef = useRef<{ samples: Float32Array; sampleRate: number } | null>(null);
+  /** What `audioRef` says: there still if making it anew is given up. */
+  const madeRef = useRef<Line[]>([]);
   const playbackRef = useRef<Playback | null>(null);
 
   // Lock LLM features for the whole lifetime of an in-progress generation.
@@ -115,14 +123,23 @@ export function PodcastPanel({
 
   useEffect(() => {
     return () => {
-      cancelRef.current = true;
+      runRef.current++;
       playbackRef.current?.stop();
     };
   }, []);
+  useEffect(() => {
+    if (!shown) stopPlaying();
+  }, [shown]);
+
+  function stopPlaying() {
+    playbackRef.current?.stop();
+    playbackRef.current = null;
+    setPlaying(false);
+  }
 
   const noThink = model?.supportsThinking && !model.thinkSwitch ? false : undefined;
 
-  async function generateTranscript(): Promise<Line[]> {
+  async function generateTranscript(gone: () => boolean): Promise<Line[]> {
     const maxChars = 9000;
     const corpus = await ragCorpus(maxChars);
     const userMsg =
@@ -143,7 +160,7 @@ export function PodcastPanel({
           acc += ev.text;
           // stripThink also normalizes channel-style reasoning (Gemma 4 /
           // Harmony) and holds back an unclosed trailing thought.
-          setTranscript(stripThink(acc));
+          if (!gone()) setTranscript(stripThink(acc));
         }
       },
     );
@@ -158,7 +175,9 @@ export function PodcastPanel({
       setPhase("error");
       return;
     }
-    cancelRef.current = false;
+    const mine = ++runRef.current;
+    const gone = () => mine !== runRef.current;
+    stopPlaying();
     setError("");
     setDone(0);
     setEta(null);
@@ -168,14 +187,14 @@ export function PodcastPanel({
 
     let parsed: Line[];
     try {
-      parsed = await generateTranscript();
+      parsed = await generateTranscript(gone);
     } catch (e) {
-      if (cancelRef.current) return void resetIdle();
+      if (gone()) return;
       setError(e instanceof Error ? e.message : String(e));
       setPhase("error");
       return;
     }
-    if (cancelRef.current) return void resetIdle();
+    if (gone()) return;
     if (parsed.length < 2) {
       setError(t("podcastNoScript"));
       setPhase("error");
@@ -190,7 +209,7 @@ export function PodcastPanel({
     let sampleRate = 24000;
     const startT = performance.now();
     for (let i = 0; i < parsed.length; i++) {
-      if (cancelRef.current) return void resetIdle();
+      if (gone()) return;
       const ln = parsed[i];
       try {
         const { audio, sampleRate: sr } = await synthesize(
@@ -204,11 +223,12 @@ export function PodcastPanel({
         const changed = i + 1 < parsed.length && parsed[i + 1].speaker !== ln.speaker;
         clips.push(new Float32Array(Math.round(sr * (changed ? 0.35 : 0.12))));
       } catch (e) {
-        if (cancelRef.current) return void resetIdle();
+        if (gone()) return;
         setError(e instanceof Error ? e.message : String(e));
         setPhase("error");
         return;
       }
+      if (gone()) return;
       const finished = i + 1;
       setDone(finished);
       const elapsed = (performance.now() - startT) / 1000;
@@ -216,7 +236,6 @@ export function PodcastPanel({
       setEta(perLine * (parsed.length - finished));
     }
 
-    if (cancelRef.current) return void resetIdle();
     const totalLen = clips.reduce((n, c) => n + c.length, 0);
     const merged = new Float32Array(totalLen);
     let off = 0;
@@ -225,36 +244,35 @@ export function PodcastPanel({
       off += c.length;
     }
     audioRef.current = { samples: merged, sampleRate };
+    madeRef.current = parsed;
     setPhase("ready");
   }
 
+  /** Back to the one there was, or to the start. */
   function resetIdle() {
-    setPhase("idle");
+    setPhase(audioRef.current ? "ready" : "idle");
+    setError("");
     setTranscript("");
-    setLines([]);
+    setLines(madeRef.current);
     setDone(0);
     setEta(null);
   }
 
   function cancel() {
-    cancelRef.current = true;
+    runRef.current++;
     if (phase === "transcript") void cancelGeneration().catch(() => {});
     resetIdle();
   }
 
   function togglePlay() {
-    if (playing) {
-      playbackRef.current?.stop();
-      playbackRef.current = null;
-      setPlaying(false);
-      return;
-    }
+    if (playing) return stopPlaying();
     const a = audioRef.current;
     if (!a) return;
     const pb = playAudio(a.samples, a.sampleRate);
     playbackRef.current = pb;
     setPlaying(true);
     void pb.done.then(() => {
+      if (playbackRef.current !== pb) return;
       playbackRef.current = null;
       setPlaying(false);
     });
@@ -263,6 +281,7 @@ export function PodcastPanel({
   async function exportAudio() {
     const a = audioRef.current;
     if (!a) return;
+    setError("");
     try {
       const b64 = encodeAudio(a.samples);
       const stamp = new Date().toISOString().slice(0, 10);
@@ -278,6 +297,7 @@ export function PodcastPanel({
     ? audioRef.current.samples.length / audioRef.current.sampleRate
     : 0;
 
+  if (!shown) return null;
   return createPortal(
     <div className="preview-overlay" onMouseDown={busy ? undefined : onClose}>
       <div className="setup-modal podcast-modal" ref={box} tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
@@ -306,7 +326,7 @@ export function PodcastPanel({
         {busy && (
           <div className="podcast-progress">
             <div className="podcast-phase">
-              {phase === "transcript" ? t("podcastWriting") : t("podcastVoicing")}
+              <span className="going">{phase === "transcript" ? t("podcastWriting") : t("podcastVoicing")}</span>
             </div>
             {phase === "synth" && (
               <>
@@ -352,6 +372,7 @@ export function PodcastPanel({
                 <IconRefresh size={14} style={{ marginRight: 6 }} /> {t("podcastRegen")}
               </button>
             </div>
+            {error && <div className="setup-err">{error.slice(0, 300)}</div>}
             <div className="podcast-script">
               {lines.map((ln, i) => (
                 <div key={i} className={`podcast-line ${ln.speaker === "A" ? "a" : "b"}`}>

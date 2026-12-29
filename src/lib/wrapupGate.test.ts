@@ -13,6 +13,7 @@ import {
   isPageScript,
   answerAfterGate,
   opensFromDisk,
+  usageNeverRun,
   type WrapupState,
 } from "./wrapupGate";
 
@@ -311,6 +312,36 @@ describe("isLocalPageUrl", () => {
       "",
     ])
       expect(isLocalPageUrl(u), u).toBe(false);
+  });
+});
+
+describe("the usage an answer gives", () => {
+  const F = "```";
+  it("is the commands that run what was changed, as written", () => {
+    const a = `已添加 \`--shout\`。改了 \`greet.py\` 里的 \`greet()\`。\n\n${F}bash\n$ python greet.py Alice          # Hello, Alice!\npython greet.py Alice --shout  # HELLO, ALICE!\n${F}\n也可以 \`python3 ./greet.py\`。`;
+    expect(usageNeverRun(a, ["greet.py"])).toEqual(["python greet.py Alice", "python greet.py Alice --shout", "python3 ./greet.py"]);
+    expect(usageNeverRun(a, ["other.py"])).toEqual([]);
+    expect(usageNeverRun(a, [])).toEqual([]);
+    expect(usageNeverRun("用 `node count.js --top N`,如 `node count.js --top 2`。", ["src/count.js"])).toEqual(["node count.js --top 2"]);
+    expect(usageNeverRun("用 `node count.js --top N`。", ["count.js"])).toEqual(["node count.js --top N"]);
+    expect(usageNeverRun("改了 `count.js`,`import x from './count.js'`,`cat count.js`。", ["count.js"])).toEqual([]);
+    expect(usageNeverRun(`- 用法:\n  ${F}\n  ./run.sh fast\n  ${F}\n`, ["run.sh"])).toEqual(["./run.sh fast"]);
+  });
+  const small = { files: ["greet.py"], lines: 12 };
+  it("is asked for where the edit is too small to ask for a run", () => {
+    expect(wrapupNudge({ ...base, codeEditsSinceExec: small }, "zh")).toBeNull();
+    const n = wrapupNudge({ ...base, codeEditsSinceExec: small, usage: ["python greet.py Alice"] }, "zh")!;
+    expect(n).toContain("一次都没跑过:`python greet.py Alice`");
+    expect(n).not.toContain("只读命令不算");
+    // Run since, or already said: nothing.
+    expect(wrapupNudge({ ...base, usage: ["python greet.py Alice"] }, "zh")).toBeNull();
+    expect(wrapupNudge({ ...base, codeEditsSinceExec: small, usage: ["python greet.py Alice"], nudged: true }, "zh")).toBeNull();
+  });
+  it("goes with the run check of a larger one", () => {
+    const n = wrapupNudge({ ...base, codeEditsSinceExec: { files: ["greet.py"], lines: 80 }, usage: ["python greet.py Alice"] }, "en")!;
+    expect(n).toContain("read-only commands don't count");
+    expect(n).toContain("`python greet.py Alice`");
+    expect(n.match(/python greet\.py Alice/g)).toHaveLength(1);
   });
 });
 

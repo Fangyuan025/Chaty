@@ -61,6 +61,9 @@ export interface WrapupState {
   /** A page written this turn that opens from disk as it is (opensFromDisk),
    *  by its path in the workspace. */
   pageOnDisk?: string;
+  /** Commands the answer gives the user that run a file changed since the last
+   *  run (usageNeverRun). */
+  usage?: string[];
 }
 
 // ── Pages opened as files ──
@@ -202,6 +205,32 @@ export function runCheckAboveBar(files: number, lines: number): boolean {
   return files > 0 && (files >= RUN_CHECK_MIN_FILES || lines >= RUN_CHECK_MIN_LINES);
 }
 
+/** The commands an answer shows the user that run one of `files`, as it writes
+ *  them: in a code block or between backticks, at most three. A small edit is
+ *  let go without a run, and Qwen3.5 9B, having given greet.py a `--shout`,
+ *  ended with `python greet.py Alice` as the way to use it, which had worked
+ *  before and now failed with "unrecognized arguments: Alice". */
+export function usageNeverRun(answer: string, files: string[]): string[] {
+  if (!files.length) return [];
+  const names = new Set(files.map((f) => f.replace(/\\/g, "/").split("/").pop()!));
+  const lines: string[] = [];
+  const outside = answer.replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm, (_, _f, body: string) => {
+    lines.push(...body.split("\n"));
+    return "\n";
+  });
+  for (const m of outside.matchAll(/`([^`\n]+)`/g)) lines.push(m[1]);
+  const found: string[] = [];
+  for (const raw of lines) {
+    const c = raw.trim().replace(/^[$>%]\s+/, "").replace(/\s+(?:#|\/\/).*$/, "").trim();
+    if (!/^(?:(?:python[\d.]*|node|bun|deno|ruby|perl|php|bash|sh|zsh|tsx|npx\s+tsx|go\s+run|swift)\s|\.\/)/.test(c)) continue;
+    if (!c.split(/\s+/).some((w) => names.has(w.replace(/^["']|["']$/g, "").replace(/\\/g, "/").split("/").pop()!))) continue;
+    if (!found.includes(c)) found.push(c);
+  }
+  // One with a blank to fill in (`--top N`, `<name>`) only where there is no other.
+  const ready = found.filter((c) => !/<[^>]+>|\[[^\]]+\]|\.{3}|…|\s[A-Z]+(?=\s|$)|[\u4e00-\u9fff]/.test(c));
+  return (ready.length ? ready : found).slice(0, 3);
+}
+
 /** Files whose edits are expected to be verifiable in a browser. Plain
  *  .ts/.js only count when a dev server is around — a CLI project's sources
  *  must not trip a "check it in the browser" nudge. */
@@ -340,6 +369,7 @@ export function wrapupNudge(st: WrapupState, lang: "zh" | "en"): string | null {
   const codeFiles = webNote
     ? st.codeEditsSinceExec.files.filter((f) => !isWebSourceFile(f, st.serverCtx) && !pageFiles.has(f))
     : st.codeEditsSinceExec.files;
+  const usage = (st.usage ?? []).map((c) => `\`${c}\``).join(zh ? "、" : ", ");
   if (
     codeFiles.length > 0 &&
     (codeFiles.length >= RUN_CHECK_MIN_FILES || st.codeEditsSinceExec.lines >= RUN_CHECK_MIN_LINES)
@@ -367,10 +397,18 @@ export function wrapupNudge(st: WrapupState, lang: "zh" | "en"): string | null {
     } else {
       notes.push(
         zh
-          ? `- 代码(${shown})在最近的改动之后没有任何运行验证——只读命令不算。至少做一样:用 validate_change 验证改动文件、直接运行它、或跑相关测试/最小冒烟;确认真的能跑再交付。如果确属无需运行的琐碎改动,在答复里说明原因。`
-          : `- Code (${shown}) changed after the last run — read-only commands don't count as verification. Do at least one: validate_change the edited files, execute them directly, or run the relevant tests / a minimal smoke; confirm it actually runs before delivering. If it genuinely needs no run, say why in your answer.`,
+          ? `- 代码(${shown})在最近的改动之后没有任何运行验证——只读命令不算。至少做一样:用 validate_change 验证改动文件、直接运行它、或跑相关测试/最小冒烟;确认真的能跑再交付。${usage ? `答复里写给用户的用法就照原样跑一遍:${usage}。` : ""}如果确属无需运行的琐碎改动,在答复里说明原因。`
+          : `- Code (${shown}) changed after the last run — read-only commands don't count as verification. Do at least one: validate_change the edited files, execute them directly, or run the relevant tests / a minimal smoke; confirm it actually runs before delivering. ${usage ? `The commands your answer gives the user are the ones to run, as written: ${usage}. ` : ""}If it genuinely needs no run, say why in your answer.`,
       );
     }
+  } else if (codeFiles.length > 0 && usage) {
+    // Too small an edit to ask for a run, but the answer tells the user what to
+    // type, and nobody has.
+    notes.push(
+      zh
+        ? `- 答复里写给用户的用法,改完之后一次都没跑过:${usage}。用 bash 照原样跑一遍,结果和你写的一致再答复;跑不通就先修好。会一直运行、要人操作或会改动用户数据的命令不用跑,在答复里说一声没有试过。`
+        : `- The commands your answer gives the user have not been run since the edit: ${usage}. Run them as written with bash, and answer once they do what you say they do; fix it first if they do not. One that keeps running, needs a person or changes the user's data need not be run: say in the answer that it was not tried.`,
+    );
   }
 
   // Functional bar, every stack: a build can be green and the app can even

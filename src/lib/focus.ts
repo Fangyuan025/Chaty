@@ -46,7 +46,7 @@ function dialogCloses(el: HTMLElement): void {
 
 /** The message box of what is on screen: the chat's, Code's or a studio's. */
 export function composer(): HTMLTextAreaElement | null {
-  return [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-composer]")].find((el) => el.offsetParent !== null && !el.disabled) ?? null;
+  return [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-composer]")].find((el) => el.offsetParent !== null && !el.disabled && !el.closest("[inert]")) ?? null;
 }
 
 /** The keyboard to the message box, unless a field or a dialog has it. */
@@ -54,7 +54,7 @@ export function toComposer(): void {
   if (dialogs.length) return;
   const at = document.activeElement as HTMLElement | null;
   // One gone from the screen with the mode it was in has it only by name.
-  if (at?.offsetParent && at.matches("input, textarea, select, iframe, [contenteditable]")) return;
+  if (at?.offsetParent && !at.closest("[inert]") && at.matches("input, textarea, select, iframe, [contenteditable]")) return;
   composer()?.focus({ preventScroll: true });
 }
 
@@ -106,8 +106,16 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, open = true):
     const at = document.activeElement;
     if (at && at !== document.body && !ref.current?.contains(at)) return;
     const back = was.before as HTMLElement | null;
-    if (back && back !== document.body && back.isConnected) back.focus({ preventScroll: true });
-    else if (!dialogs.length) composer()?.focus({ preventScroll: true });
+    const give = () => {
+      if (back && back !== document.body && back.isConnected) back.focus({ preventScroll: true });
+      else if (!dialogs.length) composer()?.focus({ preventScroll: true });
+    };
+    give();
+    // Closed by a press beside it, the press itself then takes the keyboard to
+    // where it landed, which is nowhere.
+    setTimeout(() => {
+      if (!dialogs.length && (!document.activeElement || document.activeElement === document.body)) give();
+    });
   };
   useLayoutEffect(() => {
     if (!here) {

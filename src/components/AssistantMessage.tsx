@@ -115,8 +115,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         )}
         {busyHint && !answer ? (
           <span className="searching-hint">
-            <span className="searching-spinner" />
-            {busyHint}
+            <span className="going">{busyHint}</span>
           </span>
         ) : streaming && !answer && prefill != null ? (
           <span className="searching-hint">
@@ -194,8 +193,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 
       {busyHint && !cleanAnswer && !thinking ? (
         <span className="searching-hint">
-          <span className="searching-spinner" />
-          {busyHint}
+          <span className="going">{busyHint}</span>
         </span>
       ) : opening && prefill != null ? (
         <span className="searching-hint">

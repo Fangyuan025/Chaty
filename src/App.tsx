@@ -870,8 +870,21 @@ export default function App() {
   const [ragEnabled, setRagEnabled] = useState(false);
   const [showKb, setShowKb] = useState(false);
   const [showPodcast, setShowPodcast] = useState(false);
+  const [podcasted, setPodcasted] = useState(false);
   const [showDeepResearch, setShowDeepResearch] = useState(false);
   const [showKbReport, setShowKbReport] = useState(false);
+  // Each stays in the page once opened, with what it wrote.
+  const [researched, setResearched] = useState(false);
+  const [kbAsk, setKbAsk] = useState<{ n: number; docs: string } | null>(null);
+  /** Over the conversation and its message box: what was typed went into the
+   *  box behind, and Enter sent it. */
+  const covered = showDeepResearch || showKbReport;
+  /** Out of the way of the conversation that was asked for: it changed behind
+   *  them, with nothing to see. */
+  const hidePanels = () => {
+    setShowDeepResearch(false);
+    setShowKbReport(false);
+  };
   // Persisted: the webview reloads on its own (a renderer crash, a devtools
   // reload, an OOM) and the backend is written to survive it — see the model
   // hand-back below. The mode was not, so a reload silently dropped you back
@@ -951,7 +964,7 @@ export default function App() {
   // picked: ready to be typed in.
   useEffect(() => {
     if (!showModelMenu) toComposer();
-  }, [conversationId, appMode, studioMode, showModelMenu]);
+  }, [conversationId, appMode, studioMode, showModelMenu, showDeepResearch, showKbReport]);
   useEffect(() => {
     window.addEventListener("mousedown", keepComposer, true);
     window.addEventListener("keydown", noteTyping, true);
@@ -2774,6 +2787,7 @@ export default function App() {
 
   function handleNewChat() {
     if (busy && !chatRunRef.current) return;
+    hidePanels();
     if (imageMode) {
       studio.startNew();
       return;
@@ -3043,7 +3057,9 @@ ${pdf ? ready : ""}
   async function openConversation(id: string) {
     // A reply being written does not hold the sidebar — the canvas's or a
     // panel's run still does.
-    if ((busy && !chatRunRef.current) || id === conversationId) return;
+    if (busy && !chatRunRef.current) return;
+    hidePanels();
+    if (id === conversationId) return;
     // Opened from a search: shown at the first place it matched.
     if (convQuery.trim().length >= 2) findJumpRef.current = id;
     keepReadingPlace();
@@ -4634,24 +4650,28 @@ ${pdf ? ready : ""}
             />
           ) : (
           <>
-          {showDeepResearch && (
+          {researched && (
             <DeepResearchPanel
+              shown={showDeepResearch}
+              sendKey={settings.sendKey}
               model={model}
               onClose={() => setShowDeepResearch(false)}
               onLockChange={lockForPanel}
               held={codeHeldPanel}
             />
           )}
-          {showKbReport && (
+          {kbAsk && (
             <DeepResearchPanel
               mode="kb"
+              shown={showKbReport}
+              ask={kbAsk}
               model={model}
               onClose={() => setShowKbReport(false)}
               onLockChange={lockForPanel}
               held={codeHeldPanel}
             />
           )}
-          <div className="chat-wrap">
+          <div className="chat-wrap" inert={covered}>
           <Exit>{find.open && appMode === "chat" && conversationId && (
             <FindBar
               key={findKey}
@@ -4878,7 +4898,7 @@ ${pdf ? ready : ""}
           />
           </div>
 
-          <footer className="composer">
+          <footer className="composer" inert={covered}>
             {/* One quiet line over the composer: what the next message will
                 use on the left (issue #18 — before, only the + menu said),
                 how the last one ran on the right. Each switch is turned off
@@ -5172,6 +5192,7 @@ ${pdf ? ready : ""}
                           className="tool-item"
                           onClick={() => {
                             setShowToolsMenu(false);
+                            setResearched(true);
                             setShowDeepResearch(true);
                           }}
                         >
@@ -6032,16 +6053,19 @@ ${pdf ? ready : ""}
           onClose={() => setShowKb(false)}
           onPodcast={() => {
             setShowKb(false);
+            setPodcasted(true);
             setShowPodcast(true);
           }}
-          onReport={() => {
+          onReport={(docs) => {
             setShowKb(false);
+            setKbAsk((was) => ({ n: (was?.n ?? 0) + 1, docs }));
             setShowKbReport(true);
           }}
         />
       )}
-      {showPodcast && (
+      {podcasted && (
         <PodcastPanel
+          shown={showPodcast}
           model={model}
           voiceSpeed={settings.voiceSpeed}
           onClose={() => setShowPodcast(false)}

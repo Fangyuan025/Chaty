@@ -79,6 +79,22 @@ Most of all with small models, which this version was tried on.
   it did before, that is said, with the line it stops at; after six edits that
   leave the error word for word the same, Code pauses and says what it is
   stuck on. An edit that breaks a file is shown the line it breaks at.
+- **An option is not a file.** A script given a `--top 2` often went on to
+  open a file called `--top`, and a small model that saw as much still turned
+  the code over twenty times. It is told what each argument is and how to take
+  the option out.
+- **What an answer tells you to type has been typed.** Where a change is too
+  small for a check of its own but the answer gives a command to run, that
+  command is run first. Qwen3.5 9B had ended with one that no longer worked.
+- **"Not defined", of a name that is there.** Declared inside a `try { }` and
+  used in its `catch`, it had a small model looking at the command's arguments
+  for twenty steps. The line it is declared on is named, and why it cannot be
+  seen from the other.
+- **Not back and forth.** An edit that brings a file back to a text that has
+  already failed says so, and on which command.
+- **An edit's closing mark no longer lands in the file.** A small model that
+  closed the new text with the old text's mark had the mark written into its
+  code, which broke it.
 - **A single page is opened as the file it is.** Told to look at its page on
   "the dev server", a small model with no such thing went looking for one, in
   the code, on the web and on one port after another: a first page took it up
@@ -116,6 +132,16 @@ Most of all with small models, which this version was tried on.
 - **One typeface throughout.** Model names, the settings' list and half the
   buttons were in the system's font — Arial on Windows — beside text that was
   not. The dots between two facts have room around them again.
+- **Deep research keeps its report.** Closed, or left for a conversation, a
+  report that took minutes to write was gone; it is there when you come back.
+  You can type the topic as it opens and start with Enter, where both went to
+  the message box behind and were sent. A conversation picked in the sidebar
+  shows at once, where it opened out of sight behind the report, and a stopped
+  knowledge-base report no longer says it is being written.
+- **A podcast is there when you come back to it.** A click beside its window
+  threw away what had taken minutes to write and record. It is kept now, also
+  where you start making it again and think better of it; and one cancelled no
+  longer goes on in the next.
 - **A picture stays the size it is drawn at.** It grew by a fifth as it was
   finished, and pushed its prompt out of the window; a tall one in a narrow
   window was cut. In the music studio the line of stages, the notes under a

@@ -986,8 +986,7 @@ export function CanvasPanel({
               />
               {busy && !scan && (
                 <div className="canvas-busy">
-                  <span className="canvas-spinner" />
-                  {t("canvasGenerating")}
+                  <span className="going">{t("canvasGenerating")}</span>
                 </div>
               )}
             </div>

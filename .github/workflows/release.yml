@@ -456,7 +456,8 @@ jobs:
             conversation to pin, rename or delete it, in chat, Code and the picture and music studios.
             A reply stopped before its first word says so, with the button to ask again beside it.
             Changing a message you sent opens with all of its text on show, and Esc in an input method
-            only puts its candidates away.
+            only puts its candidates away. A deep-research report or a podcast is still there when you
+            come back to it, where closing its window threw it away.
 
             ## Smaller things
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { BusyNote } from "./BusyNote";
 import { Exit } from "./Exit";
 import { agentLang, useI18n } from "../lib/i18n";
@@ -16,6 +16,7 @@ import {
   type KBReportOptions,
 } from "../lib/deepResearch";
 import { Icon } from "./Icon";
+import { MOD } from "../lib/modKey";
 
 const PHASE_KEY = {
   planning: "drPhasePlanning",
@@ -44,6 +45,9 @@ export function DeepResearchPanel({
   onLockChange,
   mode = "web",
   held = null,
+  shown = true,
+  ask,
+  sendKey = "enter",
 }: {
   model: ModelInfo | null;
   onClose: () => void;
@@ -51,10 +55,19 @@ export function DeepResearchPanel({
   mode?: "web" | "kb";
   /** The model is at work elsewhere (a Code turn): a report waits. */
   held?: string | null;
+  /** Off the screen it keeps its report, which took minutes to write and is
+   *  kept nowhere else: closed, or left for a conversation, it was gone. */
+  shown?: boolean;
+  /** `kb`: a report asked for, and the documents it is on. Asked for again
+   *  with the same ones, the report there is is shown. */
+  ask?: { n: number; docs: string };
+  sendKey?: "enter" | "modEnter";
 }) {
   const { t, lang } = useI18n();
   const kb = mode === "kb";
   const [topic, setTopic] = useState("");
+  /** What the report on screen is on: the box may have the next one in it. */
+  const [subject, setSubject] = useState("");
   const [depth, setDepth] = useState(3);
   const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState<{ phase: DRPhase; round: number; rounds: number } | null>(null);
@@ -79,15 +92,19 @@ export function DeepResearchPanel({
   }, [report, sources, reasoning, phase, running]);
 
   // KB report is NotebookLM-style: generate immediately on open, no topic prompt.
-  const startedRef = useRef(false);
+  // Where the model is at work elsewhere, once it is free: it said it was
+  // being written, and nothing was.
+  const askedRef = useRef(0);
+  const docsRef = useRef("");
   useEffect(() => {
-    if (kb && !startedRef.current) {
-      startedRef.current = true;
-      if (model) void start();
-      else setError(t("kbReportNeedModel"));
-    }
+    if (!kb || !ask || !shown || held || askedRef.current === ask.n) return;
+    askedRef.current = ask.n;
+    if (done && docsRef.current === ask.docs) return;
+    docsRef.current = ask.docs;
+    if (model) void start();
+    else setError(t("kbReportNeedModel"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [ask, shown, held]);
 
   async function start() {
     // The KB report is topic-free (NotebookLM-style overview); web Deep Research
@@ -99,24 +116,30 @@ export function DeepResearchPanel({
     setReport("");
     setDone(false);
     setError("");
+    setSubject(kb ? "" : topic.trim());
     setRunning(true);
     const signal = new DRSignal();
     signalRef.current = signal;
 
+    // One stopped is a while in ending — a page still loading — and must leave
+    // the next one be: it unlocked everything, and took the Stop button away.
+    const mine = () => signalRef.current === signal && !signal.cancelled;
     const think = model.supportsThinking && !model.thinkSwitch ? false : undefined;
     const callbacks = {
-      onPhase: (phase: DRPhase, round: number, rounds: number) => setPhase({ phase, round, rounds }),
-      onQuery: (q: string) => setQueries((cur) => [...cur, q]),
-      onSources: (s: DRSource[]) => setSources(s),
-      onReasoning: (r: string) => setReasoning(r),
-      onReportToken: (full: string) => setReport(full),
+      onPhase: (phase: DRPhase, round: number, rounds: number) => mine() && setPhase({ phase, round, rounds }),
+      onQuery: (q: string) => mine() && setQueries((cur) => [...cur, q]),
+      onSources: (s: DRSource[]) => mine() && setSources(s),
+      onReasoning: (r: string) => mine() && setReasoning(r),
+      onReportToken: (full: string) => mine() && setReport(full),
       onDone: (full: string) => {
+        if (!mine()) return;
         setReport(full);
         setDone(true);
         setRunning(false);
         setPhase(null);
       },
       onError: (msg: string) => {
+        if (!mine()) return;
         setError(msg);
         setRunning(false);
         setPhase(null);
@@ -144,7 +167,7 @@ export function DeepResearchPanel({
       };
       await deepResearch(opts, callbacks);
     }
-    setRunning(false);
+    if (signalRef.current === signal) setRunning(false);
   }
 
   function stop() {
@@ -153,13 +176,21 @@ export function DeepResearchPanel({
     setPhase(null);
   }
 
+  /** Enter starts it, by the same key that sends a message. */
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (sendKey === "modEnter" ? !(e.metaKey || e.ctrlKey) : e.shiftKey) return;
+    e.preventDefault();
+    void start();
+  };
+
+  const title = subject || (kb ? t("kbReportTitle") : t("drTitle"));
+
   async function exportMd() {
-    const safe =
-      (topic.trim() || (kb ? t("kbReportTitle") : "")).slice(0, 40).replace(/[/\\:*?"<>|]/g, "_") ||
-      (kb ? "knowledge-base-report" : "deep-research");
+    const safe = title.slice(0, 40).replace(/[/\\:*?"<>|]/g, "_");
     // Don't add a topic title if the report already opens with its own heading
     // (otherwise the title shows up twice).
-    const md = /^\s*#{1,2}\s/.test(report) ? report : `# ${topic.trim()}\n\n${report}`;
+    const md = /^\s*#{1,2}\s/.test(report) ? report : `# ${title}\n\n${report}`;
     try {
       await exportTextFile(`${safe}.md`, md, "md");
     } catch (e) {
@@ -183,11 +214,8 @@ export function DeepResearchPanel({
       sup { font-size: 0.7em; }
       img { max-width: 100%; }
       @media print { .dr-print-hint { display: none; } }`;
-    const hint =
-      lang === "zh"
-        ? '<div class="dr-print-hint" style="background:#fffae6;border:1px solid #f0e0a0;padding:8px 12px;border-radius:8px;margin-bottom:16px;font-size:13px;">如果未自动弹出打印窗口，请按 ⌘P，然后在「目标」中选择「存储为 PDF」。</div>'
-        : '<div class="dr-print-hint" style="background:#fffae6;border:1px solid #f0e0a0;padding:8px 12px;border-radius:8px;margin-bottom:16px;font-size:13px;">If the print dialog didn\'t open, press ⌘P and choose "Save as PDF".</div>';
-    const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${topic.trim() || (kb ? t("kbReportTitle") : "")}</title><style>${css}</style></head><body>${hint}${node.innerHTML}<script>window.addEventListener("load",function(){setTimeout(function(){window.print();},400);});<\/script></body></html>`;
+    const hint = `<div class="dr-print-hint" style="background:#fffae6;border:1px solid #f0e0a0;padding:8px 12px;border-radius:8px;margin-bottom:16px;font-size:13px;">${t("drPrintHint", { key: `${MOD}P` })}</div>`;
+    const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${title}</title><style>${css}</style></head><body>${hint}${node.innerHTML}<script>window.addEventListener("load",function(){setTimeout(function(){window.print();},400);});<\/script></body></html>`;
     try {
       await openHtmlReport(html, "deep-research");
     } catch (e) {
@@ -198,7 +226,7 @@ export function DeepResearchPanel({
   const phaseLabel = phase ? t((kb ? KB_PHASE_KEY : PHASE_KEY)[phase.phase]) : "";
 
   return (
-    <div className="dr-view">
+    <div className="dr-view" style={shown ? undefined : { display: "none" }}>
         <div className="dr-panel">
           <div className="setup-head dr-head">
             <div className="setup-title"><IconResearch size={18} /> {kb ? t("kbReportTitle") : t("drTitle")}</div>
@@ -211,14 +239,16 @@ export function DeepResearchPanel({
             {!kb && (
               <textarea
                 className="dr-input"
+                data-composer
                 placeholder={t("drTopicPh")}
                 value={topic}
                 disabled={running}
                 onChange={(e) => setTopic(e.target.value)}
+                onKeyDown={onKeyDown}
                 rows={2}
               />
             )}
-            {kb && <span className="dr-kb-hint">{t("kbReportRunning")}</span>}
+            {kb && <span className="dr-kb-hint">{t(running ? "kbReportRunning" : "kbReportAbout")}</span>}
             <div className="dr-controls">
               {!kb && (
                 <span className="dr-depth">
@@ -247,7 +277,7 @@ export function DeepResearchPanel({
                   onClick={() => void start()}
                   disabled={(!kb && !topic.trim()) || !model || !!held}
                 >
-                  <IconPlay size={13} style={{ marginRight: 6 }} /> {kb ? t("kbReportRegen") : t("drRun")}
+                  <IconPlay size={13} style={{ marginRight: 6 }} /> {kb ? t(report || error ? "kbReportRegen" : "kbReport") : t("drRun")}
                 </button>
               )}
             </div>
@@ -275,8 +305,7 @@ export function DeepResearchPanel({
 
             {phase && (
               <div className="dr-status">
-                <span className="dr-spin" />
-                <span className="dr-status-text">
+                <span className="dr-status-text going">
                   {phaseLabel}
                   {!kb && (phase.phase === "searching" || phase.phase === "reasoning")
                     ? ` · ${t("drRound")} ${phase.round}/${phase.rounds}`
@@ -333,7 +362,7 @@ export function DeepResearchPanel({
         {/* Off-screen container; its rendered HTML is what the PDF export prints. */}
         {done && report && (
           <div className="dr-print-root" ref={printRef}>
-            {!/^\s*#{1,2}\s/.test(report) && <h1>{topic.trim()}</h1>}
+            {!/^\s*#{1,2}\s/.test(report) && <h1>{title}</h1>}
             <Markdown>{report}</Markdown>
           </div>
         )}

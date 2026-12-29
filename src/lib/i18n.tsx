@@ -1280,8 +1280,12 @@ export const T = {
   },
   kbReportTitle: { zh: "知识库报告", en: "Knowledge-base report", pt: "Relatório da base de conhecimento" },
   kbReportEmpty: {
-    zh: "正在根据你的知识库内容生成概览报告……",
-    en: "Generating an overview report from your knowledge base…", pt: "Gerando um relatório geral a partir da sua base de conhecimento…"
+    zh: "概览知识库里启用的全部文档，写明每一处出自哪个文件。",
+    en: "An overview of every document you have enabled, saying which file each part comes from.", pt: "Um panorama de todos os documentos ativados, indicando de qual arquivo vem cada parte."
+  },
+  kbReportAbout: {
+    zh: "根据知识库内容生成报告（按文件引用，全程不联网）",
+    en: "A report on your knowledge base (cited per file, fully offline)", pt: "Um relatório da base de conhecimento (citado por arquivo, totalmente offline)"
   },
   kbReportRunning: {
     zh: "正在根据知识库内容智能生成报告（按文件引用，全程不联网）",
@@ -1336,6 +1340,10 @@ export const T = {
   // deep research
   toolDeepResearch: { zh: "深度研究", en: "Deep Research", pt: "Pesquisa Profunda (Deep Research)" },
   drTitle: { zh: "深度研究", en: "Deep Research", pt: "Pesquisa Profunda" },
+  drPrintHint: {
+    zh: "如果未自动弹出打印窗口，请按 {key}，然后在「目标」中选择「存储为 PDF」。",
+    en: "If the print dialog didn't open, press {key} and choose “Save as PDF”.", pt: "Se a janela de impressão não abrir, pressione {key} e escolha “Salvar como PDF”."
+  },
   drTopicPh: {
     zh: "输入研究主题，例如：固态电池的最新进展与商业化前景",
     en: "Enter a topic, e.g. the state of solid-state batteries and commercialization outlook", pt: "Insira um tópico, ex: o estado atual das baterias de estado sólido e perspectivas de mercado"

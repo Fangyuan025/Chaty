@@ -13,8 +13,8 @@ g.localStorage ??= {
 g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
-const { runAgentTurn, bsdSedInPlaceHint } = await import("./agentLoop");
-const { namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, plainCommand, printedAt, sameFailure } = await import("./failedCommand");
+const { runAgentTurn, bsdSedInPlaceHint, emptyArgvHint, nodeOwnOptionHint } = await import("./agentLoop");
+const { namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, urlTakenForFile } = await import("./failedCommand");
 
 type Chan = { onmessage?: (ev: { type: string; [k: string]: unknown }) => void };
 
@@ -81,6 +81,67 @@ describe("a failed command sent again", () => {
     expect(bsdSedInPlaceHint(`sed -i 's/a/b/' config.json`, "", 0)).toBeNull();
     expect(bsdSedInPlaceHint(`sed -i '' 's/a/b/' missing.json`, "sed: missing.json: No such file or directory", 1)).toBeNull();
     expect(bsdSedInPlaceHint(`grep -i 'port' config.json`, "", 1)).toBeNull();
+  });
+
+  it("says whose option it was that node refused", () => {
+    expect(nodeOwnOptionHint(`node -e "console.log(1)" --top 2`, "node: bad option: --top\n", 9)).toContain('node -e "…" -- --top');
+    expect(nodeOwnOptionHint(`node --input-type=module -e 'x' --top 2`, "/opt/homebrew/bin/node: bad option: --top", 9)).toContain("--top");
+    expect(nodeOwnOptionHint("node --tpo x.js", "node: bad option: --tpo", 9)).toBeNull();
+    expect(nodeOwnOptionHint(`node -e "1"`, "", 0)).toBeNull();
+  });
+
+  it("says that a one-liner was given no arguments", () => {
+    for (const c of [`node -e "console.log(process.argv)"`, `bash -c "node -e \\"console.log(process.argv.slice(2))\\""`, `python3 -c 'import sys; print(sys.argv)'`])
+      expect(emptyArgvHint(c, 0), c).toContain("没有给代码传参数");
+    for (const c of [`node -e "console.log(process.argv)" -- --top 2`, `node -e "console.log(1)"`, "node count.js", `python3 -c "print(1)"`]) expect(emptyArgvHint(c, 0), c).toBeNull();
+  });
+
+  it("says where a name that is not defined was declared", () => {
+    const text = [
+      "import fs from 'fs';",
+      "const re = /[{\"'`]/g; // a { in a comment, it's fine",
+      "let content;",
+      "try {",
+      "  const filename = process.argv[2] || 'notes.txt';",
+      "  content = fs.readFileSync(filename, 'utf8');",
+      "} catch (err) {",
+      "  console.error(`无法读取 ${filename || `{${1}`}:`, err.message);",
+      "}",
+      "function f(a) { const inner = a; return { inner }; }",
+      "console.log(inner, content, missing);",
+      "if (content) { const { size, kind: b } = fs.statSync('x'); }",
+      "console.log(size);",
+    ].join("\n");
+    const n = outOfScopeNote("ReferenceError: filename is not defined\n    at count.js:8:25", 8, text, true);
+    expect(n).toContain("第 5 行用 const 声明");
+    expect(n).toContain("第 4 行到第 7 行");
+    expect(n).toContain("在第 4 行前面加一行 `let filename;`");
+    expect(outOfScopeNote("ReferenceError: inner is not defined", 11, text, false)).toContain("have the function return it");
+    expect(outOfScopeNote("ReferenceError: size is not defined", 13, text, false)).toContain("move the declaration out");
+    // Not declared at all, in scope where the error is, or braces that are off.
+    expect(outOfScopeNote("ReferenceError: missing is not defined", 11, text, true)).toBeNull();
+    expect(outOfScopeNote("ReferenceError: content is not defined", 11, text, true)).toBeNull();
+    expect(outOfScopeNote("ReferenceError: filename is not defined", 8, `${text}\n}`, true)).toBeNull();
+    expect(outOfScopeNote("TypeError: filename.x is not a function", 8, text, true)).toBeNull();
+  });
+
+  it("knows a text it has seen fail", () => {
+    const t = new TriedTexts();
+    expect(t.edited("/w/a.js", "one")).toBeNull();
+    t.ran("node a.js --top 2", false);
+    expect(t.edited("/w/a.js", "two")).toBeNull();
+    t.ran("node a.js --top 2", true);
+    t.ran("node a.js b.txt", false);
+    expect(t.edited("/w/a.js", "one")).toBe("node a.js --top 2");
+    expect(t.edited("/w/a.js", "two")).toBe("node a.js b.txt");
+    // Another file is changed too: not the same any more.
+    expect(t.edited("/w/b.js", "x")).toBeNull();
+    expect(t.edited("/w/a.js", "one")).toBeNull();
+    // One it was made to work on is not one that fails.
+    t.ran("npm test", false);
+    t.ran("npm test", true);
+    t.edited("/w/a.js", "three");
+    expect(t.edited("/w/a.js", "one")).toBeNull();
   });
 
   it("takes a red build as the code's, whatever it printed", () => {
@@ -160,13 +221,56 @@ describe("a command by what it runs", () => {
       "node /private/var/folders/x/ws/count.js --top 2",
       "cd /var/folders/x/ws && node count.js --top 2",
       'cd "/var/folders/x/ws" && node count.js --top 2',
+      'bash -c "node count.js --top 2"',
+      "/bin/sh -c 'cd /var/folders/x/ws && node count.js --top 2'",
     ]) expect(plainCommand(c, ws), c).toBe("node count.js --top 2");
     expect(plainCommand("cd sub && npm test", ws)).toBe("cd sub && npm test");
+    expect(plainCommand(`bash -c "a" && echo "b"`, ws)).toBe(`bash -c "a" && echo "b"`);
     expect(plainCommand("node ../count.js", ws)).toBe("node ../count.js");
   });
   it("that only handles files says nothing of the code", () => {
     for (const c of ["sed -i 's/a/b/' x.js", "cd app && mv a b", "git diff count.js", "npm install left-pad", "pip3 install x"]) expect(onlyHandlesFiles(c), c).toBe(true);
     for (const c of ["npm test", "node count.js", "npm run build", "cd app && python3 -m pytest", "npx tsc --noEmit"]) expect(onlyHandlesFiles(c), c).toBe(false);
+  });
+});
+
+describe("an option taken for a file's name", () => {
+  const node = "[stderr]\nnode:fs:539\nError: ENOENT: no such file or directory, open '--top'\n    at file:///w/count.js:9:17 {\n  path: '--top'\n}\n\n[exit 1]";
+  it("is told as that, with what each argument is", () => {
+    const n = optionTakenForFile("node count.js --top 2", node, true)!;
+    expect(n).toContain("process.argv[2] 是 --top,process.argv[3] 是 2");
+    expect(n).toContain("没有写文件名");
+    expect(n).toContain('args.splice(at, 2)[1];\n    const file = args[0]');
+    expect(optionTakenForFile("node count.js --top 2 notes.txt", node, true)).toContain("这条命令里是 notes.txt");
+    expect(optionTakenForFile("python3 greet.py --shout", "FileNotFoundError: [Errno 2] No such file or directory: '--shout'\n[exit 1]", false)).toContain('given = "--shout" in args');
+    expect(optionTakenForFile("python3 top.py -n 3", "FileNotFoundError: [Errno 2] No such file or directory: '3'", false)).toContain('del args[at:at + 2]');
+    expect(optionTakenForFile("ruby top.rb -n 3", "No such file or directory @ rb_sysopen - -n", false)).not.toContain("One way");
+    expect(optionTakenForFile("node count.js --top 5", "无法读取 5\n\n[exit 1]", true)).toContain("报错里的 5 不是文件");
+    expect(optionTakenForFile("node count.js --top 2 | head", "Error: ENOENT, open '/w/--top'", true)).not.toContain("head");
+  });
+  it("is not said of a file that is missing, or of another failure", () => {
+    for (const [c, o] of [
+      ["node count.js missing.txt --top 2", "Error: ENOENT: no such file or directory, open 'missing.txt'"],
+      ["node build.js --config prod.json", "Error: ENOENT: no such file or directory, open 'prod.json'"],
+      ["node count.js --top 2", "TypeError: x is not a function\n    at count.js:2:2"],
+      ["node count.js --top 2", "2 files not found: a.txt"],
+      ["node --test count.test.js", "Error: ENOENT, open 'a.txt'"],
+      ["grep --top x", "grep: --top: No such file or directory"],
+      ["npm test -- --top 2", "Error: Cannot find module 'x'"],
+    ]) expect(optionTakenForFile(c, o, true), c).toBeNull();
+  });
+  it("nor is an address a path", () => {
+    expect(urlTakenForFile("错误：无法读取 file:///private/var/w/notes.txt\n\n[exit 1]", true)).toContain("fileURLToPath");
+    expect(urlTakenForFile("Error: ENOENT: no such file or directory, open 'file:///w/notes.txt'", false)).toContain("URL object itself");
+    for (const o of [
+      "Error: ENOENT: no such file or directory, open 'a.txt'\n    at file:///w/count.js:9:17",
+      "Error [ERR_MODULE_NOT_FOUND]: Cannot find module 'file:///w/x.js'",
+      "file:///w/count.js:3\nReferenceError: require is not defined",
+    ]) expect(urlTakenForFile(o, true), o).toBeNull();
+  });
+  it("and an error that comes back is said to be back", () => {
+    expect(sameFailureNote(null, "", true, 3, true)).toContain("又回到了这个报错,这是第 4 次");
+    expect(sameFailureNote(null, "", true, 3)).toContain("已经改了 3 次");
   });
 });
 
@@ -221,7 +325,9 @@ describe("a command that goes on failing alike", () => {
     const r = await goesOn(9, () => "错误:无法读取 5");
     expect(r.results[1]).toContain("一模一样");
     expect(r.results[1]).toContain("count.js:2");
-    expect(r.results[2]).toContain("已经改了 2 次");
+    expect(r.results[2]).toContain("2 次修改之后");
+    // What the 5 is that it cannot read is said each time.
+    for (const x of r.results) expect(x).toContain("报错里的 5 不是文件");
     expect(r.results[2]).toContain("console.error(`错误:无法读取 ${name}`);");
     expect(r.ran).toBe(7);
     // What it came back with stays, and it says what it is stuck on.
@@ -273,6 +379,7 @@ describe("a command that fails after an edit as it did before", () => {
   it("is told the edit was not where the fault is, with the line it names", async () => {
     const r = await edited(ENOENT);
     expect(r[0]).not.toContain("一模一样");
+    expect(r[0]).toContain("process.argv[2] 是 --top");
     expect(r[2]).toContain("一模一样");
     expect(r[2]).toContain("count.js:17");
     expect(r[2]).toContain("const content = readFileSync(filePath);");

@@ -1966,15 +1966,6 @@ body.resizing-x {
   color: var(--text-dim);
 }
 
-.searching-spinner {
-  width: 13px;
-  height: 13px;
-  border: 1.5px solid var(--border-strong);
-  border-top-color: var(--text-dim);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -4947,7 +4938,9 @@ html[data-motion="reduce"] .sw.quick {
   gap: 10px;
   font-size: 13px;
   color: var(--text);
-  background: rgba(14, 15, 18, 0.72);
+  /* The page under it is white in either theme, and a dark veil had the light
+     theme's dark words on it. */
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(2px);
 }
 .canvas-spinner {
@@ -7484,8 +7477,9 @@ body:has(.live-overlay) .win-btn.close:hover {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  margin-top: 18px;
-  padding-right: 4px;
+  /* Level with the box above; the scrollbar stands outside of it. */
+  margin: 18px -10px 0 0;
+  padding-right: 10px;
 }
 .dr-empty {
   margin: 7vh auto 0;
@@ -7611,16 +7605,6 @@ body:has(.live-overlay) .win-btn.close:hover {
   width: auto;
   padding: 9px 18px;
   border-radius: var(--r-md);
-}
-.dr-spin {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  border: 1.5px solid var(--border);
-  border-top-color: var(--text-dim);
-  border-radius: 50%;
-  animation: spin 0.7s linear infinite;
 }
 
 /* Off-screen container; its innerHTML is copied into a print iframe for PDF. */
@@ -8108,6 +8092,7 @@ body:has(.live-overlay) .win-btn.close:hover {
 .cm-run.active .cm-run-label,
 .cm-runbar-label,
 .think-label.is-thinking,
+.going,
 .prefill-label {
   background: linear-gradient(
     90deg,
@@ -8138,6 +8123,7 @@ body:has(.live-overlay) .win-btn.close:hover {
   .cm-run.active .cm-run-label,
   .cm-runbar-label,
   .think-label.is-thinking,
+  .going,
   .prefill-label {
     animation: none;
     background: none;
@@ -8147,6 +8133,7 @@ body:has(.live-overlay) .win-btn.close:hover {
 html[data-motion="reduce"] .cm-run.active .cm-run-label,
 html[data-motion="reduce"] .cm-runbar-label,
 html[data-motion="reduce"] .think-label.is-thinking,
+html[data-motion="reduce"] .going,
 html[data-motion="reduce"] .prefill-label {
   animation: none;
   background: none;
