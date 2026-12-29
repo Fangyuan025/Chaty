@@ -458,6 +458,9 @@ jobs:
 
             ## The knowledge base, while you do something else
 
+            A question with the knowledge base switched on gets its answer again: since v2.4.7 it stood at
+            "searching" for good.
+
             Close the window while a folder is read: it goes on, shows how far it is when you look again,
             can be stopped, and names what it could not read. A message you send meanwhile goes first.
 

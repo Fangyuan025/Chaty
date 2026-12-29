@@ -931,6 +931,11 @@ export async function ragCorpusDocs(maxChars?: number): Promise<RagDocText[]> {
 
 /** Tell the backend the page has booted. A second call in one process lifetime
  *  is the webview having reloaded — see `note_frontend_ready`. */
+/** The page is drawn: its window can be seen. */
+export async function windowReady(): Promise<void> {
+  await invoke("window_ready");
+}
+
 export async function noteFrontendReady(): Promise<void> {
   await invoke("note_frontend_ready");
 }

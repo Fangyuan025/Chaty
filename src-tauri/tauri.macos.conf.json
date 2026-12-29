@@ -8,6 +8,7 @@
         "height": 720,
         "minWidth": 720,
         "minHeight": 480,
+        "visible": false,
         "decorations": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,

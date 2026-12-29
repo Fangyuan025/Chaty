@@ -1026,8 +1026,15 @@ pub struct RagHit {
     pub score: f32,
 }
 
-#[tauri::command(async)]
-pub fn rag_search(app: tauri::AppHandle, query: String, k: Option<usize>) -> Result<Vec<RagHit>, String> {
+/// On a thread that may wait: the embedding model is waited for, and started
+/// where it is not running. (On one of the runtime's own the wait panicked,
+/// the command never answered, and the question stood at "searching" for good.)
+#[tauri::command]
+pub async fn rag_search(app: tauri::AppHandle, query: String, k: Option<usize>) -> Result<Vec<RagHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || search(&app, query, k)).await.map_err(|e| e.to_string())?
+}
+
+fn search(app: &tauri::AppHandle, query: String, k: Option<usize>) -> Result<Vec<RagHit>, String> {
     // How many chunks a question may cite. The old ceiling was 12 with a
     // default of 6, both written here — so a knowledge base of two hundred
     // documents answered out of six chunks no matter how much of it was
@@ -1035,7 +1042,7 @@ pub fn rag_search(app: tauri::AppHandle, query: String, k: Option<usize>) -> Res
     // now; the clamp only keeps a runaway value from reading the whole table
     // into one prompt.
     let k = k.unwrap_or(6).clamp(1, 64);
-    let rows: Vec<ChunkRow> = with_db(&app, |conn| {
+    let rows: Vec<ChunkRow> = with_db(app, |conn| {
         let mut stmt = conn
             .prepare(
                 "SELECT c.id, c.doc_id, d.name, c.seq, c.text, c.embedding
@@ -1064,7 +1071,7 @@ pub fn rag_search(app: tauri::AppHandle, query: String, k: Option<usize>) -> Res
     }
 
     // Dense retrieval (vectors are L2-normalized → dot = cosine).
-    let qv = embed(&app, vec![query.clone()])?
+    let qv = embed(app, vec![query.clone()])?
         .pop()
         .ok_or("empty embedding")?;
     let mut dense: Vec<(usize, f32)> = rows

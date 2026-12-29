@@ -140,6 +140,7 @@ import {
   conversationBranchesSet,
   conversationDocGet,
   conversationDocSet,
+  windowReady,
   notifyDone,
   type NotifyTarget,
   updateProgressText,
@@ -499,6 +500,8 @@ export default function App() {
   const dlFrac = dlOverall(downloads);
   const onDlDoneRef = useRef<(name: string) => void>(() => {});
   useEffect(() => onDownloadDone((task) => onDlDoneRef.current(task.name)), []);
+  // Drawn: the window opens on it, not on an empty page.
+  useEffect(() => void windowReady().catch(() => {}), []);
   /** The model chip: what it says while a model loads, and a key for what
    *  it shows, so a change of it comes in (and its width goes to the new
    *  one) rather than snapping. */

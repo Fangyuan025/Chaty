@@ -193,9 +193,38 @@ fn default_window_size(work_w: f64, work_h: f64) -> (f64, f64) {
     (w.round(), h.round())
 }
 
-/// Size the main window for the screen it opens on, centre it, and show it.
-/// It is created hidden (tauri.conf.json) so it never appears at one size and
-/// then jumps to another — and whatever happens here, it ends up shown.
+/// Whether the main window has been shown since the start.
+static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long the window waits for its page before it is shown without.
+const PAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The main window, shown for the first time.
+fn reveal_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if OPENED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = w.show();
+    // Its icons from the executable, sized for this screen — see winicon.rs.
+    #[cfg(windows)]
+    if let Ok(hwnd) = w.hwnd() {
+        crate::winicon::apply(hwnd);
+    }
+}
+
+/// The page is drawn: the window can be seen.
+#[tauri::command]
+fn window_ready(app: tauri::AppHandle) {
+    reveal_main_window(&app);
+}
+
+/// Size the main window for the screen it opens on and centre it. It is
+/// created hidden (tauri.conf.json, and tauri.macos.conf.json, whose list of
+/// windows stands in place of that one's), so it never appears at one size and
+/// then jumps to another, and is shown once its page is there, where it stood
+/// empty for a moment — and whatever happens to the page, it ends up shown.
 fn open_main_window<R: tauri::Runtime>(app: &tauri::App<R>) {
     let Some(w) = app.get_webview_window("main") else {
         return;
@@ -223,12 +252,11 @@ fn open_main_window<R: tauri::Runtime>(app: &tauri::App<R>) {
         let y = top + ((f64::from(area.size.height) - lh * scale) / 2.0).max(0.0);
         let _ = w.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
     }
-    let _ = w.show();
-    // Its icons from the executable, sized for this screen — see winicon.rs.
-    #[cfg(windows)]
-    if let Ok(hwnd) = w.hwnd() {
-        crate::winicon::apply(hwnd);
-    }
+    let app = app.handle().clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PAGE_WAIT);
+        let _ = app.clone().run_on_main_thread(move || reveal_main_window(&app));
+    });
 }
 
 #[cfg(test)]
@@ -630,6 +658,7 @@ pub fn run() {
             commands::get_hardware_info,
             commands::get_gpu_usage,
             commands::note_frontend_ready,
+            window_ready,
             commands::attach_generation,
             errlog::clear_error_log,
             commands::get_gpu_layer_cap,

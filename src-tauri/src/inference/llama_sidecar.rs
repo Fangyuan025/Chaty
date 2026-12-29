@@ -440,6 +440,15 @@ impl InferenceBackend for LlamaSidecar {
     }
 }
 
+/// The next message, waited for on whatever thread this is: one of the async
+/// runtime's own may not block on a channel, it panics.
+fn wait<T: Send>(rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>) -> Option<T> {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return rx.blocking_recv();
+    }
+    std::thread::scope(|s| s.spawn(|| rx.blocking_recv()).join().ok().flatten())
+}
+
 /// The knowledge base's embedding model, loaded in a sidecar of its own so it
 /// runs beside the chat model and goes when it is unloaded.
 pub struct EmbedClient {
@@ -482,7 +491,7 @@ impl EmbedClient {
             self.proc.forget(&id);
             return Err(format!("{e:#}"));
         }
-        let ev = rx.blocking_recv();
+        let ev = wait(&mut rx);
         self.proc.forget(&id);
         let ev = ev.ok_or_else(|| SidecarExited.to_string())?;
         match ev["event"].as_str() {
@@ -727,6 +736,21 @@ pub fn serve() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command on one of the runtime's own threads waits like any other.
+    #[test]
+    fn a_reply_is_waited_for_on_the_runtime_s_own_threads() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        let on_it = rt.spawn(async {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                let _ = tx.send(7);
+            });
+            (wait(&mut rx), wait(&mut rx))
+        });
+        assert_eq!(rt.block_on(on_it).expect("it does not panic"), (Some(7), None));
+    }
 
     /// A vector crosses the pipe bit for bit.
     #[test]

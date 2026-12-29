@@ -20,6 +20,8 @@
   again beside it, where there was an empty space.
 - **Naming a Code session no longer comes before its answer.** The title is
   made once the first reply is done.
+- **The window opens with the app in it**, at its size, where it stood empty for
+  a moment first.
 
 ### Typing goes where you are looking
 
@@ -114,6 +116,9 @@
 
 ### The knowledge base, while you do something else
 
+- **It answers again.** Since v2.4.7 a question with the knowledge base switched
+  on stood at "searching" and never came to an answer: the search waited for the
+  model that reads documents in a place where waiting ends the search.
 - **It goes on out of sight, and says so when you look.** Close the window
   while a folder is read and open it again: how far it is, and a button to stop
   it, where it showed nothing and would have set about the folder a second time.
