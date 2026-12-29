@@ -14,7 +14,7 @@ g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
 const { runAgentTurn, bsdSedInPlaceHint, emptyArgvHint, nodeOwnOptionHint } = await import("./agentLoop");
-const { namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, urlTakenForFile } = await import("./failedCommand");
+const { askedWithABlank, namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, urlTakenForFile } = await import("./failedCommand");
 
 type Chan = { onmessage?: (ev: { type: string; [k: string]: unknown }) => void };
 
@@ -123,6 +123,19 @@ describe("a failed command sent again", () => {
     expect(outOfScopeNote("ReferenceError: content is not defined", 11, text, true)).toBeNull();
     expect(outOfScopeNote("ReferenceError: filename is not defined", 8, `${text}\n}`, true)).toBeNull();
     expect(outOfScopeNote("TypeError: filename.x is not a function", 8, text, true)).toBeNull();
+  });
+
+  it("wants an option tried the way the user wrote it", () => {
+    const ask = "再加一个 --top N 参数,只显示前 N 个单词";
+    expect(askedWithABlank(ask, "node count.js --top=3")).toEqual({ option: "--top", as: "--top 3" });
+    expect(askedWithABlank("add --top 5 please", 'node count.js a.txt --top="3"')).toEqual({ option: "--top", as: "--top 3" });
+    for (const [a, c] of [
+      [ask, "node count.js --top 3"],
+      ["加一个 --top=N 参数", "node count.js --top=3"],
+      ["加一个 --top 参数", "node count.js --top=3"].map((x) => x.replace("--top 参数", "--top,只显示前几个")),
+      ["加 --topmost N", "node count.js --top=3"],
+      ["改一下标题", "npm test --reporter=dot"],
+    ]) expect(askedWithABlank(a, c), a).toBeNull();
   });
 
   it("knows a text it has seen fail", () => {

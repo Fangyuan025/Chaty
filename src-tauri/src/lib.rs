@@ -16,6 +16,7 @@ pub mod runtimes;
 mod commands;
 pub mod download;
 pub mod edit_match;
+mod fetch;
 pub mod fonts;
 pub mod gpu;
 pub mod hostenv;
@@ -484,6 +485,7 @@ pub fn run() {
             commands::migrate_or_prompt_models(app.handle());
             // Leftovers of cancelled xet fallback downloads (CDN-blocked networks).
             download::clear_stale_xet_tmp(app.handle());
+            download::clear_old_parts(app.handle());
 
             // ---- chaty:// deep link ----
             // macOS registers the scheme via Info.plist (CFBundleURLTypes from
@@ -644,6 +646,7 @@ pub fn run() {
             download::download_model,
             download::download_mlx_repo,
             download::cancel_download,
+            download::discard_download,
             update::check_update,
             update::run_update,
             runtimes::runtimes_info,

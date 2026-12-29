@@ -8,7 +8,6 @@
 //! (`transfer.xethub.hf.co` / `cas-server`) is not behind the same block.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -70,7 +69,7 @@ pub(crate) async fn download_model_into(
     on_progress: &Channel<DownloadProgress>,
 ) -> Result<(), String> {
     let cancel = register_cancel(filename);
-    let result = download_inner(&crate::errlog::chaty_data_dir(), models, url, filename, subdir, on_progress, &cancel).await;
+    let result = download_inner(&crate::errlog::chaty_data_dir(), models, url, filename, subdir, None, on_progress, &cancel).await;
     clear_cancel(filename);
     result
 }
@@ -97,7 +96,11 @@ pub struct HfFile {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum DownloadProgress {
     Progress { downloaded: u64, total: u64 },
-    Done { path: String },
+    /// The connection is gone, and is being tried again.
+    Waiting,
+    /// `fresh`: there was no such file before.
+    #[serde(rename_all = "camelCase")]
+    Done { path: String, fresh: bool },
     Error { message: String },
 }
 
@@ -318,6 +321,11 @@ pub fn clear_stale_xet_tmp(app: &tauri::AppHandle) {
 
 /// Full recursive file listing of a HuggingFace repo: `(path, size)` pairs.
 async fn repo_tree(repo: &str, base: &str) -> Result<Vec<(String, u64)>, String> {
+    Ok(repo_files(repo, base).await?.into_iter().map(|(path, size, _)| (path, size)).collect())
+}
+
+/// The same with the hash of each file: `(path, size, hash)`.
+async fn repo_files(repo: &str, base: &str) -> Result<Vec<(String, u64, String)>, String> {
     let api = format!("{base}/api/models/{repo}/tree/main?recursive=true");
     // Metadata call — a whole-request timeout is right here; without one a
     // hung connection kept the "preparing download" spinner up forever.
@@ -340,7 +348,8 @@ async fn repo_tree(repo: &str, base: &str) -> Result<Vec<(String, u64)>, String>
             let path = it.get("path").and_then(|p| p.as_str()).unwrap_or("");
             if !path.is_empty() {
                 let size = it.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
-                out.push((path.to_string(), size));
+                let id = it.pointer("/lfs/oid").or_else(|| it.get("oid")).and_then(|x| x.as_str()).unwrap_or("");
+                out.push((path.to_string(), size, id.to_string()));
             }
         }
     }
@@ -1657,8 +1666,9 @@ pub async fn list_hf_mlx(repo: String, endpoint: Option<String>) -> Result<MlxRe
 }
 
 /// Download a whole MLX repo into `models/<Name>/` with aggregate progress.
-/// Cancel key = the folder name. On cancel/failure a folder we created is
-/// removed entirely, so a half-downloaded model never shows up in the picker.
+/// Cancel key = the folder name. It comes together in a folder of its own and
+/// takes its place once whole, so a half-downloaded model never shows up in
+/// the picker, and one downloaded anew can be used until then.
 #[tauri::command]
 pub async fn download_mlx_repo(
     app: tauri::AppHandle,
@@ -1669,6 +1679,32 @@ pub async fn download_mlx_repo(
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let models = crate::commands::models_download_dir(&app)?;
     download_mlx_repo_inner(&root, &models, repo, endpoint, on_progress).await
+}
+
+/// Where model folders come together, inside the models folder.
+pub(crate) const STAGED: &str = ".downloads";
+/// In such a folder: the hash each finished file had when it came.
+const CAME: &str = ".came.json";
+
+fn read_came(staged: &std::path::Path) -> HashMap<String, String> {
+    std::fs::read(staged.join(CAME)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// What a file's own progress is in a download of several: `base` came before.
+fn tell(on: &Channel<DownloadProgress>, base: u64, total: u64) -> impl FnMut(crate::fetch::Said) + Send + '_ {
+    move |s| {
+        let _ = on.send(match s {
+            crate::fetch::Said::At { done, total: own } => {
+                DownloadProgress::Progress { downloaded: base + done, total: if total > 0 { total } else { own } }
+            }
+            crate::fetch::Said::Waiting => DownloadProgress::Waiting,
+        });
+    }
+}
+
+/// A repo's name as a folder's.
+fn folder_name(s: &str) -> String {
+    s.chars().map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect()
 }
 
 async fn download_mlx_repo_inner(
@@ -1683,90 +1719,93 @@ async fn download_mlx_repo_inner(
     if repo.is_empty() || !repo.contains('/') {
         return Err(trf!("请输入有效的 Hugging Face 仓库(owner/name)", "enter a valid Hugging Face repo (owner/name)"));
     }
-    let mut files = mlx_files(&repo_tree(&repo, &base).await?);
+    let tree = repo_files(&repo, &base).await?;
+    let mut files = mlx_files(&tree.iter().map(|(p, s, _)| (p.clone(), *s)).collect::<Vec<_>>());
     mlx_repo_check(&files)?;
     // Small aux files first, shards last — a failure wastes as little
-    // bandwidth as possible and the cleanup below covers the rest.
+    // bandwidth as possible.
     files.sort_by_key(|(_, s)| *s);
 
-    let name: String = repo
-        .rsplit('/')
-        .next()
-        .unwrap_or(&repo)
-        .chars()
-        .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
-        .collect();
+    let name = folder_name(repo.rsplit('/').next().unwrap_or(&repo));
     let dir = models_dir.join(&name);
-    let previous = set_model_aside(&dir)?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let staged = models_dir.join(STAGED).join(&name);
+    std::fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
 
     let cancel = register_cancel(&name);
+    let mut fresh = true;
     let result = async {
         let client = crate::http::download_client(UA)?;
+        let id_of: HashMap<&str, &str> = tree.iter().map(|(p, _, id)| (p.as_str(), id.as_str())).collect();
         let total: u64 = files.iter().map(|(_, s)| *s).sum();
-        let mut downloaded: u64 = 0;
-        let mut last = std::time::Instant::now();
+        // What a download that failed had brought already, as long as it is
+        // still what the repo has.
+        let mut came = read_came(&staged);
+        came.retain(|path, id| {
+            let dest = staged.join(path);
+            let size = files.iter().find(|(p, _)| p == path).map(|(_, s)| *s);
+            let good = !id.is_empty() && id_of.get(path.as_str()) == Some(&id.as_str()) && size == std::fs::metadata(&dest).ok().map(|m| m.len());
+            if !good {
+                let _ = std::fs::remove_file(&dest);
+            }
+            good
+        });
+        let mut downloaded: u64 = files.iter().filter(|(p, _)| came.contains_key(p)).map(|(_, s)| *s).sum();
+        let begun: u64 = files.iter().filter(|(p, _)| !came.contains_key(p)).map(|(p, _)| crate::fetch::present(&staged.join(p))).sum();
+        crate::fetch::room_for(&staged, total.saturating_sub(downloaded + begun))?;
         let _ = on_progress.send(DownloadProgress::Progress { downloaded, total });
         for (path, size) in &files {
+            if came.contains_key(path) {
+                continue;
+            }
             let url = format!("{base}/{repo}/resolve/main/{path}?download=true");
-            let dest = dir.join(path);
-            let tmp = dir.join(format!("{path}.part"));
+            let dest = staged.join(path);
             // An image model's files sit in component folders.
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let mut resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-            if resp.status() == reqwest::StatusCode::FORBIDDEN {
-                // Mirrors don't speak the xet protocol — no fallback there,
-                // just a clear "switch endpoints" error.
-                if !is_official_hf(&base) {
-                    return Err(mirror_403_message(resp.status()));
+            match crate::fetch::fetch(&client, &url, &dest, &cancel, &mut tell(&on_progress, downloaded, total)).await {
+                Ok(_) => {}
+                Err(crate::fetch::Halt::Status(reqwest::StatusCode::FORBIDDEN)) => {
+                    // Mirrors don't speak the xet protocol — no fallback there,
+                    // just a clear "switch endpoints" error.
+                    if !is_official_hf(&base) {
+                        return Err(mirror_403_message(reqwest::StatusCode::FORBIDDEN));
+                    }
+                    // CDN block — fetch this file over xet instead (small JSON
+                    // files are served by hf.co directly and never land here).
+                    let done_base = downloaded;
+                    let progress = on_progress.clone();
+                    xet_fallback_download(
+                        &repo,
+                        "main",
+                        path,
+                        &dest,
+                        root,
+                        move |d, _| {
+                            let _ = progress.send(DownloadProgress::Progress { downloaded: done_base + d, total });
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .map_err(|e| if e == CANCELLED { e } else { cdn_blocked_message(&e) })?;
                 }
-                // CDN block — fetch this file over xet instead (small JSON
-                // files are served by hf.co directly and never land here).
-                let done_base = downloaded;
-                let progress = on_progress.clone();
-                xet_fallback_download(
-                    &repo,
-                    "main",
-                    path,
-                    &dest,
-                    root,
-                    move |d, _| {
-                        let _ = progress.send(DownloadProgress::Progress {
-                            downloaded: done_base + d,
-                            total,
-                        });
-                    },
-                    &cancel,
-                )
-                .await
-                .map_err(|e| if e == CANCELLED { e } else { cdn_blocked_message(&e) })?;
-                downloaded = done_base + size;
-                let _ = on_progress.send(DownloadProgress::Progress { downloaded, total });
-                continue;
+                Err(h @ crate::fetch::Halt::Status(_)) => return Err(format!("{} ({path})", h.words())),
+                Err(h) => return Err(h.words()),
             }
-            if !resp.status().is_success() {
-                return Err(trf!("下载失败:HTTP {} ({path})", "download failed: HTTP {} ({path})", resp.status()));
-            }
-            let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-            while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-                if cancel.load(Ordering::SeqCst) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(CANCELLED.into());
-                }
-                file.write_all(&chunk).map_err(|e| e.to_string())?;
-                downloaded += chunk.len() as u64;
-                if last.elapsed().as_millis() >= 200 {
-                    let _ = on_progress.send(DownloadProgress::Progress { downloaded, total });
-                    last = std::time::Instant::now();
-                }
-            }
-            file.flush().ok();
-            drop(file);
-            std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+            downloaded += size;
+            let _ = on_progress.send(DownloadProgress::Progress { downloaded, total });
+            came.insert(path.clone(), id_of.get(path.as_str()).unwrap_or(&"").to_string());
+            let _ = std::fs::write(staged.join(CAME), serde_json::to_vec(&came).unwrap_or_default());
         }
+        // Whole: into its place, the old copy — if there is one — out of it.
+        let _ = std::fs::remove_file(staged.join(CAME));
+        let previous = set_model_aside(&dir)?;
+        if let Err(e) = std::fs::rename(&staged, &dir) {
+            restore_set_aside(&dir, previous);
+            return Err(trf!("无法把下载好的模型放进模型文件夹:{e}", "could not put the downloaded model into the models folder: {e}"));
+        }
+        fresh = previous.is_none();
+        discard_set_aside(previous);
         Ok::<String, String>(dir.to_string_lossy().to_string())
     }
     .await;
@@ -1774,19 +1813,83 @@ async fn download_mlx_repo_inner(
 
     match &result {
         Ok(path) => {
-            // The new copy is complete — the old one can go.
-            discard_set_aside(previous);
-            let _ = on_progress.send(DownloadProgress::Done { path: path.clone() });
+            let _ = on_progress.send(DownloadProgress::Done { path: path.clone(), fresh });
         }
         Err(e) => {
-            // Never leave a half-model behind: it would pass is_mlx_dir and
-            // list as loadable. Then put back whatever was there before.
-            let _ = std::fs::remove_dir_all(&dir);
-            restore_set_aside(&dir, previous);
+            // Stopped, it goes; failed, it stays for the next time.
+            if e == CANCELLED {
+                let _ = std::fs::remove_dir_all(&staged);
+            }
             let _ = on_progress.send(DownloadProgress::Error { message: e.clone() });
         }
     }
+    let _ = std::fs::remove_dir(models_dir.join(STAGED));
     result
+}
+
+/// A download that was stopped, or failed and is put away: what it had brought
+/// goes too. `folder` is the model's folder and `files` what was being fetched
+/// into it; `parts` are the parts of a split model that did arrive, of no use
+/// without the rest. What is being fetched there by another stays.
+#[tauri::command]
+pub fn discard_download(app: tauri::AppHandle, folder: String, files: Vec<String>, parts: Vec<String>) -> Result<(), String> {
+    let name = folder_name(folder.trim());
+    if name.is_empty() || name == "." || name == ".." {
+        return Ok(());
+    }
+    let models = crate::commands::models_download_dir(&app)?;
+    let busy = |key: &str| CANCELS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(key));
+    let dir = models.join(&name);
+    for f in files.iter().map(|f| folder_name(f)).filter(|f| !busy(f)) {
+        crate::fetch::drop_part(&dir.join(f));
+    }
+    for f in parts.iter().map(|f| folder_name(f)).filter(|f| gguf_part(f) && !busy(f)) {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+    // The folder too, if that leaves nothing in it.
+    let _ = std::fs::remove_dir(&dir);
+    if !busy(&name) {
+        let _ = std::fs::remove_dir_all(models.join(STAGED).join(&name));
+        let _ = std::fs::remove_dir(models.join(STAGED));
+    }
+    Ok(())
+}
+
+fn gguf_part(name: &str) -> bool {
+    crate::commands::gguf_shard_index(&name.to_lowercase()).is_some()
+}
+
+/// Unfinished downloads nobody has gone on with for a week. Called once at
+/// startup.
+pub fn clear_old_parts(app: &tauri::AppHandle) {
+    let roots = crate::commands::model_dirs(app);
+    std::thread::spawn(move || {
+        for root in roots {
+            for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+                if e.path().is_dir() && e.file_name() != STAGED {
+                    crate::fetch::drop_old_parts_in(&e.path());
+                }
+            }
+            for e in std::fs::read_dir(root.join(STAGED)).into_iter().flatten().flatten() {
+                if newest(&e.path()).and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 7 * 24 * 3600) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
+            let _ = std::fs::remove_dir(root.join(STAGED));
+        }
+    });
+}
+
+/// When anything in `dir` was last written.
+fn newest(dir: &std::path::Path) -> Option<std::time::SystemTime> {
+    let own = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| if e.path().is_dir() { newest(&e.path()) } else { e.metadata().and_then(|m| m.modified()).ok() })
+        .chain(own)
+        .max()
 }
 
 /// Move an existing model folder out of the way before downloading over it.
@@ -1821,6 +1924,12 @@ fn restore_set_aside(dir: &std::path::Path, previous: Option<std::path::PathBuf>
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct Group {
+    files: Vec<String>,
+    bytes: u64,
+}
+
 /// Stream `url` into `models/[subdir/]<filename>`, reporting progress on
 /// `on_progress`. Writes to a `.part` file first and renames on success.
 /// `subdir` (one path segment) is the folder layout used for vision models —
@@ -1835,6 +1944,10 @@ pub async fn download_model(
     // own folder, which is where its VAE and text encoder belong. Must be
     // inside one of the models roots.
     dir: Option<String>,
+    // The files this one belongs with — a split model's parts, its vision
+    // encoder — and how much they are in all: room for all of them is looked
+    // for before the first.
+    group: Option<Group>,
     on_progress: Channel<DownloadProgress>,
 ) -> Result<(), String> {
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -1858,7 +1971,7 @@ pub async fn download_model(
     };
     let cancel = register_cancel(&filename);
     let result =
-        download_inner(&root, &models, &url, &filename, subdir.as_deref(), &on_progress, &cancel)
+        download_inner(&root, &models, &url, &filename, subdir.as_deref(), group.as_ref(), &on_progress, &cancel)
             .await;
     clear_cancel(&filename);
     if let Err(ref e) = result {
@@ -1873,14 +1986,11 @@ async fn download_inner(
     url: &str,
     filename: &str,
     subdir: Option<&str>,
+    group: Option<&Group>,
     on_progress: &Channel<DownloadProgress>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let sanitize = |s: &str| -> String {
-        s.chars()
-            .map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c })
-            .collect()
-    };
+    let sanitize = folder_name;
     let mut dir = models_dir.to_path_buf();
     if let Some(sub) = subdir {
         let sub = sanitize(sub.trim());
@@ -1904,15 +2014,41 @@ async fn download_inner(
         return Err(trf!("只能下载模型文件和它的配置", "only model files and their configs: .gguf / .safetensors / .json / .tiktoken").into());
     }
     let dest = dir.join(&safe);
-    let tmp = dir.join(format!("{safe}.part"));
+    let fresh = !dest.exists();
+    let done = |path: &std::path::Path| {
+        let _ = on_progress.send(DownloadProgress::Done { path: path.to_string_lossy().to_string(), fresh });
+    };
+    // Here already, letter for letter: a vision encoder that came with
+    // another build of the model.
+    if dest.is_file() {
+        if let Some(n) = crate::fetch::here_already(UA, url, &dest).await {
+            let _ = on_progress.send(DownloadProgress::Progress { downloaded: n, total: n });
+            done(&dest);
+            return Ok(());
+        }
+    }
+    if let Some(g) = group {
+        let here: u64 = g.files.iter().map(|f| crate::fetch::present(&dir.join(sanitize(f)))).sum();
+        crate::fetch::room_for(&dir, g.bytes.saturating_sub(here))?;
+    }
 
     let client = crate::http::download_client(UA)?;
-    let mut resp = client.get(url).send().await.map_err(|e| e.to_string())?;
-    if resp.status() == reqwest::StatusCode::FORBIDDEN {
-        // Network-level CDN block (cas-bridge 403) — retry over xet. Only
-        // official resolve URLs parse here; mirror endpoints (which don't
-        // speak xet) get a clear "switch endpoints" error instead.
-        if let Some((repo, revision, path)) = parse_hf_resolve_url(url) {
+    match crate::fetch::fetch(&client, url, &dest, cancel, &mut tell(on_progress, 0, 0)).await {
+        Ok(_) => {}
+        Err(crate::fetch::Halt::Cancelled) => {
+            // The folder made for it, if there is nothing else in it.
+            if dir != models_dir {
+                let _ = std::fs::remove_dir(&dir);
+            }
+            return Err(CANCELLED.into());
+        }
+        Err(crate::fetch::Halt::Status(reqwest::StatusCode::FORBIDDEN)) => {
+            // Network-level CDN block (cas-bridge 403) — retry over xet. Only
+            // official resolve URLs parse here; mirror endpoints (which don't
+            // speak xet) get a clear "switch endpoints" error instead.
+            let Some((repo, revision, path)) = parse_hf_resolve_url(url) else {
+                return Err(mirror_403_message(reqwest::StatusCode::FORBIDDEN));
+            };
             let progress = on_progress.clone();
             xet_fallback_download(
                 &repo,
@@ -1927,49 +2063,10 @@ async fn download_inner(
             )
             .await
             .map_err(|e| if e == CANCELLED { e } else { cdn_blocked_message(&e) })?;
-            on_progress
-                .send(DownloadProgress::Done {
-                    path: dest.to_string_lossy().to_string(),
-                })
-                .ok();
-            return Ok(());
         }
-        return Err(mirror_403_message(resp.status()));
+        Err(h) => return Err(h.words()),
     }
-    if !resp.status().is_success() {
-        return Err(trf!("下载失败:HTTP {}", "download failed: HTTP {}", resp.status()));
-    }
-    let total = resp.content_length().unwrap_or(0);
-
-    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    let mut downloaded: u64 = 0;
-    let mut last = std::time::Instant::now();
-    on_progress
-        .send(DownloadProgress::Progress { downloaded, total })
-        .ok();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-        if cancel.load(Ordering::SeqCst) {
-            drop(file);
-            let _ = std::fs::remove_file(&tmp);
-            return Err(CANCELLED.into());
-        }
-        file.write_all(&chunk).map_err(|e| e.to_string())?;
-        downloaded += chunk.len() as u64;
-        if last.elapsed().as_millis() >= 200 {
-            on_progress
-                .send(DownloadProgress::Progress { downloaded, total })
-                .ok();
-            last = std::time::Instant::now();
-        }
-    }
-    file.flush().ok();
-    drop(file);
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
-    on_progress
-        .send(DownloadProgress::Done {
-            path: dest.to_string_lossy().to_string(),
-        })
-        .ok();
+    done(&dest);
     Ok(())
 }
 
@@ -2814,7 +2911,7 @@ mod tests {
         let root = fresh_root("ok");
         let (ch, events) = test_channel();
         let cancel = AtomicBool::new(false);
-        download_inner(&root, &root.join("models"), &format!("http://127.0.0.1:{port}/f.gguf"), "f.gguf", None, &ch, &cancel)
+        download_inner(&root, &root.join("models"), &format!("http://127.0.0.1:{port}/f.gguf"), "f.gguf", None, None, &ch, &cancel)
             .await
             .unwrap();
         let dest = root.join("models").join("f.gguf");
@@ -2825,13 +2922,108 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A repo on a server that hangs up half way through `cut`, and is gone
+    /// from then on. What it was asked for is kept.
+    fn serve_repo(files: Vec<(&'static str, Vec<u8>)>, cut: Option<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let mut buf = Vec::new();
+                let mut b = [0u8; 2048];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(n) if n > 0 => buf.extend_from_slice(&b[..n]),
+                        _ => break,
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let from: usize = head
+                    .lines()
+                    .find_map(|l| l.to_lowercase().strip_prefix("range: bytes=").and_then(|r| r.trim_end_matches('-').parse().ok()))
+                    .unwrap_or(0);
+                if path.contains("/tree/") {
+                    let list: Vec<_> = files.iter().map(|(p, b)| serde_json::json!({"path": p, "size": b.len(), "oid": format!("id-{p}-{}", b.len())})).collect();
+                    let body = serde_json::to_vec(&list).unwrap();
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes());
+                    let _ = s.write_all(&body);
+                    continue;
+                }
+                let Some((name, body)) = files.iter().find(|(p, _)| path.contains(&format!("/main/{p}?"))) else { continue };
+                seen.lock().unwrap().push(format!("{name}@{from}"));
+                let span = if from > 0 { format!("content-range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()) } else { String::new() };
+                let status = if from > 0 { "206 Partial Content" } else { "200 OK" };
+                let out = &body[from..];
+                let _ = s.write_all(
+                    format!("HTTP/1.1 {status}\r\n{span}etag: \"{name}\"\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", out.len()).as_bytes(),
+                );
+                if cut == Some(*name) {
+                    let _ = s.write_all(&out[..out.len() / 2]);
+                    return;
+                }
+                let _ = s.write_all(out);
+            }
+        });
+        (base, asked)
+    }
+
+    #[tokio::test]
+    async fn an_mlx_folder_goes_on_from_the_file_it_broke_off_in() {
+        let root = fresh_root("mlx-resume");
+        let models = root.join("models");
+        let shard = |seed: u8| (0..300_000u32).map(|i| (i as u8).wrapping_mul(seed)).collect::<Vec<u8>>();
+        let files = || {
+            vec![
+                ("config.json", b"{\"model_type\": \"qwen3\"}".to_vec()),
+                ("tokenizer.json", b"{}".to_vec()),
+                ("model-00001-of-00002.safetensors", shard(3)),
+                ("model-00002-of-00002.safetensors", [shard(5), vec![1]].concat()),
+            ]
+        };
+        // An older copy is there, and stays in use until the new one is whole.
+        let dir = models.join("Tiny-4bit");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), "old").unwrap();
+        std::fs::write(dir.join("model.safetensors"), "old").unwrap();
+
+        let (base, _) = serve_repo(files(), Some("model-00002-of-00002.safetensors"));
+        let (ch, events) = test_channel();
+        let err = download_mlx_repo_inner(&root, &models, "me/Tiny-4bit".into(), Some(base), ch).await.unwrap_err();
+        assert!(err.contains("还在") || err.contains("is kept"), "{err}");
+        assert!(events.lock().unwrap().iter().any(|e| e.contains("waiting")));
+        assert_eq!(std::fs::read_to_string(dir.join("config.json")).unwrap(), "old");
+        let listed: Vec<String> = crate::commands::list_models_in(vec![models.clone()]).into_iter().map(|m| m.name).collect();
+        assert!(listed.iter().all(|n| n == "Tiny-4bit"), "{listed:?}");
+
+        let (base, asked) = serve_repo(files(), None);
+        let (ch, events) = test_channel();
+        let got = download_mlx_repo_inner(&root, &models, "me/Tiny-4bit".into(), Some(base), ch).await.unwrap();
+        assert_eq!(got, dir.to_string_lossy());
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1, "only the shard it broke off in: {asked:?}");
+        assert!(asked[0].starts_with("model-00002-of-00002.safetensors@") && !asked[0].ends_with("@0"), "{asked:?}");
+        let first = events.lock().unwrap()[0].clone();
+        assert!(first.contains("300025") || first.contains("30002"), "shows what is here from the first: {first}");
+        for (name, body) in files() {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), body, "{name}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4, "nothing of the old copy, nothing beside the new");
+        assert_eq!(std::fs::read_dir(&models).unwrap().count(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[tokio::test]
     async fn non_hf_403_reports_plain_error() {
         let port = serve_once("403 Forbidden", Vec::new());
         let root = fresh_root("403");
         let (ch, _events) = test_channel();
         let cancel = AtomicBool::new(false);
-        let err = download_inner(&root, &root.join("models"), &format!("http://127.0.0.1:{port}/f.gguf"), "f.gguf", None, &ch, &cancel)
+        let err = download_inner(&root, &root.join("models"), &format!("http://127.0.0.1:{port}/f.gguf"), "f.gguf", None, None, &ch, &cancel)
             .await
             .unwrap_err();
         assert!(err.contains("403"), "unexpected error: {err}");
@@ -2862,7 +3054,7 @@ mod tests {
         let (ch, events) = test_channel();
         let cancel = AtomicBool::new(false);
         let url = format!("https://huggingface.co/{E2E_REPO}/resolve/main/{E2E_FILE}?download=true");
-        download_inner(&root, &root.join("models"), &url, E2E_FILE, Some("MiniLM"), &ch, &cancel)
+        download_inner(&root, &root.join("models"), &url, E2E_FILE, Some("MiniLM"), None, &ch, &cancel)
             .await
             .unwrap();
         assert_gguf(&root.join("models").join("MiniLM").join(E2E_FILE));
@@ -2872,6 +3064,56 @@ mod tests {
         // xet tmp dir (if the fallback ran) cleaned up
         let leftovers = std::fs::read_dir(root.join("xet-tmp")).map(|d| d.count()).unwrap_or(0);
         assert_eq!(leftovers, 0, "xet-tmp not cleaned");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The real CDN goes on from where a download was left, and is not asked
+    /// for a file that is here already.
+    #[tokio::test]
+    #[ignore]
+    async fn download_e2e_goes_on_and_knows_what_it_has() {
+        let root = fresh_root("e2e-resume");
+        let models = root.join("models");
+        let url = format!("https://huggingface.co/{E2E_REPO}/resolve/main/{E2E_FILE}?download=true");
+        // Left at the first few hundred kilobytes, as an app that quit leaves it.
+        let cancel = AtomicBool::new(false);
+        let client = crate::http::download_client(UA).unwrap();
+        std::fs::create_dir_all(&models).unwrap();
+        let dest = models.join(E2E_FILE);
+        let some = AtomicBool::new(false);
+        let mut say = |s: crate::fetch::Said| {
+            if let crate::fetch::Said::At { done, .. } = s {
+                some.fetch_or(done > 0, Ordering::SeqCst);
+            }
+        };
+        tokio::select! {
+            r = crate::fetch::fetch(&client, &url, &dest, &cancel, &mut say) => panic!("too quick to cut short: {r:?}"),
+            _ = async { while !some.load(Ordering::SeqCst) { tokio::time::sleep(std::time::Duration::from_millis(1)).await } } => {}
+        }
+        let had = crate::fetch::present(&dest);
+        assert!(had > 0 && !dest.exists(), "{had}");
+
+        let (ch, events) = test_channel();
+        download_inner(&root, &models, &url, E2E_FILE, None, None, &ch, &cancel).await.unwrap();
+        let first = events.lock().unwrap()[0].clone();
+        assert!(first.contains(&format!("\"downloaded\":{had}")), "{first} from {had}");
+        let whole = std::fs::read(&dest).unwrap();
+        assert_gguf(&dest);
+
+        // Here already: said to be done without a byte more. Changed on this
+        // side, it comes again.
+        let (ch, events) = test_channel();
+        download_inner(&root, &models, &url, E2E_FILE, None, None, &ch, &cancel).await.unwrap();
+        let evs = events.lock().unwrap().clone();
+        assert_eq!(evs.len(), 2, "{evs:?}");
+        assert!(evs[1].contains("\"fresh\":false"), "{evs:?}");
+        let mut other = whole.clone();
+        other[5000] ^= 1;
+        std::fs::write(&dest, &other).unwrap();
+        let (ch, _) = test_channel();
+        download_inner(&root, &models, &url, E2E_FILE, None, None, &ch, &cancel).await.unwrap();
+        assert!(std::fs::read(&dest).unwrap() == whole, "the changed copy was kept");
+        assert_eq!(std::fs::read_dir(&models).unwrap().count(), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

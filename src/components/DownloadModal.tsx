@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useDialogFocus } from "../lib/focus";
 import { dlCancel, dlDismiss, useDownloads, type DlTask } from "../lib/downloads";
-import { runStoreDownload, storeNeedBytes, storeTaskId } from "../lib/storeDownload";
+import { runStoreDownload, storeInstalled, storeNeedBytes, storeTaskId } from "../lib/storeDownload";
 import { Exit } from "./Exit";
 import { imeEnter } from "../lib/ime";
 import { platform } from "@tauri-apps/plugin-os";
@@ -18,6 +18,8 @@ import {
   type HfModelHit,
   type HfModelDetail,
   getHardwareInfo,
+  listModels,
+  type ModelEntry,
   type HardwareInfo,
 } from "../lib/ipc";
 import { classifyCatalogueFit, estimateStoreMemory } from "../lib/storeMemory";
@@ -97,7 +99,9 @@ function DownloadsStrip({
                 <span className="dl-row-fill" style={{ transform: `scaleX(${x.state === "running" ? pct / 100 : x.state === "done" ? 1 : pct / 100})` }} />
               </span>
               <span className="dl-row-sub">
-                {x.state === "running"
+                {x.state === "running" && x.waiting
+                  ? `${Math.floor(pct)}% · ${t("dlWaiting")}`
+                  : x.state === "running"
                   ? `${Math.floor(pct)}% · ${fmtSize(x.done)}${x.total ? ` / ${fmtSize(x.total)}` : ""}${x.eta !== null ? ` · ${t("etaLeft")} ~${fmtTime(x.eta)}` : ""}`
                   : x.state === "done"
                     ? t("dlRowDone")
@@ -113,6 +117,11 @@ function DownloadsStrip({
                 {x.state === "done" && x.path && onLoad && (
                   <button type="button" className="dl-row-load" onClick={() => onLoad(x.path!)}>
                     {t("dlLoad")}
+                  </button>
+                )}
+                {x.state === "error" && x.again && (
+                  <button type="button" className="dl-row-load" onClick={x.again}>
+                    {t("podcastRetry")}
                   </button>
                 )}
                 <button type="button" className="dl-row-act" title={t("close")} aria-label={t("close")} onClick={() => dlDismiss(x.id)}>
@@ -177,6 +186,15 @@ export function DownloadModal({
   const tasks = useDownloads();
   const [error, setError] = useState("");
   const seq = useRef(0);
+  // What is on this computer, asked again as a download ends: a model that is
+  // here is loaded, not downloaded a second time.
+  const [installed, setInstalled] = useState<ModelEntry[]>([]);
+  const ended = tasks.filter((x) => x.state !== "running").length;
+  useEffect(() => {
+    let live = true;
+    void listModels().then((m) => { if (live) setInstalled(m); }).catch(() => {});
+    return () => { live = false; };
+  }, [ended]);
 
   const runSearch = useCallback(
     async (q: string, f: "gguf" | "mlx", s: typeof sort, k: "all" | "text" | "image" | "music") => {
@@ -273,6 +291,9 @@ export function DownloadModal({
   // if it is in.
   const running = detail ? tasks.find((x) => x.repo === detail.id && x.state === "running") : undefined;
   const thisTask = detail ? tasks.find((x) => x.id === storeTaskId(detail, quantIdx)) : undefined;
+  const here = detail
+    ? (storeInstalled(detail, quantIdx, installed) ?? (thisTask?.state === "done" ? (thisTask.path ?? null) : null))
+    : null;
   const shownTasks = tasks.filter((x) => x.state !== "cancelled");
   // A missing hardware snapshot is genuinely unknown; do not infer
   // "CPU-only" from installed RAM when the GPU query failed.
@@ -380,6 +401,9 @@ export function DownloadModal({
                 <div className="store-empty store-list-failed">
                   <div>{hfErrorText(listError, t)}</div>
                   <div className="store-list-failed-hint">{t("storePasteRepo")}</div>
+                  <button type="button" className="dl-row-load" onClick={() => void runSearch(query, format, sort, task)}>
+                    {t("podcastRetry")}
+                  </button>
                 </div>
               ) : hits.length === 0 ? (
                 <div className="store-empty">{t("storeNoResults")}</div>
@@ -489,16 +513,26 @@ export function DownloadModal({
                       disabled={!!running || detail.quants.length <= 1}
                       ariaLabel={t("storeQuant")}
                       onChange={(v) => setQuantIdx(v)}
-                      options={detail.quants.map((q, i) => ({ value: i, label: `${q.label} · ${fmtSize(q.size)}` }))}
+                      options={detail.quants.map((q, i) => ({
+                        value: i,
+                        label: `${q.label} · ${fmtSize(q.size)}${storeInstalled(detail, i, installed) ? ` · ${t("dlRowDone")}` : ""}`,
+                      }))}
                     />
                     {running ? (
                       <button className="dl-cancel" title={t("cancel")} onClick={() => void dlCancel(running.id)}>
                         <Icon name="x" size={12} strokeWidth={2.2} />
                       </button>
-                    ) : thisTask?.state === "done" && thisTask.path && onLoad ? (
-                      <button className="dl-get store-get" onClick={() => onLoad(thisTask.path!)}>
-                        {t("setupLoad")}
-                      </button>
+                    ) : here && onLoad ? (
+                      <>
+                        <button className="dl-get store-get" onClick={() => onLoad(here)}>
+                          {t("setupLoad")}
+                        </button>
+                        {!detail.unsupported && (
+                          <button className="dl-cancel store-anew" title={t("dlAnew")} aria-label={t("dlAnew")} onClick={() => startDownload(detail, quantIdx)}>
+                            <Icon name="refresh" size={13} />
+                          </button>
+                        )}
+                      </>
                     ) : (
                       <button
                         className="dl-get store-get"
@@ -517,6 +551,7 @@ export function DownloadModal({
                       <span className="dl-pct">
                         {fmtSize(running.done)}
                         {running.total ? ` / ${fmtSize(running.total)}` : ""}
+                        {running.waiting ? ` · ${t("dlWaiting")}` : ""}
                         {running.eta !== null ? ` · ${t("etaLeft")} ~${fmtTime(running.eta)}` : ""}
                       </span>
                     </div>

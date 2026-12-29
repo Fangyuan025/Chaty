@@ -190,6 +190,24 @@ export function optionTakenForFile(command: string, output: string, zh: boolean)
     : `[note] ${taken} in the error is no file but one of the command's options: ${given}. The line that gets the file's name took it for one. Take the option${valued ? " and its value, which are two arguments," : ""} out of the arguments first; the first of what is left is the file's name${file ? `, here ${file}.` : ". This command names no file, so the default is the one to use."}`) + shown;
 }
 
+/** An option the user wrote with a blank after it (`--top N`), tried with an
+ *  equals sign only: the way as asked for. Asked for `--top N`, chaty-qwen3.5-4b
+ *  read `--top=` alone, tried `--top=3`, and gave `--top N` as the usage. */
+export function askedWithABlank(asked: string, command: string): { option: string; as: string } | null {
+  for (const m of command.matchAll(/(?:^|\s)(--[a-z][\w-]*)=(["']?)([^\s"']+)\2/gi)) {
+    const [, option, , value] = m;
+    const wrote = new RegExp(`${option}[ \\u00a0]+(?:[A-Z]\\b|\\d|<|\\[|[\\u4e00-\\u9fff])`);
+    if (wrote.test(asked) && !asked.includes(`${option}=`)) return { option, as: `${option} ${value}` };
+  }
+  return null;
+}
+
+export function askedWithABlankNote(a: { option: string; as: string }, zh: boolean): string {
+  return zh
+    ? `[提示] 用户写的用法是 \`${a.option}\` 后面空一格再写值,刚才试的是等号写法。照用户的写法 \`${a.as}\` 也跑一遍,两种都要能用。`
+    : `[note] The user wrote \`${a.option}\` with a space before its value, and this tried it with an equals sign. Run it the user's way too, \`${a.as}\`: both should work.`;
+}
+
 /** A path in the form of an address handed to a file call: "ENOENT … open
  *  'file:///w/notes.txt'", for a file that is there. `new URL("notes.txt",
  *  import.meta.url).href` is how it comes about, and chaty-qwen3.5-4b, which

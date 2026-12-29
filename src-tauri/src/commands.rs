@@ -1771,6 +1771,17 @@ pub(crate) fn list_models_in(roots: Vec<PathBuf>) -> Vec<ModelEntry> {
             if n != 1 {
                 return;
             }
+            // The first part of a split model whose others are still coming,
+            // or whose download failed: it does not load, and going on with
+            // the download makes a model of it.
+            let of = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit('-').next()).and_then(|s| s.parse().ok());
+            if of.is_some_and(|of: usize| gguf_parts(&path).len() < of)
+                && path.parent().and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|rd| {
+                    rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "part"))
+                })
+            {
+                return;
+            }
         }
         let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
         if seen.insert(canon) {

@@ -505,7 +505,7 @@ async fn fetch_index() -> Result<(), String> {
 }
 
 /// Hex SHA-256 of a file.
-fn sha256_of(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
     use sha2::Digest;
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut h = sha2::Sha256::new();

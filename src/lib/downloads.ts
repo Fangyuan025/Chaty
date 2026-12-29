@@ -7,7 +7,7 @@
  *  it was started. */
 import { useSyncExternalStore } from "react";
 import { etaSeconds, type EtaSample } from "./eta";
-import { cancelDownload } from "./ipc";
+import { cancelDownload, discardDownload } from "./ipc";
 
 export type DlState = "running" | "done" | "error" | "cancelled";
 
@@ -25,12 +25,22 @@ export interface DlTask {
   /** Seconds left, once there is enough to say. */
   eta: number | null;
   state: DlState;
+  /** The connection is gone, and is being tried again. */
+  waiting?: boolean;
   error?: string;
   /** The file in flight: what a cancel names to the backend. */
   key: string | null;
   /** The model's file or folder, once it is in. */
   path?: string;
   startedAt: number;
+  /** Begin it once more: it goes on from what it had. */
+  again?: () => void;
+  /** The model's folder, the files it has begun, and the parts of a split
+   *  model it has brought: what goes when it is stopped, or put away
+   *  unfinished. */
+  folder?: string;
+  files?: string[];
+  parts?: string[];
 }
 
 let tasks: DlTask[] = [];
@@ -54,12 +64,14 @@ export function dlGet(id: string): DlTask | undefined {
 }
 
 /** Begin one; false when the same thing is already being fetched. */
-export function dlBegin(t: Pick<DlTask, "id" | "name" | "variant" | "repo" | "total">): boolean {
+export function dlBegin(t: Pick<DlTask, "id" | "name" | "variant" | "repo" | "total" | "again" | "folder">): boolean {
   const cur = dlGet(t.id);
   if (cur?.state === "running") return false;
   stopping.delete(t.id);
   samples.set(t.id, []);
-  const task: DlTask = { ...t, done: 0, eta: null, state: "running", key: null, startedAt: Date.now() };
+  // What the go before this one brought is still this one's.
+  const { files, parts } = cur?.state === "error" ? cur : {};
+  const task: DlTask = { ...t, files, parts, done: 0, eta: null, state: "running", key: null, startedAt: Date.now() };
   tasks = [task, ...tasks.filter((x) => x.id !== t.id)];
   emit();
   return true;
@@ -67,30 +79,49 @@ export function dlBegin(t: Pick<DlTask, "id" | "name" | "variant" | "repo" | "to
 
 /** The file now in flight (what a cancel stops). */
 export function dlFile(id: string, key: string) {
-  patch(id, { key });
+  patch(id, { key, files: [...new Set([...(dlGet(id)?.files ?? []), key])] });
 }
 
 export function dlProgress(id: string, done: number, total?: number) {
   const cur = dlGet(id);
   if (!cur || cur.state !== "running") return;
   const tot = total ?? cur.total;
-  patch(id, { done, total: tot, eta: etaSeconds(samples.get(id) ?? [], done, tot) });
+  patch(id, { done, total: tot, waiting: false, eta: etaSeconds(samples.get(id) ?? [], done, tot) });
+}
+
+/** The connection broke, and is being tried again. How fast it was before
+ *  says nothing of how fast it will be. */
+export function dlWaiting(id: string) {
+  if (dlGet(id)?.state !== "running") return;
+  samples.set(id, []);
+  patch(id, { waiting: true, eta: null });
+}
+
+/** A part of a split model is in. */
+export function dlPart(id: string, file: string) {
+  patch(id, { parts: [...(dlGet(id)?.parts ?? []), file] });
+}
+
+function discard(t: DlTask) {
+  if (t.folder) void discardDownload(t.folder, t.files ?? [], t.parts ?? []).catch(() => {});
 }
 
 export function dlDone(id: string, path?: string) {
   const cur = dlGet(id);
   if (!cur) return;
-  patch(id, { state: "done", path, done: cur.total || cur.done, eta: null, key: null });
+  patch(id, { state: "done", path, done: cur.total || cur.done, eta: null, key: null, waiting: false });
   const done = dlGet(id);
   if (done) for (const l of doneListeners) l(done);
 }
 
 export function dlFailed(id: string, message: string) {
-  patch(id, { state: "error", error: message, eta: null, key: null });
+  patch(id, { state: "error", error: message, eta: null, key: null, waiting: false });
 }
 
 /** Stopped by the user: nothing to show for it, so it goes. */
 export function dlCancelled(id: string) {
+  const cur = dlGet(id);
+  if (cur) discard(cur);
   stopping.delete(id);
   samples.delete(id);
   tasks = tasks.filter((x) => x.id !== id);
@@ -111,10 +142,11 @@ export async function dlCancel(id: string) {
   if (cur.key) await cancelDownload(cur.key).catch(() => {});
 }
 
-/** Put away a finished, failed or cancelled one. */
+/** Put away a finished or failed one — with what the failed one had brought. */
 export function dlDismiss(id: string) {
   const cur = dlGet(id);
   if (!cur || cur.state === "running") return;
+  if (cur.state === "error") discard(cur);
   tasks = tasks.filter((x) => x.id !== id);
   samples.delete(id);
   emit();

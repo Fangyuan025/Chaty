@@ -46,6 +46,25 @@
 - After renaming a conversation, changing a message or closing find, the
   message box has the keyboard again. A name being changed comes selected.
 
+### A download survives a bad connection
+
+- **It goes on where it broke off.** One dropped connection, or a lid closed at
+  the wrong moment, and a model of many gigabytes started again from nothing.
+  Now the connection is tried again for some minutes, by itself, and the rest
+  follows. If it does not come back, what is here is kept: "Try again" goes on
+  from there, today or after a restart, with models of both kinds. The
+  knowledge-base model, voices, engine updates and Chaty's own updates get
+  past a dropped connection as well.
+- **Room on the disk is looked for first.** A download that did not fit filled
+  the disk and then failed with a message in English. It says at the start how
+  much is needed and how much there is.
+- **What you have is not downloaded twice.** The store says which builds are on
+  this computer and offers to load them, and a vision encoder that came with
+  one build of a model does not come again with the next.
+- **Stop is at once**, also while nothing arrives, and leaves nothing behind;
+  the parts of a split model stayed on the disk, and in the model list. An MLX
+  model downloaded again stays usable until the new copy is whole.
+
 ### Code gets to the end of a job
 
 Most of all with small models, which this version was tried on.
@@ -82,7 +101,7 @@ Most of all with small models, which this version was tried on.
 - **An option is not a file.** A script given a `--top 2` often went on to
   open a file called `--top`, and a small model that saw as much still turned
   the code over twenty times. It is told what each argument is and how to take
-  the option out.
+  the option out. And where you wrote `--top N`, `--top=3` alone will not do.
 - **What an answer tells you to type has been typed.** Where a change is too
   small for a check of its own but the answer gives a command to run, that
   command is run first. Qwen3.5 9B had ended with one that no longer worked.

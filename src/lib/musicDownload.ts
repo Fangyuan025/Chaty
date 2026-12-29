@@ -25,6 +25,7 @@ export async function downloadMusicParts(
   onBytes: (done: number) => void,
   onFile: (name: string) => void,
   onError: (message: string) => void,
+  onWaiting?: () => void,
 ): Promise<number> {
   const dir = dirname(modelPath);
   let base = 0;
@@ -39,6 +40,8 @@ export async function downloadMusicParts(
         if (p.type === "progress") {
           got = p.downloaded;
           onBytes(base + got);
+        } else if (p.type === "waiting") {
+          onWaiting?.();
         } else if (p.type === "error") {
           onError(p.message);
         }

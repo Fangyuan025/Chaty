@@ -1762,6 +1762,7 @@ pub fn rag_status(app: tauri::AppHandle) -> Result<RagStatus, String> {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum RagDlProgress {
     Progress { downloaded: u64, total: u64 },
+    Waiting,
     Done,
     Error { message: String },
 }
@@ -1779,108 +1780,72 @@ pub async fn rag_download_model(
         return Ok(());
     }
     std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
-    let tmp = dest.with_extension("part");
     let cancel = crate::download::register_cancel("rag-embed");
+    let result = fetch_embed_model(&app, &dest, endpoint, &cancel, &on_progress).await;
+    crate::download::clear_cancel("rag-embed");
+    let _ = on_progress.send(match &result {
+        Ok(()) => RagDlProgress::Done,
+        Err(message) => RagDlProgress::Error { message: message.clone() },
+    });
+    result
+}
 
+async fn fetch_embed_model(
+    app: &tauri::AppHandle,
+    dest: &std::path::Path,
+    endpoint: Option<String>,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &tauri::ipc::Channel<RagDlProgress>,
+) -> Result<(), String> {
+    use crate::fetch::{Halt, Said};
     // Honour the HF endpoint setting: rewrite the official host to the chosen
     // base. On a mirror, `parse_hf_resolve_url` won't match the rewritten URL,
     // so the xet fallback (official-only protocol) is skipped naturally.
     let base = crate::download::hf_base(endpoint.as_deref());
-    let urls: Vec<String> = EMBED_URLS
-        .iter()
-        .map(|u| u.replace(crate::download::HF_OFFICIAL, &base))
-        .collect();
-
     let client = crate::http::download_client("Chaty-RAG")?;
     let mut last_err = String::new();
-    for url in &urls {
-        let resp = match client.get(url).send().await.and_then(|r| r.error_for_status()) {
-            Ok(r) => r,
-            Err(e) => {
-                // CDN-blocked network (cas-bridge 403): retry this URL over xet.
-                if e.status() == Some(reqwest::StatusCode::FORBIDDEN) {
-                    if let Some((repo, revision, path)) = crate::download::parse_hf_resolve_url(url) {
-                        let tmp_root = app.path().app_data_dir().map_err(|e| e.to_string())?;
-                        let progress = on_progress.clone();
-                        let result = crate::download::xet_fallback_download(
-                            &repo,
-                            &revision,
-                            &path,
-                            &dest,
-                            &tmp_root,
-                            move |downloaded, total| {
-                                let _ = progress.send(RagDlProgress::Progress { downloaded, total });
-                            },
-                            &cancel,
-                        )
-                        .await;
-                        match result {
-                            Ok(()) => {
-                                crate::download::clear_cancel("rag-embed");
-                                let _ = on_progress.send(RagDlProgress::Done);
-                                return Ok(());
-                            }
-                            Err(msg) if msg == crate::download::CANCELLED => {
-                                crate::download::clear_cancel("rag-embed");
-                                return Err(msg);
-                            }
-                            Err(msg) => {
-                                last_err = crate::download::cdn_blocked_message(&msg);
-                                continue;
-                            }
-                        }
+    for url in EMBED_URLS {
+        let url = url.replace(crate::download::HF_OFFICIAL, &base);
+        let got = crate::fetch::fetch(&client, &url, dest, cancel, &mut |s| {
+            let _ = on_progress.send(match s {
+                Said::At { done, total } => RagDlProgress::Progress { downloaded: done, total },
+                Said::Waiting => RagDlProgress::Waiting,
+            });
+        })
+        .await;
+        last_err = match got {
+            Ok(_) => return Ok(()),
+            Err(h @ Halt::Cancelled) => return Err(h.words()),
+            Err(h) => {
+                // CDN-blocked network (cas-bridge 403): this URL over xet.
+                let xet = crate::download::parse_hf_resolve_url(&url).filter(|_| matches!(h, Halt::Status(reqwest::StatusCode::FORBIDDEN)));
+                if let Some((repo, revision, path)) = xet {
+                    let tmp_root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+                    let progress = on_progress.clone();
+                    let over = crate::download::xet_fallback_download(
+                        &repo,
+                        &revision,
+                        &path,
+                        dest,
+                        &tmp_root,
+                        move |downloaded, total| {
+                            let _ = progress.send(RagDlProgress::Progress { downloaded, total });
+                        },
+                        cancel,
+                    )
+                    .await;
+                    match over {
+                        Ok(()) => return Ok(()),
+                        Err(m) if m == crate::download::CANCELLED => return Err(m),
+                        Err(m) => crate::download::cdn_blocked_message(&m),
                     }
+                } else {
+                    h.words()
                 }
-                last_err = e.to_string();
-                continue;
             }
         };
-        let total = resp.content_length().unwrap_or(0);
-        let mut resp = resp;
-        let mut file = match std::fs::File::create(&tmp) {
-            Ok(f) => f,
-            Err(e) => return Err(e.to_string()),
-        };
-        use std::io::Write;
-        let mut downloaded: u64 = 0;
-        let mut ok = true;
-        loop {
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                drop(file);
-                let _ = std::fs::remove_file(&tmp);
-                crate::download::clear_cancel("rag-embed");
-                return Err(crate::download::CANCELLED.into());
-            }
-            match resp.chunk().await {
-                Ok(Some(bytes)) => {
-                    if file.write_all(&bytes).is_err() {
-                        ok = false;
-                        break;
-                    }
-                    downloaded += bytes.len() as u64;
-                    let _ = on_progress.send(RagDlProgress::Progress { downloaded, total });
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    last_err = e.to_string();
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if ok {
-            drop(file);
-            std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
-            crate::download::clear_cancel("rag-embed");
-            let _ = on_progress.send(RagDlProgress::Done);
-            return Ok(());
-        }
     }
-    crate::download::clear_cancel("rag-embed");
-    let _ = std::fs::remove_file(&tmp);
-    let msg = trf!("嵌入模型下载失败:{last_err}", "embedding model download failed: {last_err}");
-    let _ = on_progress.send(RagDlProgress::Error { message: msg.clone() });
-    Err(msg)
+    Err(last_err)
 }
 
 #[cfg(test)]

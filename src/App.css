@@ -11049,7 +11049,15 @@ body,
   line-height: 1.6;
 }
 .store-list-failed-hint {
-  margin-top: 8px;
+  margin: 8px 0 12px;
+}
+.dl-cancel.store-anew {
+  width: 32px;
+  height: auto;
+}
+.dl-cancel.store-anew:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
 }
 /* Hugging Face could not list models: the list below is a stand-in. */
 .store-stale {
@@ -13180,8 +13188,11 @@ html[data-motion="reduce"] :is(.cm-session.is-busy .cm-session-title, .conv-item
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* What went wrong is read whole: it says what to do. */
 .dl-row.is-error .dl-row-sub {
   color: var(--danger, #c0564b);
+  line-height: 1.45;
+  white-space: normal;
 }
 .dl-row-act {
   flex: none;

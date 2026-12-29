@@ -284,7 +284,7 @@ fn chinese_tts_model_ready(dir: &Path) -> bool {
 
 fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    rest.split('/').next().unwrap_or(rest)
+    rest.split(['/', ':']).next().unwrap_or(rest)
 }
 
 /// One short line for a source that failed: which host, and what went wrong
@@ -307,10 +307,9 @@ fn failure_reason(url: &str, e: &anyhow::Error) -> String {
     format!("{host}: {what}")
 }
 
-/// Stream one file into place, checked against its exact size. Written to a
-/// `.part` beside it and renamed, so a file that exists is a whole one; a
-/// stalled connection ends in a minute (http.rs `download_client`) rather
-/// than holding the request for its full size.
+/// Bring one file into place, checked against its exact size. It goes on
+/// where the connection breaks and stands in a `.part` until it is whole
+/// (fetch.rs), so a file that exists is a whole one.
 async fn fetch_file(
     client: &reqwest::Client,
     url: &str,
@@ -318,33 +317,40 @@ async fn fetch_file(
     size: u64,
     meter: &mut Meter<'_>,
 ) -> Result<()> {
-    use std::io::Write;
+    use crate::fetch::{Halt, Said};
     if file_complete(dest, size) {
         return Ok(());
     }
     eprintln!("voice: downloading {url}");
-    let mut resp = client.get(url).send().await?.error_for_status()?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).context(trf!("无法创建语音模型文件夹", "could not create the voice model folder"))?;
     }
-    let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let part = dest.with_file_name(format!("{name}.part"));
-    let mut file = std::fs::File::create(&part).context(trf!("无法写入语音模型文件", "could not write the voice model file"))?;
-    let mut got = 0u64;
-    while let Some(chunk) = resp.chunk().await? {
-        got += chunk.len() as u64;
-        if got > size {
-            break;
+    // Stopped by dropping this (`CANCEL`): what has come stays.
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let mut told = 0u64;
+    let got = crate::fetch::fetch(client, url, dest, &never, &mut |s| {
+        if let Said::At { done, .. } = s {
+            meter.add(done.saturating_sub(told));
+            told = told.max(done);
         }
-        file.write_all(&chunk).context(trf!("无法写入语音模型文件", "could not write the voice model file"))?;
-        meter.add(chunk.len() as u64);
+    })
+    .await;
+    match got {
+        Ok(n) if n == size => {}
+        Ok(got) => {
+            let _ = std::fs::remove_file(dest);
+            let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            bail!(trf!("{name} 下载不完整:收到 {got} 字节,应为 {size}", "{name} came back as {got} bytes, expected {size}"));
+        }
+        Err(Halt::Status(s)) => bail!("HTTP {}", s.as_u16()),
+        Err(Halt::Line { have, timed_out }) => bail!(match (have, timed_out) {
+            (0, false) => "could not connect",
+            (0, true) => "timed out",
+            _ => "the connection broke off",
+        }),
+        Err(Halt::Failed(m)) => bail!(m),
+        Err(Halt::Cancelled) => bail!(DOWNLOAD_CANCELLED),
     }
-    drop(file);
-    if got != size {
-        let _ = std::fs::remove_file(&part);
-        bail!(trf!("{name} 下载不完整:收到 {got} 字节,应为 {size}", "{name} came back as {got} bytes, expected {size}"));
-    }
-    std::fs::rename(&part, dest).context(trf!("无法安装语音模型文件", "could not install the voice model file"))?;
     meter.send();
     Ok(())
 }

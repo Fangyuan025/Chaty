@@ -1565,7 +1565,10 @@ export async function listHfGgufs(repo: string): Promise<HfFile[]> {
 
 export type DownloadProgress =
   | { type: "progress"; downloaded: number; total: number }
-  | { type: "done"; path: string }
+  /** The connection is gone, and is being tried again. */
+  | { type: "waiting" }
+  /** `fresh`: there was no such file before. */
+  | { type: "done"; path: string; fresh?: boolean }
   | { type: "error"; message: string };
 
 /** Download a GGUF into the models folder, streaming progress to `onProgress`. */
@@ -1578,6 +1581,9 @@ export async function downloadModel(
   /** An existing model folder to download into instead (an image model's
    *  companions go beside it). Must be inside a models root. */
   dir?: string,
+  /** The files this one belongs with and their size in all: room for them is
+   *  looked for before the first. */
+  group?: { files: string[]; bytes: number },
 ): Promise<void> {
   await asJob(async (job) => {
     await invoke("download_model", {
@@ -1585,6 +1591,7 @@ export async function downloadModel(
       filename,
       subdir: subdir ?? null,
       dir: dir ?? null,
+      group: group ?? null,
       onProgress: downloadChannel(job, onProgress),
     });
   });
@@ -1756,6 +1763,12 @@ export function modelFolderFor(repo: string): string {
 /** Ask an in-flight `downloadModel(…, filename)` to stop (partial file removed). */
 export async function cancelDownload(filename: string): Promise<void> {
   await invoke("cancel_download", { key: filename });
+}
+
+/** Take away what a download stopped or put away had brought into `folder`:
+ *  of `files` what is unfinished, and `parts`, those of a split model. */
+export async function discardDownload(folder: string, files: string[], parts: string[]): Promise<void> {
+  await invoke("discard_download", { folder, files, parts });
 }
 
 /** Ask the in-flight knowledge-base embedding-model download to stop. */

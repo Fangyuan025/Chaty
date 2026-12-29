@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const cancelled: string[] = [];
-vi.mock("./ipc", () => ({ cancelDownload: async (key: string) => void cancelled.push(key) }));
+const discarded: unknown[] = [];
+vi.mock("./ipc", () => ({
+  cancelDownload: async (key: string) => void cancelled.push(key),
+  discardDownload: async (...a: unknown[]) => void discarded.push(a),
+}));
 
 const dl = await import("./downloads");
 
@@ -39,6 +43,40 @@ describe("downloads, the app's", () => {
     // A cancel leaves nothing to show.
     expect(dl.dlGet("b")).toBeUndefined();
     expect(dl.dlStopping("b")).toBe(false);
+  });
+
+  it("says the connection is gone, and forgets how fast it was", () => {
+    dl.dlBegin({ id: "w", name: "M", variant: "Q4", repo: "r", total: 100 });
+    dl.dlProgress("w", 40);
+    dl.dlWaiting("w");
+    expect(dl.dlGet("w")).toMatchObject({ state: "running", waiting: true, done: 40, eta: null });
+    dl.dlProgress("w", 41);
+    expect(dl.dlGet("w")?.waiting).toBe(false);
+    dl.dlFailed("w", "x");
+    dl.dlWaiting("w");
+    expect(dl.dlGet("w")?.waiting).toBe(false);
+    dl.dlDismiss("w");
+  });
+
+  it("goes on with a failed one, and takes away what an unfinished one brought", () => {
+    discarded.length = 0;
+    const begin = () => dl.dlBegin({ id: "s", name: "Big", variant: "Q8", repo: "r", total: 100, folder: "Big", again: () => void begin() });
+    begin();
+    dl.dlFile("s", "big-00001-of-00002.gguf");
+    dl.dlPart("s", "big-00001-of-00002.gguf");
+    dl.dlFile("s", "big-00002-of-00002.gguf");
+    dl.dlFailed("s", "gone");
+    expect(discarded).toEqual([]);
+    dl.dlGet("s")?.again?.();
+    expect(dl.dlGet("s")).toMatchObject({ state: "running", parts: ["big-00001-of-00002.gguf"] });
+    dl.dlFailed("s", "gone");
+    dl.dlDismiss("s");
+    expect(discarded).toEqual([["Big", ["big-00001-of-00002.gguf", "big-00002-of-00002.gguf"], ["big-00001-of-00002.gguf"]]]);
+    // One that is done stays when its row is put away.
+    dl.dlBegin({ id: "s", name: "Big", variant: "Q8", repo: "r", total: 100, folder: "Big" });
+    dl.dlDone("s", "/m/Big/big-00001-of-00002.gguf");
+    dl.dlDismiss("s");
+    expect(discarded).toHaveLength(1);
   });
 
   it("keeps a failure to be read until put away", () => {

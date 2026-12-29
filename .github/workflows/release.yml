@@ -439,6 +439,12 @@ jobs:
             the settings went into the message box behind, and Enter sent it. In Code, an Enter that
             ended your message as a question came up no longer allows the command it asked about.
 
+            ## A download survives a bad connection
+
+            A dropped connection used to throw a model of many gigabytes away. The download now goes on
+            from where it broke off, by itself, or with "Try again" later, even after a restart. Room on
+            the disk is looked for before it begins, and the store says what you already have.
+
             ## Code gets to the end of a job
 
             Small models went on after the work was done until they ran out of steps. A finished job now

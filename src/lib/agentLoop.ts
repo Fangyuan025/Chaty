@@ -137,7 +137,7 @@ import {
   type LiveView,
 } from "./liveCall";
 import { countdown, ticking, tooLongNote, waitedNote, waitFor, watchPage } from "./pageWait";
-import { type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, triedNote, urlTakenForFile } from "./failedCommand";
+import { askedWithABlank, askedWithABlankNote, type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, triedNote, urlTakenForFile } from "./failedCommand";
 import { exampleArgs, notTwice, printsOnly, readsPageSource, toolInShell, toolMeant } from "./shellTool";
 import { platform } from "@tauri-apps/plugin-os";
 
@@ -4592,6 +4592,8 @@ export async function runAgentTurn(
    *  missingProgram): told once, and a command that starts one again is
    *  answered without being run. */
   const missingPrograms = new Set<string>();
+  /** Options told once to be tried the way the user wrote them. */
+  const blankTold = new Set<string>();
   /** The files' texts this turn, and what failed on each. */
   const tried = new TriedTexts();
   /** Background jobs whose end a result has already told of. */
@@ -6740,6 +6742,13 @@ export async function runAgentTurn(
         if (call.name === "bash" && !call.args.background) {
           const cmd = plainCommand(asStr(call.args.command), workspace);
           const output = resultText;
+          // Only what works is worth trying the other way round.
+          const blank = editsMade > 0 && /\[exit 0\]/.test(output) ? askedWithABlank(opts.asked ?? userInput, cmd) : null;
+          if (blank && !blankTold.has(blank.option) && !stepsRun.some((x) => x.call.name === "bash" && asStr(x.call.args.command).includes(`${blank.option} `))) {
+            blankTold.add(blank.option);
+            resultText += `\n\n${askedWithABlankNote(blank, lang === "zh")}`;
+            out = { ...out, result: resultText };
+          }
           if (/\[exit (?!0\])-?\d+/.test(output)) {
             // Every way it has failed so far, the latest last: one that comes
             // back after another has been there all along.

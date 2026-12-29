@@ -46,6 +46,8 @@ export const T = {
   dlStripTitle: { zh: "下载", en: "Downloads", pt: "Downloads" },
   dlRowDone: { zh: "已下载", en: "Downloaded", pt: "Baixado" },
   dlLoad: { zh: "加载", en: "Load", pt: "Carregar" },
+  dlWaiting: { zh: "网络断了，正在重连…", en: "Connection lost, trying again…", pt: "Conexão perdida, tentando de novo…" },
+  dlAnew: { zh: "重新下载（仓库里没有变化就不会再下）", en: "Download again (nothing is fetched if the repo has not changed)", pt: "Baixar de novo (nada é baixado se o repositório não mudou)" },
   loadCancel: { zh: "取消加载", en: "Cancel loading", pt: "Cancelar carregamento" },
   dlDoneNotice: { zh: "{name} 已下载，可在模型菜单里加载", en: "{name} is downloaded — load it from the model menu", pt: "{name} foi baixado — carregue pelo menu de modelos" },
   dlMenuProgress: { zh: "下载中 {pct}%", en: "Downloading {pct}%", pt: "Baixando {pct}%" },

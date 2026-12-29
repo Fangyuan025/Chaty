@@ -12,9 +12,10 @@ import {
   modelFolderFor,
   musicModelProbe,
   type HfModelDetail,
+  type ModelEntry,
 } from "./ipc";
 import { downloadMusicParts } from "./musicDownload";
-import { dlBegin, dlCancelled, dlDone, dlFailed, dlFile, dlProgress, dlStopping } from "./downloads";
+import { dlBegin, dlCancelled, dlDone, dlFailed, dlFile, dlPart, dlProgress, dlStopping, dlWaiting } from "./downloads";
 
 /** One download per repo and build. */
 export function storeTaskId(d: HfModelDetail, qi: number): string {
@@ -34,13 +35,25 @@ export function storeNeedBytes(d: HfModelDetail, qi: number): number {
   return quant.size + (d.mmproj ? d.mmprojSize : 0) + companions;
 }
 
+/** Where this build is, if it is on this computer whole: with the parts an
+ *  image or music model needs, and a vision model's encoder. */
+export function storeInstalled(d: HfModelDetail, qi: number, models: ModelEntry[]): string | null {
+  const quant = d.quants[qi];
+  if (!quant) return null;
+  const slashed = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+  const name = d.id.split("/").pop() ?? d.id;
+  const end = d.format === "mlx" ? `/${name}` : `/${modelFolderFor(d.id)}/${(quant.files[0] ?? "").split("/").pop()}`;
+  const has = models.find((m) => (m.format === "mlx") === (d.format === "mlx") && slashed(m.path).endsWith(slashed(end)));
+  return has && !has.missing?.length && (has.vision || !d.mmproj) ? has.path : null;
+}
+
 export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<void> {
   const quant = d.quants[qi];
   if (!quant) return;
   const id = storeTaskId(d, qi);
   let grandTotal = storeNeedBytes(d, qi);
   const name = d.id.split("/").pop() ?? d.id;
-  if (!dlBegin({ id, name, variant: d.format === "mlx" ? "MLX" : quant.label, repo: d.id, total: grandTotal })) return;
+  if (!dlBegin({ id, name, variant: d.format === "mlx" ? "MLX" : quant.label, repo: d.id, total: grandTotal, folder: d.format === "mlx" ? name : modelFolderFor(d.id), again: () => void runStoreDownload(d, qi) })) return;
   const tick = (done: number) => dlProgress(id, done, grandTotal);
   // The first failure a file reports — what the download is said to have
   // failed with, rather than the bare rejection after it.
@@ -56,6 +69,7 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
       dlFile(id, name);
       const folder = await downloadMlxRepo(d.id, (p) => {
         if (p.type === "progress") tick(p.downloaded);
+        else if (p.type === "waiting") dlWaiting(id);
         else if (p.type === "error") onError(p.message);
       });
       dlDone(id, folder);
@@ -65,6 +79,7 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
     // A package kept in a folder of a larger repo names the repo apart.
     const repo = d.repo || d.id;
     const files = [...quant.files, ...(d.mmproj ? [d.mmproj] : [])];
+    const group = { files: files.map((f) => f.split("/").pop() ?? f), bytes: Math.round(quant.size + (d.mmproj ? d.mmprojSize : 0)) };
     let doneBase = 0;
     let mainPath = "";
     for (const path of files) {
@@ -79,11 +94,17 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
           if (p.type === "progress") {
             thisFile = p.downloaded;
             tick(doneBase + thisFile);
+          } else if (p.type === "waiting") {
+            dlWaiting(id);
           } else if (p.type === "done") {
             if (!mainPath) mainPath = p.path;
+            // Of a split model all parts are needed, or none.
+            if (p.fresh && quant.files.length > 1 && quant.files.includes(path)) dlPart(id, file);
           } else if (p.type === "error") onError(p.message);
         },
         subdir,
+        undefined,
+        group,
       );
       doneBase += thisFile;
     }
@@ -102,6 +123,7 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
           (done) => tick(doneBase + done),
           (file) => dlFile(id, file),
           onError,
+          () => dlWaiting(id),
         );
       }
     }
@@ -124,7 +146,8 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
             if (p.type === "progress") {
               thisFile = p.downloaded;
               tick(doneBase + thisFile);
-            } else if (p.type === "error") onError(p.message);
+            } else if (p.type === "waiting") dlWaiting(id);
+            else if (p.type === "error") onError(p.message);
           },
           undefined,
           dir,

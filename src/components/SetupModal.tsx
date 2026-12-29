@@ -206,6 +206,7 @@ export function SetupModal({
               </div>
               <span className="su-progress-text">
                 {task.total ? Math.round((task.done / task.total) * 100) : 0}%
+                {task.waiting ? ` · ${t("dlWaiting")}` : ""}
                 {task.eta !== null ? ` · ${t("etaLeft")} ~${fmtTime(task.eta)}` : ""}
               </span>
               <button className="dl-cancel" title={t("cancel")} aria-label={t("cancel")} onClick={() => void dlCancel(task.id)}>

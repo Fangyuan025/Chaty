@@ -1086,7 +1086,7 @@ fn hash_key(key: &str) -> String {
 }
 
 /// Bytes free on the volume `path` is on (or would be, made).
-fn free_disk(path: &Path) -> u64 {
+pub(crate) fn free_disk(path: &Path) -> u64 {
     let mut at = path;
     while !at.exists() {
         match at.parent() {

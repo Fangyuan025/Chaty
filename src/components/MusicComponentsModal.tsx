@@ -37,6 +37,7 @@ export function MusicComponentsModal({
   const [error, setError] = useState("");
   const [active, setActive] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [waiting, setWaiting] = useState(false);
   const [eta, setEta] = useState<number | null>(null);
   const etaStore = useRef<EtaSample[]>([]);
   const cancelKey = useRef<string | null>(null);
@@ -53,6 +54,7 @@ export function MusicComponentsModal({
     const todo = probe.suggestions;
     const total = todo.reduce((a, s) => a + s.size, 0);
     setActive(true);
+    setWaiting(false);
     setError("");
     etaStore.current = [];
     setProgress({ done: 0, total });
@@ -63,9 +65,15 @@ export function MusicComponentsModal({
         (done) => {
           setProgress({ done, total });
           setEta(dlEta(etaStore.current, done, total));
+          setWaiting(false);
         },
         (name) => (cancelKey.current = name),
         (msg) => msg !== DOWNLOAD_CANCELLED && setError(msg),
+        () => {
+          etaStore.current = [];
+          setEta(null);
+          setWaiting(true);
+        },
       );
     } catch (e) {
       const msg = typeof e === "string" ? e : String((e as Error)?.message ?? e);
@@ -150,6 +158,7 @@ export function MusicComponentsModal({
                 </div>
                 <span className="dl-pct">
                   {fmtBytes(progress.done)} / {fmtBytes(progress.total)}
+                  {waiting ? ` · ${t("dlWaiting")}` : ""}
                   {eta !== null ? ` · ${t("etaLeft")} ~${fmtTime(eta)}` : ""}
                 </span>
                 <button

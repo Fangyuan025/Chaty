@@ -54,7 +54,7 @@ export function KnowledgePanel({
   const confirm = useConfirm();
   const [status, setStatus] = useState<RagStatus | null>(null);
   const [docs, setDocs] = useState<RagDoc[]>([]);
-  const [dl, setDl] = useState<{ pct: number; eta: number | null } | null>(null);
+  const [dl, setDl] = useState<{ pct: number; eta: number | null; waiting?: boolean } | null>(null);
   const dlEtaStore = useRef<EtaSample[]>([]);
   const [indexing, setIndexing] = useState<{ name: string; pct: number } | null>(null);
   const indexingRef = useRef(false);
@@ -80,6 +80,9 @@ export function KnowledgePanel({
             pct: Math.round((p.downloaded / p.total) * 100),
             eta: etaSeconds(dlEtaStore.current, p.downloaded, p.total),
           });
+        } else if (p.type === "waiting") {
+          dlEtaStore.current = [];
+          setDl((d) => ({ pct: d?.pct ?? 0, eta: null, waiting: true }));
         } else if (p.type === "error" && p.message !== DOWNLOAD_CANCELLED) {
           setError(p.message);
         }
@@ -261,7 +264,7 @@ export function KnowledgePanel({
                 <div className="setup-progress">
                   <div className="setup-progress-fill" style={{ width: `${dl.pct}%` }} />
                   <span>
-                    {dl.pct}%{dl.eta !== null ? ` · ${t("etaLeft")} ~${fmtTime(dl.eta)}` : ""}
+                    {dl.pct}%{dl.waiting ? ` · ${t("dlWaiting")}` : ""}{dl.eta !== null ? ` · ${t("etaLeft")} ~${fmtTime(dl.eta)}` : ""}
                   </span>
                 </div>
                 <button
