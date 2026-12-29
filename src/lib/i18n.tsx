@@ -213,6 +213,8 @@ export const T = {
     zh: "bash 命令的默认超时时间。跑测试/构建较慢的项目可调高。",
     en: "Default timeout for bash commands. Raise it for slow test/build steps.", pt: "Tempo limite padrão para comandos bash. Aumente para etapas lentas de testes/build.",
   },
+  readLeftSec: { zh: "还需约 {n} 秒", en: "about {n} s left", pt: "faltam cerca de {n} s" },
+  readLeftMin: { zh: "还需约 {n} 分钟", en: "about {n} min left", pt: "faltam cerca de {n} min" },
   cmPrefill: { zh: "处理提示词", en: "Processing prompt", pt: "Processando prompt" },
   cmDirAskTitle: { zh: "想访问工作区以外的目录", en: "Wants access outside the workspace", pt: "Requisita acesso fora do workspace" },
   cmDirAskHint: {
@@ -1014,7 +1016,23 @@ export const T = {
     en: "The vision encoder failed to load — text only this session (images fall back to OCR).", pt: "Falha ao carregar o codificador de visão — apenas texto nesta sessão (imagens caem para OCR)."
   },
   miVision: { zh: "视觉", en: "Vision", pt: "Visão" },
-  truncatedSuffix: { zh: " · 已截断", en: " · truncated", pt: " · truncado" },
+  attachCut: { zh: " · 模型读到前 {n} 字", en: " · the model reads the first {n}", pt: " · o modelo lê os primeiros {n}" },
+  attachCutTip: { zh: "其余部分超出这个模型的上下文。放进知识库，可以按问题查找全文。", en: "The rest is more than this model's context holds. In the knowledge base, all of it can be searched.", pt: "O resto não cabe no contexto deste modelo. Na base de conhecimento, tudo pode ser pesquisado." },
+  attachReading: { zh: "正在读取 {name}", en: "Reading {name}", pt: "Lendo {name}" },
+  cmAttachRest: {
+    zh: "[文件共 {n} 字,以上是前 {m} 字。后面的用 read_file 读:path={path} offset={line}]",
+    en: "[The file has {n} characters; the above is the first {m}. Read on with read_file: path={path} offset={line}]",
+  },
+  attachScan: { zh: "扫描件 · {n} 页，模型直接查看", en: "Scan · {n} pages, the model will see them", pt: "Digitalização · {n} páginas, o modelo irá vê-las" },
+  attachScanPart: { zh: "扫描件 · 模型查看前 {n} 页，共 {m} 页", en: "Scan · the model will see the first {n} of {m} pages", pt: "Digitalização · o modelo verá as primeiras {n} de {m} páginas" },
+  attachScanBlind: { zh: "这个 PDF 是扫描件，每一页都是图片。加载一个能看图的模型（标有「视觉」）后再附加。", en: "This PDF is a scan, every page a picture. Load a model that sees images (marked Vision) and attach it again.", pt: "Este PDF é uma digitalização: cada página é uma imagem. Carregue um modelo que veja imagens (marcado Visão) e anexe de novo." },
+  attachOnlyOne: { zh: "对话一次附加一个文件，另外 {n} 个没有加入。", en: "A chat takes one file at a time; {n} more were left out.", pt: "O chat aceita um arquivo por vez; {n} ficaram de fora." },
+  linkNoText: { zh: "页面里没有可读的文字", en: "there is no text on the page to read", pt: "não há texto legível na página" },
+  linkCut: { zh: "\n[页面还有后文，这里放不下]", en: "\n[there is more on the page than fits here]" },
+  linkFailed: {
+    zh: "[链接 {url} 没能打开（{why}）。你没有看到这个页面：直接告诉用户，不要猜它写了什么。]\n",
+    en: "[The link {url} could not be opened ({why}). You have not seen the page: tell the user so, and do not guess at what it says.]\n",
+  },
   charsLabel: { zh: "{n} 字", en: "{n} chars", pt: "{n} caracteres" },
   readAttachFailed: { zh: "读取附件失败", en: "Failed to read file", pt: "Falha ao ler o arquivo" },
   docFilter: { zh: "文档 / 图片", en: "Documents / Images", pt: "Documentos / Imagens" },

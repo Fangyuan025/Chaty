@@ -1,11 +1,13 @@
 import { useEsc } from "../lib/focus";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type SelectOption<T extends string | number> = { value: T; label: string };
 
 /** Chaty-native dropdown — replaces the OS-native <select> so menus match the
  *  app's look (rounded panel, accent check, light/dark themed) on every platform.
- *  Closes on outside-click, Escape, or selection. */
+ *  Closes on outside-click, Escape, or selection. The keys are a menu's: it
+ *  opens on the option it is at, arrows go from one to the next, and a letter
+ *  to the next that begins with it. */
 export function Select<T extends string | number>({
   value,
   options,
@@ -38,12 +40,44 @@ export function Select<T extends string | number>({
       document.removeEventListener("mousedown", onDoc);
     };
   }, [open]);
-  useEsc(() => setOpen(false), open);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const menu = useRef<HTMLDivElement | null>(null);
+  const shut = () => {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  };
+  useEsc(shut, open);
+  useLayoutEffect(() => {
+    const box = menu.current;
+    if (!open || !box) return;
+    const at = box.querySelector<HTMLElement>("[aria-selected=true]") ?? box.querySelector<HTMLElement>("[role=option]");
+    if (!at) return;
+    box.scrollTop = at.offsetTop - (box.clientHeight - at.offsetHeight) / 2;
+    at.focus({ preventScroll: true });
+  }, [open]);
+
+  function onMenuKey(e: React.KeyboardEvent) {
+    const all = [...(menu.current?.querySelectorAll<HTMLElement>("[role=option]") ?? [])];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    const letter = e.key.length === 1 && e.key !== " " && !e.metaKey && !e.ctrlKey && !e.altKey ? e.key.toLowerCase() : "";
+    const to =
+      e.key === "ArrowDown" ? Math.min(at + 1, all.length - 1)
+      : e.key === "ArrowUp" ? Math.max(at - 1, 0)
+      : e.key === "Home" ? 0
+      : e.key === "End" ? all.length - 1
+      : letter ? [...all.keys()].map((i) => (at + 1 + i) % all.length).find((i) => options[i].label.toLowerCase().startsWith(letter)) ?? -1
+      : -1;
+    if (e.key === "Tab") setOpen(false);
+    if (to < 0) return;
+    e.preventDefault();
+    all[to].focus();
+  }
 
   return (
     <div className={`csel${open ? " open" : ""}${up ? " up" : ""}${className ? " " + className : ""}`} ref={rootRef}>
       <button
         type="button"
+        ref={trigger}
         className="csel-trigger"
         disabled={disabled}
         aria-haspopup="listbox"
@@ -59,6 +93,11 @@ export function Select<T extends string | number>({
           }
           setOpen((o) => !o);
         }}
+        onKeyDown={(e) => {
+          if (open || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+          e.preventDefault();
+          e.currentTarget.click();
+        }}
       >
         <span className="csel-value">{current?.label ?? ""}</span>
         <svg className="csel-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
@@ -66,7 +105,7 @@ export function Select<T extends string | number>({
         </svg>
       </button>
       {open && (
-        <div className="csel-menu" role="listbox">
+        <div className="csel-menu" role="listbox" ref={menu} onKeyDown={onMenuKey}>
           {options.map((o) => (
             <button
               type="button"
@@ -76,7 +115,7 @@ export function Select<T extends string | number>({
               className={`csel-opt${o.value === value ? " active" : ""}`}
               onClick={() => {
                 onChange(o.value);
-                setOpen(false);
+                shut();
               }}
             >
               <span>{o.label}</span>

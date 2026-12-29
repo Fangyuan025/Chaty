@@ -1231,6 +1231,11 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "conversation_branches_set":
       SESSION_STATS.set(`branches:${args?.id}`, String(args?.data ?? ""));
       return null;
+    case "conversation_doc_get":
+      return SESSION_STATS.get(`doc:${args?.id}`) ?? "";
+    case "conversation_doc_set":
+      SESSION_STATS.set(`doc:${args?.id}`, String(args?.data ?? ""));
+      return null;
     case "session_stats_get":
       return SESSION_STATS.get(`${args?.kind}:${args?.id}`) ?? "";
     case "session_stats_set":

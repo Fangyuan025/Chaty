@@ -3,7 +3,7 @@ import { useHeightOnChange } from "../lib/smoothHeight";
 import { Markdown, StreamingContext } from "./Markdown";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
-import { PrefillRing, usePrefill } from "./PrefillRing";
+import { PrefillLeft, PrefillRing, usePrefill } from "./PrefillRing";
 import { dropOrphanThought, normalizeChannels, withoutToolCallSpans } from "../lib/voiceText";
 import { parseThinking } from "../lib/reasoning";
 
@@ -121,6 +121,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           <span className="searching-hint">
             <PrefillRing frac={prefill} />
             <span className="prefill-label">{t("cmPrefill")}</span>
+            <PrefillLeft frac={prefill} />
           </span>
         ) : streaming && !answer ? (
           <span className="cursor" />
@@ -199,6 +200,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <span className="searching-hint">
           <PrefillRing frac={prefill} />
           <span className="prefill-label">{t("cmPrefill")}</span>
+          <PrefillLeft frac={prefill} />
         </span>
       ) : streaming && !cleanAnswer && (!thinking || opening) ? (
         <span className="cursor" />

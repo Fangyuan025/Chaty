@@ -6,8 +6,12 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tauri::Manager;
 
-/// Hard cap on returned characters (the model's context is the real limit).
-const MAX_CHARS: usize = 16000;
+/// What a document is read up to. How much of it a model is given depends on
+/// its window, which the frontend knows (`attachedDoc.ts`): here it was cut at
+/// 16,000 characters, and there again at 9,000, whatever the model could take.
+const MAX_CHARS: usize = 400_000;
+/// Pages of a scan handed on as pictures. Fewer go to a model of a small window.
+const MAX_PAGES: usize = 24;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +24,10 @@ pub struct Attachment {
     /// Embedded raster images extracted from the document (cached copies) —
     /// vision models see these alongside the text; empty for plain text files.
     pub images: Vec<String>,
+    /// For a scan: how many pages it has. `images` are its pages then, from the
+    /// first, and `text` is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<usize>,
 }
 
 #[tauri::command]
@@ -48,8 +56,11 @@ pub(crate) async fn read(path: String, ocr_models: PathBuf) -> Result<Attachment
             let extracted =
                 tokio::task::spawn_blocking(move || crate::rag::extract_pdf(&path))
                     .await
-                    .map_err(|e| e.to_string())??;
-            ("pdf".to_string(), extracted)
+                    .map_err(|e| e.to_string())?;
+            match extracted {
+                Err(e) if crate::rag::is_scan(&e) => return scan(name, p.to_path_buf(), e).await,
+                other => ("pdf".to_string(), other?),
+            }
         }
         "docx" => ("docx".to_string(), crate::rag::extract_docx(&path)?),
         "xlsx" => ("xlsx".to_string(), crate::rag::extract_xlsx(&path)?),
@@ -91,6 +102,34 @@ pub(crate) async fn read(path: String, ocr_models: PathBuf) -> Result<Attachment
         truncated,
         text,
         images,
+        pages: None,
+    })
+}
+
+/// A PDF whose pages are pictures: the pages themselves, for a model that
+/// sees. It was refused, though a photo of the same page could be attached.
+/// `why` is what is said where the pages cannot be taken out either.
+async fn scan(name: String, path: PathBuf, why: String) -> Result<Attachment, String> {
+    let (images, pages) = tokio::task::spawn_blocking(move || {
+        let path = path.to_string_lossy();
+        (
+            crate::docimg::pdf_page_images(&path, MAX_PAGES, &crate::pictures::dir()),
+            crate::docimg::pdf_page_count(&path),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if images.is_empty() {
+        return Err(why);
+    }
+    Ok(Attachment {
+        name,
+        kind: "scan".into(),
+        text: String::new(),
+        chars: 0,
+        truncated: pages > images.len(),
+        images,
+        pages: Some(pages),
     })
 }
 

@@ -809,6 +809,8 @@ pub fn run() {
             store::session_stats_get,
             store::conversation_branches_get,
             store::conversation_branches_set,
+            store::conversation_doc_get,
+            store::conversation_doc_set,
             store::session_stats_set,
             store::code_session_list,
             store::code_session_load,

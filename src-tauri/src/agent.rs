@@ -2462,14 +2462,37 @@ pub async fn browser_render_html(app: tauri::AppHandle, html: String) -> Result<
 /// images OCR'd automatically so text-only models still see the content;
 /// vision models can additionally `view_image` the cached page images.
 #[tauri::command]
-pub async fn agent_read_doc(app: tauri::AppHandle, path: String) -> Result<String, String> {
+pub async fn agent_read_doc(app: tauri::AppHandle, path: String, offset: Option<usize>) -> Result<String, String> {
     use tauri::Manager as _;
-    read_doc(&path, app.path().app_data_dir().ok().map(|d| d.join("ocr-models"))).await
+    read_doc(&path, app.path().app_data_dir().ok().map(|d| d.join("ocr-models")), offset).await
+}
+
+/// A document's text from line `offset` (1-based) on, up to `cap` characters
+/// and ended with a line: the text, its first and last line, and how many
+/// there are.
+fn doc_page(text: &str, offset: Option<usize>, cap: usize) -> (String, usize, usize, usize) {
+    let lines: Vec<&str> = text.lines().collect();
+    let first = offset.unwrap_or(1).clamp(1, lines.len().max(1));
+    let (mut out, mut used, mut last) = (String::new(), 0usize, first - 1);
+    for l in &lines[(first - 1).min(lines.len())..] {
+        let n = l.chars().count() + 1;
+        if used + n > cap && used > 0 {
+            break;
+        }
+        if used > 0 {
+            out.push('\n');
+        }
+        // One line longer than all of it: its start.
+        out.extend(l.chars().take(cap));
+        used += n;
+        last += 1;
+    }
+    (out, first, last.max(first), lines.len().max(1))
 }
 
 /// `agent_read_doc` for a caller that has no window (toolserver).
-pub(crate) async fn read_doc(path: &str, models_dir: Option<PathBuf>) -> Result<String, String> {
-    read_doc_core(resolve(path)?, models_dir).await
+pub(crate) async fn read_doc(path: &str, models_dir: Option<PathBuf>, offset: Option<usize>) -> Result<String, String> {
+    read_doc_core(resolve(path)?, models_dir, offset).await
 }
 
 /// Testable core of `agent_read_doc` — `models_dir` enables the scanned-PDF
@@ -2477,6 +2500,7 @@ pub(crate) async fn read_doc(path: &str, models_dir: Option<PathBuf>) -> Result<
 pub(crate) async fn read_doc_core(
     abs: PathBuf,
     models_dir: Option<PathBuf>,
+    offset: Option<usize>,
 ) -> Result<String, String> {
     const DOC_MAX_CHARS: usize = 40_000;
 
@@ -2485,12 +2509,20 @@ pub(crate) async fn read_doc_core(
     }
     let ext = abs.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
     let abs_str = abs.to_string_lossy().to_string();
+    // A scan's pages, where a PDF has no text: read and looked at below. Its
+    // error was given back as it came, and that part never reached.
+    let mut scan: Option<String> = None;
     let text = match ext.as_str() {
         "pdf" => {
             let p = abs_str.clone();
-            tokio::task::spawn_blocking(move || crate::rag::extract_pdf(&p))
-                .await
-                .map_err(|e| e.to_string())??
+            let read = tokio::task::spawn_blocking(move || crate::rag::extract_pdf(&p)).await.map_err(|e| e.to_string())?;
+            match read {
+                Err(e) if crate::rag::is_scan(&e) => {
+                    scan = Some(e);
+                    String::new()
+                }
+                other => other?,
+            }
         }
         "docx" => crate::rag::extract_docx(&abs_str)?,
         "xlsx" => crate::rag::extract_xlsx(&abs_str)?,
@@ -2505,17 +2537,24 @@ pub(crate) async fn read_doc_core(
 
     let images = {
         let p = abs_str.clone();
-        tokio::task::spawn_blocking(move || crate::docimg::extract_embedded_images(&p, 8, &crate::pictures::dir()))
-            .await
-            .unwrap_or_default()
+        let pages = scan.is_some();
+        tokio::task::spawn_blocking(move || {
+            if pages {
+                crate::docimg::pdf_page_images(&p, 8, &crate::pictures::dir())
+            } else {
+                crate::docimg::extract_embedded_images(&p, 8, &crate::pictures::dir())
+            }
+        })
+        .await
+        .unwrap_or_default()
     };
-
-    let mut text = text.trim().to_string();
-    let total = text.chars().count();
-    let truncated = total > DOC_MAX_CHARS;
-    if truncated {
-        text = text.chars().take(DOC_MAX_CHARS).collect();
+    if let (Some(why), true) = (&scan, images.is_empty()) {
+        return Err(why.clone());
     }
+
+    let whole = text.trim();
+    let total = whole.chars().count();
+    let (text, first, last, lines) = doc_page(whole, offset, DOC_MAX_CHARS);
 
     // Scanned document: the text layer is empty/thin but pages exist as
     // images — OCR a few so the content is readable without vision.
@@ -2536,8 +2575,21 @@ pub(crate) async fn read_doc_core(
     let mut out = trf!(
         "[.{ext} 文档已提取 {total} 字符{}]\n{text}",
         "[.{ext} document text extracted, {total} chars{}]\n{text}",
-        if truncated { tr(",超出预算已截断", ", truncated to budget") } else { String::new() }
+        if first > 1 || last < lines {
+            trf!(",第 {first}-{last} 行,共 {lines} 行", ", lines {first}-{last} of {lines}")
+        } else {
+            String::new()
+        }
     );
+    // It said that it was cut, and there was no way to the rest.
+    if last < lines {
+        out.push_str(&trf!(
+            "\n\n[后面还有 {} 行;继续阅读请用 offset={}]",
+            "\n\n[{} more lines; continue with offset={}]",
+            lines - last,
+            last + 1
+        ));
+    }
     if !ocr_note.is_empty() {
         out.push_str(&tr(
             "\n\n[文本层极少——已自动 OCR 内嵌图片:]",
@@ -8670,15 +8722,31 @@ mod tests {
         }
 
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let out = rt.block_on(read_doc_core(docx, None)).expect("docx extract");
+        let out = rt.block_on(read_doc_core(docx, None, None)).expect("docx extract");
         assert!(out.contains("agent reads documents now"), "text missing: {out}");
         assert!(out.contains(".docx 文档已提取"), "header missing: {out}");
 
         // Unsupported extension → clear steer back to read_file.
         std::fs::write(tmp.join("notes.rtf"), b"x").unwrap();
-        let err = rt.block_on(read_doc_core(tmp.join("notes.rtf"), None)).unwrap_err();
+        let err = rt.block_on(read_doc_core(tmp.join("notes.rtf"), None, None)).unwrap_err();
         assert!(err.contains("read_file"), "steer missing: {err}");
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// A long document is read on from where the last part ended.
+    #[test]
+    fn a_long_document_is_read_in_parts() {
+        let text = (1..=100).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let (a, first, last, lines) = doc_page(&text, None, 200);
+        assert!((first, lines) == (1, 100) && last > 10 && last < 40, "{last}");
+        assert!(a.starts_with("line 1\n") && a.ends_with(&format!("line {last}")) && a.chars().count() <= 200);
+        let (b, next, _, _) = doc_page(&text, Some(last + 1), 200);
+        assert!(next == last + 1 && b.starts_with(&format!("line {next}\n")));
+        assert_eq!(doc_page(&text, Some(98), 200).0, "line 98\nline 99\nline 100");
+        // Past the end, one endless line, and nothing at all.
+        assert_eq!(doc_page(&text, Some(900), 200).0, "line 100");
+        assert_eq!(doc_page(&"x".repeat(500), None, 200), ("x".repeat(200), 1, 1, 1));
+        assert_eq!(doc_page("", None, 200), (String::new(), 1, 1, 1));
     }
 
     /// Real-PDF e2e (fixtures generated outside the test):
@@ -8697,7 +8765,7 @@ mod tests {
         set_ws(&tmp);
 
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let out = rt.block_on(read_doc_core(tmp.join("doc.pdf"), None)).expect("pdf extract");
+        let out = rt.block_on(read_doc_core(tmp.join("doc.pdf"), None, None)).expect("pdf extract");
         eprintln!("--- text+image pdf ---\n{}", out.chars().take(900).collect::<String>());
         // NOTE: Chrome's PDF text uses ligatures (ﬁ) — assert ligature-free words.
         assert!(out.contains("text layer and an embedded chart"), "pdf text layer missing: {out}");
@@ -8712,7 +8780,7 @@ mod tests {
             let models =
                 dirs_home().join("Library/Application Support/com.chaty.desktop/ocr-models");
             let out =
-                rt.block_on(read_doc_core(tmp.join("scan.pdf"), Some(models))).expect("scan pdf");
+                rt.block_on(read_doc_core(tmp.join("scan.pdf"), Some(models), None)).expect("scan pdf");
             eprintln!("--- scanned pdf ---\n{}", out.chars().take(900).collect::<String>());
             assert!(out.contains("OCR"), "scanned pdf should carry OCR output: {out}");
             assert!(

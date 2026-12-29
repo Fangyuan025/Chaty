@@ -19,6 +19,7 @@ import {
   startRecording,
   type Recorder,
 } from "../lib/audio";
+import { contextLimit, tailFrom, textTokens } from "../lib/ctxBudget";
 import { answerOnly, cutOffReply, cutSentences, forSpeech } from "../lib/voiceText";
 import { isVoiceDownloadCancelled } from "../lib/voiceError";
 
@@ -68,6 +69,7 @@ export function LiveMode({
   preamble,
   initialHistory,
   onTurn,
+  nCtx,
   appendNoThink,
   forceNoThink,
   voiceSid,
@@ -79,6 +81,8 @@ export function LiveMode({
   preamble: string;
   initialHistory: ChatMessage[];
   onTurn: (userText: string, assistantText: string) => void;
+  /** The model's window, in tokens (0: not known). */
+  nCtx: number;
   appendNoThink: boolean;
   /** Switch-less reasoning models (Qwen3.5+): disable thinking via the backend. */
   forceNoThink: boolean;
@@ -104,6 +108,8 @@ export function LiveMode({
   const speechRef = useRef<SpeechQueue | null>(null);
   const cancelCaptureRef = useRef<(() => void) | null>(null);
   const messagesRef = useRef<ChatMessage[]>([...initialHistory]);
+  /** Where the conversation is taken up from, once all of it no longer fits. */
+  const tailRef = useRef(0);
   const onTurnRef = useRef(onTurn);
   /** Cuts the reply being spoken short and hands the turn back (set while
    *  a reply is under way). */
@@ -404,9 +410,15 @@ export function LiveMode({
       enqueue(pending);
     };
 
+    // As much of the conversation as fits: a long one, over the window,
+    // was answered with silence.
+    if (nCtx) {
+      const room = contextLimit(nCtx, 400) - textTokens(preamble);
+      tailRef.current = tailFrom(messagesRef.current, Math.max(512, room), tailRef.current);
+    }
     const messages: ChatMessage[] = [
       { role: "system", content: preamble },
-      ...messagesRef.current,
+      ...messagesRef.current.slice(tailRef.current),
     ];
     // Disable the model's reasoning in live mode for snappy spoken turns — but
     // only if the model actually supports `/no_think` (else it's just noise).

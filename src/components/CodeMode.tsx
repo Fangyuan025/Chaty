@@ -8,6 +8,7 @@ import { ImagePreview } from "./ImagePreview";
 import { resolveToolFormat, type CallFormat } from "../lib/callFormat";
 import { open } from "../lib/dialog";
 import { attachmentName, pastedFile } from "../lib/paste";
+import { docRoom, fitPages, fitText } from "../lib/attachedDoc";
 import { askAttention, holdAwake } from "../lib/busy";
 import { agentLang, pick, useI18n, type TKey } from "../lib/i18n";
 import { watchContentHeight } from "../lib/autoGrow";
@@ -114,7 +115,7 @@ import { loadMemoryIndex, sessionMemoryIndex } from "../lib/memoryFiles";
 import { homeDir } from "@tauri-apps/api/path";
 import { convTitle, fmtBytes } from "../lib/fmt";
 import { JumpBottom } from "./JumpBottom";
-import { PrefillRing, usePrefill } from "./PrefillRing";
+import { PrefillLeft, PrefillRing, usePrefill } from "./PrefillRing";
 import { DiffStat } from "./DiffStat";
 import { prefillPct } from "../lib/prefill";
 import { ContextRing } from "./ContextRing";
@@ -1023,6 +1024,10 @@ export function CodeMode({
   // (PDF/Word/Excel/text/code, extracted to text), and images (vision models
   // see the pixels; text-only models get OCR text).
   const [codeAttachments, setCodeAttachments] = useState<Attachment[]>([]);
+  /** Files being read into attachments. */
+  const [filesRead, setFilesRead] = useState<{ id: string; name: string }[]>([]);
+  const filesReadRef = useRef(filesRead);
+  filesReadRef.current = filesRead;
   /** Other sessions the user referenced with @ for the next turn. */
   const [refSessions, setRefSessions] = useState<{ id: string; title: string }[]>([]);
   const [attachErr, setAttachErr] = useState("");
@@ -2327,6 +2332,16 @@ export function CodeMode({
     if (path) await attachCodePath(path);
   }
 
+  /** The words sent while their files were being read. */
+  const sendOnceRead = useRef<string | null>(null);
+  useEffect(() => {
+    if (filesRead.length) return;
+    const said = sendOnceRead.current;
+    sendOnceRead.current = null;
+    if (said !== null && said === input && !attachErr) void send();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filesRead.length === 0]);
+
   /** A file picked, dropped on the window or pasted into the input. */
   async function attachCodePath(path: string) {
     setAttachErr("");
@@ -2338,8 +2353,17 @@ export function CodeMode({
         ]);
       } else {
         // Documents (extracted) and non-vision images (OCR) both go here.
-        const att = await readAttachment(path);
-        setCodeAttachments((cur) => [...cur, { ...att, name: attachmentName(att.name), path }]);
+        // While one is read the message waits: sent, it went without it.
+        const id = uid();
+        setFilesRead((cur) => [...cur, { id, name: attachmentName(path) }]);
+        try {
+          const att = await readAttachment(path);
+          if (!filesReadRef.current.some((r) => r.id === id)) return;
+          if (att.kind === "scan" && !model?.visionReady) setAttachErr(t("attachScanBlind"));
+          else setCodeAttachments((cur) => [...cur, { ...att, name: attachmentName(att.name), path }]);
+        } finally {
+          setFilesRead((cur) => cur.filter((r) => r.id !== id));
+        }
       }
     } catch (e) {
       setAttachErr(typeof e === "string" ? e : t("readAttachFailed"));
@@ -2392,6 +2416,11 @@ export function CodeMode({
       return;
     }
     if (!text || runningRef.current || !model || !workspace) return;
+    // Its files are still being read: sent as soon as they are.
+    if (!textArg && filesReadRef.current.length) {
+      sendOnceRead.current = input;
+      return;
+    }
     // The model is at work elsewhere — a chat reply, a model loading.
     if (engineHeldRef.current) return;
     if (!textArg) setInput("");
@@ -2432,13 +2461,23 @@ export function CodeMode({
       : undefined;
     const skills = await skillsNow();
     const visionImgs = codeAttachments.flatMap((a) =>
-      a.kind === "vision" && a.path ? [a.path] : (a.images ?? []),
+      a.kind === "vision" && a.path ? [a.path] : a.kind === "scan" ? fitPages(a, model.nCtx) : (a.images ?? []),
     );
     const docAtts = codeAttachments.filter((a) => a.kind !== "vision" && a.text.trim());
     // Document / OCR text becomes context prepended to the model's prompt, but
     // the visible bubble keeps just the typed text (+ attachment chips).
+    // As much of each as the window has room for beside the work itself, and
+    // where the rest is to be read.
+    const room = Math.floor((docRoom(model.nCtx) * 0.6) / Math.max(1, docAtts.length));
     const attachCtx = docAtts
-      .map((a) => `【${t("attachContextLabel")} ${a.name}】\n${a.text.slice(0, 9000)}`)
+      .map((a) => {
+        const body = fitText(a.text, room);
+        const rest =
+          body.length < a.text.length || a.truncated
+            ? `\n${t("cmAttachRest", { m: body.length, n: Math.max(a.chars, a.text.length), line: body.split("\n").length, path: a.path ?? a.name })}`
+            : "";
+        return `【${t("attachContextLabel")} ${a.name}】\n${body}${rest}`;
+      })
       .join("\n\n");
     // Sessions the user pointed at with @: how each opened and where it got
     // to rides with the message, and its id lets the agent read the rest with
@@ -3507,6 +3546,7 @@ export function CodeMode({
               <div className="cm-runbar">
                 {prefill != null ? <PrefillRing frac={prefill} /> : <span className="cm-spin" />}
                 <span className="cm-runbar-label">{label}</span>
+                {prefill != null && <PrefillLeft frac={prefill} />}
                 {prefill == null && act && <ActivityDiff activity={act} />}
                 {stats && (
                   <span className="cm-runbar-stats">
@@ -3532,7 +3572,7 @@ export function CodeMode({
               ))}
             </div>
           )}
-          {(codeAttachments.length > 0 || refSessions.length > 0 || attachErr) && (
+          {(codeAttachments.length > 0 || refSessions.length > 0 || filesRead.length > 0 || attachErr) && (
             <div className="cm-attach-row">
               {refSessions.map((r) => (
                 <span key={r.id} className="cm-attach-doc" title={`${t("cmRefSession")}: ${r.title}`}>
@@ -3573,6 +3613,18 @@ export function CodeMode({
                   </span>
                 ),
               )}
+              {filesRead.map((r) => (
+                <span key={r.id} className="cm-attach-doc" role="status">
+                  <span className="cm-attach-doc-name attach-reading">{t("attachReading", { name: r.name })}</span>
+                  <button
+                    className="cm-attach-del inline"
+                    title={t("removeAttach")}
+                    onClick={() => setFilesRead((cur) => cur.filter((x) => x.id !== r.id))}
+                  >
+                    <Icon name="x" size={10} strokeWidth={2.2} />
+                  </button>
+                </span>
+              ))}
               {attachErr && <span className="cm-attach-err">{attachErr}</span>}
             </div>
           )}
@@ -3727,7 +3779,7 @@ export function CodeMode({
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5" /></svg>
               </button>
             ) : (
-              <button className="cm-send" onClick={() => void send()} disabled={!input.trim() || !model || !workspace || !!held || running} title={t("sendTitle")}>
+              <button className="cm-send" onClick={() => void send()} disabled={!input.trim() || !model || !workspace || !!held || running || filesRead.length > 0} title={t("sendTitle")}>
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
               </button>
             )}

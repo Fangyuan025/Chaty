@@ -4,6 +4,7 @@
  *  an "Add" that set about the same folder a second time beside the first, and
  *  no word of the files that could not be read. */
 import { useSyncExternalStore } from "react";
+import { startJob } from "./busy";
 import { DOWNLOAD_CANCELLED, ragAddDocument, ragDownloadModel, ragStopIndexing } from "./ipc";
 import { etaSeconds, type EtaSample } from "./eta";
 
@@ -71,13 +72,17 @@ export async function kbTakeIn(paths: string[], captionImages: boolean, root?: s
   stop = false;
   set({ took: { added: 0, same: 0, left: [], folder: !!root } });
   let shown = Date.now();
+  // Long enough, a folder of them, to be left alone with: how far it is on the
+  // Dock icon, and the machine kept from sleeping over it.
+  const work = startJob();
   for (let i = 0; i < queue.length && !stop; i++) {
     const job = queue[i];
     const name = base(job.path);
-    const at = (frac: number, waiting: boolean) =>
-      set({
-        taking: { name, at: i + 1, of: queue.length, pct: Math.floor(((i + frac) / queue.length) * 100), waiting, stopping: stop },
-      });
+    const at = (frac: number, waiting: boolean) => {
+      const all = (i + frac) / queue.length;
+      work.update(all);
+      set({ taking: { name, at: i + 1, of: queue.length, pct: Math.floor(all * 100), waiting, stopping: stop } });
+    };
     at(0, false);
     const took = () => state.took!;
     try {
@@ -93,6 +98,7 @@ export async function kbTakeIn(paths: string[], captionImages: boolean, root?: s
     }
   }
   queue = [];
+  work.end(!stop);
   set({ taking: null, changed: state.changed + 1 });
 }
 

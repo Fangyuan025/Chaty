@@ -667,6 +667,11 @@ fn no_text_layer() -> String {
     )
 }
 
+/// Whether an error of `extract_pdf` says that: pages of pictures.
+pub(crate) fn is_scan(e: &str) -> bool {
+    e == no_text_layer()
+}
+
 fn pdf_unreadable() -> String {
     trf!("PDF 解析失败:这个文件用了解析器不支持的字体编码", "PDF extraction failed: this file uses a font encoding the extractor does not support")
         .to_string()
@@ -1475,7 +1480,7 @@ pub async fn rag_add_document(
     } else {
         None
     };
-    let scanned = matches!(&pdf_text, Some(Err(e)) if *e == no_text_layer());
+    let scanned = matches!(&pdf_text, Some(Err(e)) if is_scan(e));
     let scan_text = if scanned {
         Some(read_scanned_pdf(&app, &path, &on_progress).await?)
     } else {

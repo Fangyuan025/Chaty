@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at  INTEGER NOT NULL,
     pinned      INTEGER NOT NULL DEFAULT 0,
     last_stats  TEXT NOT NULL DEFAULT '',
-    branches    TEXT NOT NULL DEFAULT ''
+    branches    TEXT NOT NULL DEFAULT '',
+    doc         TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS messages (
     id              TEXT PRIMARY KEY,
@@ -194,6 +195,10 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
     // regenerate or an edit set aside. Before it, either one threw the turn
     // it replaced away.
     let _ = conn.execute("ALTER TABLE conversations ADD COLUMN branches TEXT NOT NULL DEFAULT ''", []);
+    // Migration for DBs created before v2.4.9: the document a conversation is
+    // about. It lived in the message box, and went with a look at another
+    // conversation: what was asked next was answered without it.
+    let _ = conn.execute("ALTER TABLE conversations ADD COLUMN doc TEXT NOT NULL DEFAULT ''", []);
     // Migration for DBs created before v2.4.7's last build: what the model was
     // given for a question — today's date, the search results — besides the
     // question. It lived on screen only, so a conversation opened again sent
@@ -727,6 +732,32 @@ pub fn conversation_branches_get(db: State<'_, Db>, id: String) -> Result<String
 pub fn conversation_branches_set(db: State<'_, Db>, id: String, data: String) -> Result<(), String> {
     let conn = lock(&db)?;
     branches_set(&conn, &id, &data).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The document attached to a conversation, as the frontend keeps it
+/// (`src/lib/attachedDoc.ts`); empty where there is none.
+#[tauri::command]
+pub fn conversation_doc_get(db: State<'_, Db>, id: String) -> Result<String, String> {
+    let conn = lock(&db)?;
+    doc_get(&conn, &id).map_err(|e| e.to_string())
+}
+
+/// Keep the document attached to a conversation, or (empty) let go of it.
+#[tauri::command]
+pub fn conversation_doc_set(db: State<'_, Db>, id: String, data: String) -> Result<(), String> {
+    let conn = lock(&db)?;
+    doc_set(&conn, &id, &data).map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn doc_get(conn: &Connection, id: &str) -> rusqlite::Result<String> {
+    match conn.query_row("SELECT doc FROM conversations WHERE id = ?1", params![id], |r| r.get(0)) {
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(String::new()),
+        other => other,
+    }
+}
+
+fn doc_set(conn: &Connection, id: &str, data: &str) -> rusqlite::Result<usize> {
+    conn.execute("UPDATE conversations SET doc = ?2 WHERE id = ?1", params![id, data])
 }
 
 fn branches_get(conn: &Connection, id: &str) -> rusqlite::Result<String> {
@@ -2707,6 +2738,10 @@ mod tests {
         let conn = opened.0.lock().unwrap();
         assert_eq!(branches_get(&conn, "c2").unwrap(), "");
         assert_eq!(branches_set(&conn, "c2", "{}").unwrap(), 1);
+        // And one for the document it is about.
+        assert_eq!(super::doc_get(&conn, "c2").unwrap(), "");
+        assert_eq!(super::doc_set(&conn, "c2", r#"{"name":"a.pdf"}"#).unwrap(), 1);
+        assert_eq!(super::doc_get(&conn, "c2").unwrap(), r#"{"name":"a.pdf"}"#);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

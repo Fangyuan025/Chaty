@@ -445,6 +445,17 @@ jobs:
             from where it broke off, by itself, or with "Try again" later, even after a restart. Room on
             the disk is looked for before it begins, and the store says what you already have.
 
+            ## A document in a chat is read, not skimmed
+
+            A chat was given the first 9,000 characters of an attached file. It gets as much as the model
+            can hold now, keeps it with the conversation, and reads it while you type your question.
+            Scanned PDFs can be attached, and a link is read with its lists, tables and code.
+
+            ## It goes on while you are elsewhere
+
+            With Chaty behind another window, macOS put it to sleep after some seconds, and deep research
+            and Code stood still until it was seen again. They keep going now.
+
             ## The knowledge base, while you do something else
 
             Close the window while a folder is read: it goes on, shows how far it is when you look again,

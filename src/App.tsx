@@ -6,6 +6,7 @@ import { platform } from "@tauri-apps/plugin-os";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { attachmentName, pastedFile } from "./lib/paste";
+import { docPart, docRoom, docTokens, fitDoc, fitPages, fitText, keepDoc, keptDoc, linksIn } from "./lib/attachedDoc";
 import { liveRate } from "./lib/liveRate";
 import { useMedia } from "./lib/useMedia";
 import { escTaken, keepComposer, noteTyping, toComposer, useEsc } from "./lib/focus";
@@ -100,7 +101,7 @@ import {
   attachGeneration,
   checkUpdate,
   deleteConversation,
-  fetchUrl,
+  fetchPageEx,
   generate,
   getMessages,
   sessionStatsGet,
@@ -137,6 +138,8 @@ import {
   replaceMessages,
   conversationBranchesGet,
   conversationBranchesSet,
+  conversationDocGet,
+  conversationDocSet,
   notifyDone,
   type NotifyTarget,
   updateProgressText,
@@ -301,7 +304,6 @@ const SEARCH_STOPPED = Symbol("search stopped");
  *  generations run in — a pasted document no longer fails its title. */
 const SIDE_INPUT_CHARS = 1200;
 
-const URL_RE = /https?:\/\/[^\s)）】"'<>，。、]+/g;
 
 /** System prompt for `/webdesign` mode — pushes the model to produce a single,
  *  polished, self-contained HTML UI (pairs with the in-app HTML preview). */
@@ -733,6 +735,9 @@ export default function App() {
         if (!rows.some((m) => m.id === turn.messageId)) {
           rows.push({ id: turn.messageId, role: "assistant", content: acc, images: undefined, sources: undefined, model: undefined, modelContent: undefined });
         }
+        const doc = await conversationDocGet(turn.conversationId).catch(() => "");
+        if (doc) docKept.current.set(turn.conversationId, doc);
+        setAttachment(keptDoc(doc));
         setMessages(rows);
         setConversationId(turn.conversationId);
         if (early.over) {
@@ -1000,7 +1005,17 @@ export default function App() {
    *  first token; null when it is not reading one. */
   const [prefill, setPrefill] = useState<number | null>(null);
   const [attachment, setAttachment] = useState<Attachment | null>(null);
-  const [attaching, setAttaching] = useState(false);
+  /** The document a picture was attached beside: it is what the conversation
+   *  is about still, the picture goes with one message. (The picture took its
+   *  place, and it was gone once that was sent.) */
+  const [docBeside, setDocBeside] = useState<Attachment | null>(null);
+  /** The document the next question is about. */
+  const chatDoc = attachment?.text.trim() && attachment.kind !== "vision" ? attachment : docBeside;
+  /** The file being read, and the conversation it was attached to ("" = a new
+   *  chat). A long PDF takes seconds; sent meanwhile, the question went
+   *  without it. */
+  const [attaching, setAttaching] = useState<{ name: string; home: string } | null>(null);
+  const attachSeq = useRef(0);
   const [attachError, setAttachError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [convQuery, setConvQuery] = useState("");
@@ -1626,6 +1641,7 @@ export default function App() {
       }
       await saveMessage(uMsg.id, convId, "user", userText);
       await saveMessage(aMsg.id, convId, "assistant", assistantText);
+      keepDocWith(convId);
       await refreshConversations();
       if (fresh) void makeTitle(convId, userText);
     } catch (e) {
@@ -2134,8 +2150,9 @@ export default function App() {
           }
           // Every file dropped, where more than one can be attached (Code
           // mode): only the first was taken, and the rest went without a word.
-          for (const path of p.paths ?? []) {
-            if (!attachDropped.current(path)) break;
+          const paths = p.paths ?? [];
+          for (const [i, path] of paths.entries()) {
+            if (!attachDropped.current(path, paths.length - i - 1)) break;
           }
         }
       })
@@ -2184,14 +2201,18 @@ export default function App() {
     const { keys } = primedChat.current;
     // After a pause: the user's own prompt is typed a letter at a time.
     const wait = setTimeout(async () => {
-      const text = await chatOpening();
+      const opening = await chatOpening();
+      // A document attached to a new chat is read ahead as well, while the
+      // question about it is typed.
+      const doc = conversationId === null ? chatDoc : null;
+      const text = [opening, doc ? docPart(doc, model.nCtx, t("attachInstruction", { name: doc.name }), lang === "zh") : ""].filter(Boolean).join("\n\n");
       const key = JSON.stringify([text, askThinking]);
       if (keys.has(key) || !text) return;
       keys.add(key);
       void primeOpening(text, askThinking);
     }, 400);
     return () => clearTimeout(wait);
-  }, [model, studioMode, engineBusy, appMode, askThinking, webDesign, settings.chatyPrompt, settings.systemPrompt, lang]);
+  }, [model, studioMode, engineBusy, appMode, askThinking, webDesign, settings.chatyPrompt, settings.systemPrompt, lang, chatDoc, conversationId]);
 
   /** Ask the model for a concise title for a freshly created conversation. */
   async function makeTitle(convId: string, firstMsg: string, pictures = 0) {
@@ -2782,10 +2803,52 @@ export default function App() {
   /** What was typed and not sent, per conversation ("" = a new chat). One
    *  box for all of them carried a half-written message into whichever chat
    *  was opened next, and lost it for the one it was meant for. */
-  const draftsRef = useRef(new Map<string, string>());
-  function swapDraft(to: string | null) {
-    draftsRef.current.set(conversationId ?? "", input);
-    setInput(draftsRef.current.get(to ?? "") ?? "");
+  const draftsRef = useRef(new Map<string, { text: string; doc: Attachment | null; beside?: Attachment | null }>());
+  /** What each conversation's document was when last kept with it. */
+  const docKept = useRef(new Map<string, string>());
+  /** `kept`: the document kept with the conversation gone to, for one not
+   *  opened since the start. What is taken out of the map stays in the box
+   *  alone: a message sent from it came back in the next new chat. */
+  function swapDraft(to: string | null, kept: Attachment | null = null) {
+    draftsRef.current.set(conversationId ?? "", { text: input, doc: attachment, beside: docBeside });
+    const draft = draftsRef.current.get(to ?? "");
+    draftsRef.current.delete(to ?? "");
+    setInput(draft?.text ?? "");
+    setAttachment(draft ? draft.doc : kept);
+    setDocBeside(draft?.beside ?? null);
+    setAttachError("");
+  }
+
+  /** Keep it with a conversation, unless it already is. */
+  function keepDocWith(convId: string) {
+    const json = keepDoc(chatDoc);
+    if (!json || docKept.current.get(convId) === json) return;
+    docKept.current.set(convId, json);
+    conversationDocSet(convId, json).catch((e) => console.error(e));
+  }
+
+  /** Attach `a` in place of what is there — beside it, where it is a picture
+   *  and what is there a document. */
+  function attach(a: Attachment | null) {
+    const picture = a !== null && !a.text.trim();
+    setDocBeside(picture ? chatDoc : null);
+    setAttachment(a);
+  }
+
+  /** Take an attachment away: a picture alone, a document for the whole
+   *  conversation too. */
+  function dropAttachment(a: Attachment) {
+    if (a !== chatDoc) {
+      setAttachment(docBeside);
+      setDocBeside(null);
+      return;
+    }
+    if (a === docBeside) setDocBeside(null);
+    else setAttachment(null);
+    if (conversationId && docKept.current.get(conversationId)) {
+      docKept.current.delete(conversationId);
+      conversationDocSet(conversationId, "").catch((e) => console.error(e));
+    }
   }
 
   function handleNewChat() {
@@ -2800,13 +2863,15 @@ export default function App() {
       return;
     }
     if (conversationId !== null) swapDraft(null);
+    else {
+      attach(null);
+      setAttachError("");
+    }
     keepReadingPlace();
     setConversationId(null);
     setMessages([]);
     setStats(null);
     setLiveStats(null);
-    setAttachment(null);
-    setAttachError("");
   }
 
   /** The open chat as a page of its own: what is on screen — the replies as
@@ -3018,20 +3083,64 @@ ${pdf ? ready : ""}
     // Vision-ready model + image file → attach the pixels themselves (the
     // model sees the image); otherwise images fall back to the OCR text path.
     if (model?.visionReady && isVisionImagePath(path)) {
-      setAttachment({ name: attachmentName(path), kind: "vision", text: "", chars: 0, truncated: false, path });
+      attachSeq.current++;
+      setAttaching(null);
+      attach({ name: attachmentName(path), kind: "vision", text: "", chars: 0, truncated: false, path });
       return;
     }
+    const mine = ++attachSeq.current;
+    const home = conversationId ?? "";
+    let doc: Attachment | null = null;
+    let failed = "";
     try {
-      setAttaching(true);
+      setAttaching({ name: attachmentName(path), home });
       const att = await readAttachment(path);
-      setAttachment({ ...att, name: attachmentName(att.name) });
+      // A scan is its pages, and there is nobody here to look at them.
+      if (att.kind === "scan" && !model?.visionReady) failed = t("attachScanBlind");
+      else doc = { ...att, name: attachmentName(att.name) };
     } catch (e) {
-      setAttachment(null);
-      setAttachError(typeof e === "string" ? e : t("readAttachFailed"));
-    } finally {
-      setAttaching(false);
+      failed = typeof e === "string" ? e : t("readAttachFailed");
     }
+    // Taken away, or another file picked, before it was read.
+    if (mine !== attachSeq.current) return;
+    setAttaching(null);
+    if (home !== (shownConvRef.current ?? "")) {
+      // The user is in another conversation by now: it waits in its own.
+      if (doc) draftsRef.current.set(home, { text: draftsRef.current.get(home)?.text ?? "", doc });
+      return;
+    }
+    // What did not come leaves what was there.
+    if (doc) attach(doc);
+    setAttachError(failed);
   }
+
+  /** The words sent while their document was being read. */
+  const sendOnceRead = useRef<string | null>(null);
+  useEffect(() => {
+    if (attaching) return;
+    const said = sendOnceRead.current;
+    sendOnceRead.current = null;
+    if (said !== null && said === input && !attachError) void handleSend();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attaching]);
+  /** The file read now is for the conversation on screen. */
+  const attachingHere = attaching !== null && attaching.home === (conversationId ?? "");
+  /** How much of the document the model loaded can take. */
+  const docShown = useMemo(() => {
+    if (!chatDoc || !model) return null;
+    const chars = fitDoc(chatDoc, model.nCtx).length;
+    return chars < chatDoc.text.length || chatDoc.truncated ? chars : null;
+  }, [chatDoc, model]);
+  /** What a chip says of its file, beside the name. */
+  const attachMeta = (a: Attachment) => {
+    if (a.kind === "vision") return t("visionAttach");
+    if (a.kind === "scan") {
+      const n = fitPages(a, model?.nCtx).length;
+      const m = a.pages ?? n;
+      return n < m ? t("attachScanPart", { n, m }) : t("attachScan", { n });
+    }
+    return t("charsLabel", { n: a.chars.toLocaleString() }) + (docShown !== null ? t("attachCut", { n: docShown.toLocaleString() }) : "");
+  };
 
   async function handleAttach() {
     const path = await pickAttachmentFile(t("docFilter"));
@@ -3042,15 +3151,18 @@ ${pdf ? ready : ""}
   /** A file dropped on the window, or pasted into an input, goes to what is in
    *  front: the image or music studio, Code mode's input — dropped there it
    *  used to land on the chat's, out of sight — or the chat's. */
-  const attachDropped = useRef<(path: string) => boolean>(() => false);
+  const attachDropped = useRef<(path: string, more: number) => boolean>(() => false);
   /** Attach a dropped file; whether the next of several may follow (only
    *  Code mode holds more than one). */
-  attachDropped.current = (path: string) => {
+  attachDropped.current = (path: string, more: number) => {
     if (imageDropRef.current) imageDropRef.current(path);
     else if (appMode === "code" && codeActions.current) {
       codeActions.current.attachPath(path);
       return true;
-    } else void loadAttachmentPath(path);
+    } else {
+      void loadAttachmentPath(path);
+      if (more > 0) showNotice("info", t("attachOnlyOne", { n: more }));
+    }
     return false;
   };
 
@@ -3071,10 +3183,11 @@ ${pdf ? ready : ""}
       // The last reply's numbers come back with the conversation — its context
       // ring included, after a restart too, whichever model is loaded now —
       // until its next reply replaces them.
-      const [stored, kept, versions] = await Promise.all([
+      const [stored, kept, versions, doc] = await Promise.all([
         getMessages(id),
         sessionStatsGet("chat", id).catch(() => ""),
         conversationBranchesGet(id).catch(() => ""),
+        conversationDocGet(id).catch(() => ""),
       ]);
       if (mine !== openSeq.current) return;
       let rows: UiMessage[] = stored.map((m) => ({
@@ -3104,7 +3217,8 @@ ${pdf ? ready : ""}
       }
       setMessages(rows);
       setBranchState({ conv: id, b: parseBranches(versions) });
-      swapDraft(id);
+      if (doc) docKept.current.set(id, doc);
+      swapDraft(id, keptDoc(doc));
       setConversationId(id);
       let last: (GenStats & { nCtx?: number }) | null = null;
       try {
@@ -3114,8 +3228,6 @@ ${pdf ? ready : ""}
       }
       setStats(last ? { ...last, restored: true } : null);
       setLiveStats(null);
-      setAttachment(null);
-      setAttachError("");
     } catch (e) {
       console.error(e);
     }
@@ -3200,12 +3312,14 @@ ${pdf ? ready : ""}
       setChatUnseen((u) => (u === id ? null : u));
       compacted.current.delete(id);
       lastPromptTokens.current.delete(id);
+      draftsRef.current.delete(id);
+      docKept.current.delete(id);
       if (isCurrent) {
         setConversationId(null);
         setMessages([]);
         setStats(null);
         setLiveStats(null);
-        setAttachment(null);
+        attach(null);
         setAttachError("");
         if (wasStreaming) {
           setStreamingId(null);
@@ -3261,6 +3375,7 @@ ${pdf ? ready : ""}
         if (m.modelContent) await messageModelContentSet(id, m.modelContent);
         copied.push({ id, role: m.role, content: m.content, images: m.images, sources: m.sources, model: m.model, modelContent: m.modelContent });
       }
+      keepDocWith(newId);
       setConversationId(newId);
       setMessages(copied);
       setStats(null);
@@ -3278,6 +3393,9 @@ ${pdf ? ready : ""}
   async function composeContext<T extends { role: Role; content: string }>(
     msgs: T[],
     convId: string,
+    /** Tokens the document of the conversation takes, which is in every
+     *  prompt besides these. */
+    docTaken: number,
   ): Promise<{ summary: string; tail: T[] } | null> {
     const nCtx = model?.nCtx ?? 0;
     if (!nCtx || msgs.length < 6) return null;
@@ -3285,10 +3403,8 @@ ${pdf ? ready : ""}
     // Room for the answer + chat markup — the same rule code mode compacts by,
     // so a conversation does not compact at two different places depending on
     // which screen it is on.
-    const budget = Math.max(
-      1024,
-      contextLimit(nCtx, settings.limitTokens ? settings.maxTokens : undefined),
-    );
+    const limit = contextLimit(nCtx, settings.limitTokens ? settings.maxTokens : undefined);
+    const budget = Math.max(1024, limit - docTaken);
     // Attached pictures are context too — see IMAGE_TOKENS. Counting only the
     // text let a conversation carrying screenshots call itself comfortable while
     // it was already past the window.
@@ -3317,7 +3433,7 @@ ${pdf ? ready : ""}
     // already over the budget retires the summary and forces a fresh, smaller
     // one — whatever the estimate thinks.
     const charged = lastPromptTokens.current.get(convId) ?? 0;
-    if (charged > budget) compacted.current.delete(convId);
+    if (charged > Math.max(1024, limit)) compacted.current.delete(convId);
     const memo = compacted.current.get(convId);
     if (memo) {
       const summary = t("contextSummary") + memo.summary;
@@ -3418,6 +3534,9 @@ ${pdf ? ready : ""}
     // models, and which said what is shown under each reply (issue #25).
     const writer = model ? model.name.replace(/\.gguf$/i, "") : undefined;
     if (writer) setMessages((cur) => cur.map((m) => (m.id === asstId ? { ...m, model: writer } : m)));
+    // The document this is about, kept with the conversation from here on.
+    const doc = chatDoc;
+    keepDocWith(convId);
     const acc = { text: "" };
     const run = { convId, asstId, acc, sources: [] as SearchResult[], model: writer };
     chatRunRef.current = run;
@@ -3447,7 +3566,9 @@ ${pdf ? ready : ""}
     let webContext = "";
     // This answer's sources, kept with it when it is saved.
     let turnSources: SearchResult[] = [];
-    const urls = (text.match(URL_RE) ?? []).slice(0, 3);
+    /** Links that did not open, for the model to say so. */
+    let linkNote = "";
+    const urls = linksIn(text);
     if (webEnabled || ragEnabled || urls.length > 0) {
       const webish = webEnabled || urls.length > 0;
       setSearching(ragEnabled && webish ? "mix" : ragEnabled ? "kb" : "web");
@@ -3458,12 +3579,20 @@ ${pdf ? ready : ""}
         // D — fetch any URLs the user pasted (highest priority).
         for (const url of urls) {
           try {
-            const page = await untilStop(fetchUrl(url));
-            blocks.push(`【${blocks.length + 1}】 ${page.title}\n${page.text.slice(0, 5000)}`);
-            usedSources.push({ title: page.title, url: page.url, snippet: page.text.slice(0, 360) });
+            // The page as Code reads one — lists, tables, code, a PDF — and as
+            // much of it as there is room for. It was its paragraphs alone.
+            const page = await untilStop(fetchPageEx(url));
+            if (page.kind === "binary" || !page.text.trim()) throw t("linkNoText");
+            const room = Math.floor((docRoom(model?.nCtx) - docTokens(doc, model?.nCtx) * 0.5) / urls.length);
+            const body = fitText(page.text, Math.max(1500, room));
+            const title = page.title || page.url;
+            blocks.push(`【${blocks.length + 1}】 ${title}\n${body}${body.length < page.text.length || page.truncated ? t("linkCut") : ""}`);
+            usedSources.push({ title, url: page.url, snippet: page.text.slice(0, 360) });
           } catch (e) {
             if (e === SEARCH_STOPPED) throw e;
             console.error(e);
+            const why = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+            linkNote += t("linkFailed", { url, why: why.slice(0, 200) });
           }
         }
 
@@ -3596,7 +3725,7 @@ ${pdf ? ready : ""}
     let summaryNote = "";
     let modelHistory = historyForModel;
     try {
-      const comp = await composeContext(historyForModel, convId);
+      const comp = await composeContext(historyForModel, convId, docTokens(doc, model?.nCtx));
       if (comp) {
         summaryNote = comp.summary;
         modelHistory = comp.tail;
@@ -3662,20 +3791,19 @@ ${pdf ? ready : ""}
     // that cited them keeps its sources instead of standing alone.
     const sysParts = [
       ...(opening ? [opening] : []),
-      ...(attachment && attachment.kind !== "vision"
-        ? [t("attachInstruction", { name: attachment.name }) + attachment.text.slice(0, 9000)]
-        : []),
+      ...(doc ? [docPart(doc, model?.nCtx, t("attachInstruction", { name: doc.name }), lang === "zh")] : []),
       ...(summaryNote ? [summaryNote] : []),
     ];
     const turnParts = [
       ...(needsDate ? [t("todayNote", { date: formatDate(lang) })] : []),
       ...(webContext ? [webContext] : []),
+      ...(linkNote ? [linkNote.trim()] : []),
     ];
     const last = modelHistory[modelHistory.length - 1];
     if (turnParts.length > 0 && last?.role === "user") {
       modelHistory = modelHistory.map((m, i) =>
         i === modelHistory.length - 1
-          ? { ...m, content: turnMessage(turnParts, m.content, webContext ? t("questionLabel") : undefined) }
+          ? { ...m, content: turnMessage(turnParts, m.content, webContext || linkNote ? t("questionLabel") : undefined) }
           : m,
       );
     }
@@ -3954,6 +4082,12 @@ ${pdf ? ready : ""}
     // A load holds the engine as a turn does: nothing is sent until the
     // model is in.
     if (!text || busy || loadingModel || sendingRef.current || codeRunRef.current) return;
+    // Its document is still being read: sent as soon as that is done, if it
+    // is still what is in the box.
+    if (attachingHere) {
+      if (!override) sendOnceRead.current = input;
+      return;
+    }
     // Slash command: `/webdesign` toggles web-design mode (no message sent).
     if (!override && /^\/webdesign\s*$/i.test(text)) {
       setWebDesign((v) => !v);
@@ -3986,15 +4120,23 @@ ${pdf ? ready : ""}
     const visionImgs =
       attachment?.kind === "vision" && attachment.path
         ? [attachment.path]
-        : attachment?.images?.length
-          ? attachment.images
-          : undefined;
+        : attachment?.kind === "scan"
+          ? fitPages(attachment, model.nCtx)
+          : attachment?.images?.length
+            ? attachment.images
+            : undefined;
     const userMsg: UiMessage = { id: uid(), role: "user", content: text, images: visionImgs };
     const asstMsg: UiMessage = { id: uid(), role: "assistant", content: "" };
     const history = [...messages, userMsg];
     setMessages([...history, asstMsg]);
     setInput("");
-    if (visionImgs) setAttachment(null);
+    // What is in the message is the message's. A document with pictures in it
+    // stays, without them: it went altogether, and the next question about it
+    // was answered with none of its text.
+    if (visionImgs) {
+      setAttachment(chatDoc ? { ...chatDoc, images: undefined } : null);
+      setDocBeside(null);
+    }
 
     try {
       if (freshConv) {
@@ -5040,13 +5182,26 @@ ${pdf ? ready : ""}
                 </div>
               );
             })()}
-            <Exit ms={200}>{(attachment || attachError) && (
+            <Exit ms={200}>{(attachment || attachError || attachingHere) && (
               <div className="attach-bar">
-                {attachment && (
-                  <div className="attach-chip">
-                    {attachment.kind === "vision" && attachment.path && (
-                      <ImageThumb path={attachment.path} size={26} />
-                    )}
+                {attachingHere ? (
+                  <div className="attach-chip" role="status">
+                    <span className="attach-name attach-reading">{t("attachReading", { name: attaching!.name })}</span>
+                    <button
+                      className="attach-remove"
+                      title={t("removeAttach")}
+                      onClick={() => {
+                        attachSeq.current++;
+                        setAttaching(null);
+                      }}
+                    >
+                      <Icon name="x" size={11} strokeWidth={2.2} />
+                    </button>
+                  </div>
+                ) : null}
+                {[docBeside, attachment].map((a) => a && (
+                  <div className="attach-chip" key={a.path ?? a.name}>
+                    {a.kind === "vision" && a.path && <ImageThumb path={a.path} size={26} />}
                     <span className="attach-name">
                       <svg
                         width="13"
@@ -5063,23 +5218,16 @@ ${pdf ? ready : ""}
                         <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
                         <path d="M14 3v5h5" />
                       </svg>
-                      {attachment.name}
+                      {a.name}
                     </span>
-                    <span className="attach-meta">
-                      {attachment.kind === "vision"
-                        ? t("visionAttach")
-                        : t("charsLabel", { n: attachment.chars }) +
-                          (attachment.truncated ? t("truncatedSuffix") : "")}
+                    <span className="attach-meta" title={a === chatDoc && docShown !== null ? t("attachCutTip") : undefined}>
+                      {attachMeta(a)}
                     </span>
-                    <button
-                      className="attach-remove"
-                      title={t("removeAttach")}
-                      onClick={() => setAttachment(null)}
-                    >
+                    <button className="attach-remove" title={t("removeAttach")} onClick={() => dropAttachment(a)}>
                       <Icon name="x" size={11} strokeWidth={2.2} />
                     </button>
                   </div>
-                )}
+                ))}
                 {attachError && <span className="attach-error">{attachError}</span>}
               </div>
             )}</Exit>
@@ -5138,7 +5286,7 @@ ${pdf ? ready : ""}
                         setShowToolsMenu(false);
                         handleAttach();
                       }}
-                      disabled={attaching}
+                      disabled={!!attaching}
                     >
                       <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
                         <path d="M21.5 11.5l-9 9a5.5 5.5 0 0 1-7.8-7.8l9-9a3.6 3.6 0 1 1 5.1 5.1l-9 9a1.8 1.8 0 0 1-2.5-2.5l8.3-8.3" strokeLinecap="round" strokeLinejoin="round" />
@@ -5352,7 +5500,7 @@ ${pdf ? ready : ""}
                 onPaste={(e) => {
                   void pastedFile(e)
                     .then((path) => {
-                      if (path) attachDropped.current(path);
+                      if (path) attachDropped.current(path, 0);
                     })
                     .catch((err) => setAttachError(String(err)));
                 }}
@@ -5408,7 +5556,7 @@ ${pdf ? ready : ""}
                 <button
                   className="send-btn"
                   onClick={() => handleSend()}
-                  disabled={!input.trim() || !!codeAct.run || busy || loadingModel}
+                  disabled={!input.trim() || !!codeAct.run || busy || loadingModel || attachingHere}
                   title={t("sendTitle")}
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
@@ -6011,6 +6159,7 @@ ${pdf ? ready : ""}
           preamble={[
             t("todayNote", { date: formatDate(lang) }),
             settings.systemPrompt.trim(),
+            chatDoc ? docPart(chatDoc, model?.nCtx, t("attachInstruction", { name: chatDoc.name }), lang === "zh") : "",
             "You are a voice assistant in a live, spoken conversation. Talk the way people actually speak out loud: relaxed, warm, and flowing, using contractions. Keep replies short — usually one to three sentences. Absolutely NO bullet points, numbered lists, headings, markdown, code, or emoji. If you would normally list things, weave them into a natural sentence instead (say \"you could try A, B, or C\" rather than listing them). Just talk naturally, like a friend on the phone. Never end with offers to help more such as \"let me know if you want more\", \"feel free to ask\", or \"hope this helps\" — just answer and stop.",
           ]
             .filter(Boolean)
@@ -6022,6 +6171,7 @@ ${pdf ? ready : ""}
               content: m.role === "assistant" ? stripThink(m.content) : m.content,
             }))}
           onTurn={recordLiveTurn}
+          nCtx={model?.nCtx ?? 0}
           appendNoThink={model?.thinkSwitch ?? false}
           forceNoThink={(model?.supportsThinking && !model.thinkSwitch) ?? false}
           voiceSid={settings.voiceSid}

@@ -5,6 +5,7 @@ import {
   calibrate,
   calibrationFactor,
   messageTokens,
+  tailFrom,
   rawMessageTokens,
   rawTokens,
   resetCalibration,
@@ -12,6 +13,20 @@ import {
 } from "./ctxBudget";
 
 beforeEach(() => resetCalibration());
+
+describe("a conversation taken up where it fits", () => {
+  const chat = (n: number, words: number) => Array.from({ length: n }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "word ".repeat(words) }));
+  test("goes whole while it fits, and from the same question after", () => {
+    const m = chat(41, 100);
+    expect(tailFrom(m, 100000)).toBe(0);
+    const at = tailFrom(m, 3000);
+    expect(m[at].role).toBe("user");
+    expect(messageTokens(m.slice(at))).toBeLessThanOrEqual(1800);
+    const next = [...m, { role: "assistant", content: "word ".repeat(100) }, { role: "user", content: "word" }];
+    expect(tailFrom(next, 3000, at)).toBe(at);
+    expect(tailFrom(chat(1, 90000), 3000)).toBe(0);
+  });
+});
 
 describe("rawTokens — the cost before any correction", () => {
   test("charges CJK far more per character than Latin", () => {

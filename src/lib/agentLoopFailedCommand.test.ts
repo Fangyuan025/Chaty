@@ -13,8 +13,8 @@ g.localStorage ??= {
 g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
-const { runAgentTurn, bsdSedInPlaceHint, emptyArgvHint, nodeOwnOptionHint } = await import("./agentLoop");
-const { sameTextNote, askedWithABlank, namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, urlTakenForFile } = await import("./failedCommand");
+const { runAgentTurn, bsdSedInPlaceHint, emptyArgvHint, inlineArgvHint, nodeOwnOptionHint } = await import("./agentLoop");
+const { optionValue, sameOutputNote, sameTextNote, unusedNames, askedWithABlank, namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, urlTakenForFile } = await import("./failedCommand");
 
 type Chan = { onmessage?: (ev: { type: string; [k: string]: unknown }) => void };
 
@@ -139,6 +139,25 @@ describe("a failed command sent again", () => {
     // The number, as the last of a path.
     expect(optionTakenForFile("node count.js --top 2", "错误：无法读取 /private/w/2\n\n[exit 1]", true)).toContain("--top");
     expect(optionTakenForFile("node count.js 2", "错误：无法读取 /private/w/2", true)).toBeNull();
+  });
+
+  it("knows a value that changes nothing, and what is not used", () => {
+    const a = optionValue("node count.js --top 3")!;
+    const b = optionValue("node count.js --top=2")!;
+    expect(a).toMatchObject({ value: "3", script: "count.js" });
+    expect(b.key).toBe(a.key);
+    expect(optionValue("node count.js notes.txt --top 3")!.key).not.toBe(a.key);
+    for (const c of ["node count.js", "node count.js --all", "node count.js --top 3 | head -6", "ls -n 3", "npm test -- --top 3"]) expect(optionValue(c), c).toBeNull();
+    const text = "const top = 3;\nconst sorted = list(top);\nconst shown = sorted.slice(0, top);\nfor (const x of sorted) console.log(x);\n";
+    expect(unusedNames(text)).toEqual([{ name: "shown", line: 3 }]);
+    expect(unusedNames("import sys\nn = int(sys.argv[1])\nrows = load()\nhead = rows[:n]\nprint(rows)\n")).toEqual([{ name: "head", line: 4 }]);
+    expect(sameOutputNote("node c.js --top 3", "node c.js --top 2", "c.js", text, false)).toContain("c.js:3 `shown`");
+    expect(sameOutputNote("node c.js --top 3", "node c.js --top 2", "c.js", "", true)).toContain("一字不差");
+  });
+
+  it("knows inline code that drops its first argument", () => {
+    expect(inlineArgvHint(`node -e "const a = process.argv.slice(2); console.log(a)" -- --top 3`, 0)).toContain("process.argv[1]");
+    for (const c of [`node -e "console.log(process.argv.slice(1))" -- --top 3`, `node -e "console.log(process.argv.slice(2))"`, "node count.js --top 3"]) expect(inlineArgvHint(c, 0), c).toBeNull();
   });
 
   it("knows a file written again as it was", () => {

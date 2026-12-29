@@ -1074,8 +1074,8 @@ export async function agentReadFileRaw(path: string): Promise<string> {
 
 /** Extract text (+ cached embedded images) from a workspace document —
  *  pdf / docx / xlsx / pptx. Scanned PDFs get automatic OCR. */
-export async function agentReadDoc(path: string): Promise<string> {
-  return await invoke<string>("agent_read_doc", { path });
+export async function agentReadDoc(path: string, offset?: number): Promise<string> {
+  return await invoke<string>("agent_read_doc", { path, offset: offset ?? null });
 }
 
 /** Run the minimal set of tests related to the changed files, summarized. */
@@ -2464,6 +2464,8 @@ export interface Attachment {
   path?: string;
   /** Images embedded INSIDE the document (extracted copies) — vision models see them too. */
   images?: string[];
+  /** Of a scan (`kind: "scan"`, whose `images` are its pages): how many it has. */
+  pages?: number;
 }
 
 /** Pick a file to attach; `filterName` names the picker's filter (Windows
@@ -2582,6 +2584,15 @@ export async function conversationBranchesGet(id: string): Promise<string> {
 
 export async function conversationBranchesSet(id: string, data: string): Promise<void> {
   await invoke("conversation_branches_set", { id, data });
+}
+
+/** The document a conversation is about (`keepDoc`), "" for none. */
+export async function conversationDocGet(id: string): Promise<string> {
+  return invoke<string>("conversation_doc_get", { id });
+}
+
+export async function conversationDocSet(id: string, data: string): Promise<void> {
+  await invoke("conversation_doc_set", { id, data });
 }
 
 /** What a system notification opens when clicked ("" id for the store). */

@@ -120,6 +120,20 @@ function rawMessageCost(m: Countable): number {
   );
 }
 
+/** Where a conversation too long for `budget` tokens is taken up: from `from`
+ *  while that still fits, else from a question further on that leaves two
+ *  fifths of the room free, so that the turns after it go on from the same
+ *  place and what the engine has read of them stays good. The last message
+ *  always goes. */
+export function tailFrom(messages: (Countable & { role: string })[], budget: number, from = 0): number {
+  const cost = messages.map((m) => messageTokens([m]));
+  const sum = (i: number) => cost.slice(i).reduce((a, b) => a + b, 0);
+  if (sum(from) <= budget) return from;
+  let at = from;
+  while (at < messages.length - 1 && (sum(at) > budget * 0.6 || messages[at].role !== "user")) at++;
+  return at;
+}
+
 export function messageTokens(messages: Countable[]): number {
   const raw = messages.reduce((n, m) => n + rawMessageCost(m), 0);
   return Math.ceil(raw * calibrationFactor());

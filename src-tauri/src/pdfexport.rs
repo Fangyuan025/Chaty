@@ -19,6 +19,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use tauri::webview::PageLoadEvent;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::sync::oneshot;
 
@@ -112,6 +113,9 @@ pub async fn export_pdf(
         .title("Chaty")
         .visible(false)
         .focused(false)
+        // A page nobody sees is put to sleep by macOS after some seconds, a
+        // long conversation half laid out.
+        .background_throttling(BackgroundThrottlingPolicy::Disabled)
         .skip_taskbar(true)
         .decorations(false)
         .inner_size(css_width, 1100.0)

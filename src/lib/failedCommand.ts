@@ -239,6 +239,46 @@ export function sameTextNote(path: string, failed: string | null, zh: boolean): 
     : `What was written is what ${path} already held, letter for letter: nothing has changed. ${c ? `\`${c}\` failed on this very code, and will again. Find the lines that have to change and change only those, with edit_file.` : "No need to write it again; do the next thing."}`;
 }
 
+/** A script run with an option and a value: which script, the value, and a
+ *  key that is the same for every value. */
+export function optionValue(command: string): { key: string; value: string; script: string } | null {
+  if (/[|;&<>`$]/.test(command)) return null;
+  const [words, at] = scriptIn(command);
+  if (at < 0) return null;
+  for (let i = at + 1; i < words.length; i++) {
+    const joined = /^(--?[A-Za-z][\w-]*)=(.+)$/.exec(words[i]);
+    const next = /^--?[A-Za-z][\w-]*$/.test(words[i]) && words[i + 1] !== undefined && !words[i + 1].startsWith("-") ? words[i + 1] : null;
+    if (!joined && next === null) continue;
+    const name = joined ? joined[1] : words[i];
+    const rest = joined ? words.slice(i + 1) : words.slice(i + 2);
+    return { key: [...words.slice(0, i), name, ...rest].join("\0"), value: joined ? joined[2] : next!, script: words[at] };
+  }
+  return null;
+}
+
+/** Names a script gives a value and does nothing with, the line of each. */
+export function unusedNames(text: string): { name: string; line: number }[] {
+  const out: { name: string; line: number }[] = [];
+  text.split("\n").forEach((l, i) => {
+    const name = /^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(l)?.[1] ?? /^\s*([A-Za-z_]\w*)\s*=(?!=)/.exec(l)?.[1];
+    if (!name) return;
+    const uses = text.match(new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g"))?.length ?? 0;
+    if (uses === 1) out.push({ name, line: i + 1 });
+  });
+  return out;
+}
+
+/** For two runs that differ in an option's value and in nothing they put out.
+ *  chaty-qwen3.5-4b cut its list to the first N into a variable it never
+ *  printed, saw all of them, and took the reading of `--top` apart. */
+export function sameOutputNote(before: string, now: string, script: string, text: string, zh: boolean): string {
+  const idle = unusedNames(text).slice(0, 3);
+  const named = idle.map((u) => `${script}:${u.line} \`${u.name}\``).join(zh ? "、" : ", ");
+  return zh
+    ? `[提示] \`${now}\` 和 \`${before}\` 的输出一字不差。${named ? `文件里有算出来却没有任何地方用到的值:${named}。打印的那几行多半还在用原来的那个,改成用它。` : "如果这个值应当让输出不同,就是输出的地方没有用到它:从打印的那几行往回看,而不是去改读取参数的那几行。"}`
+    : `[note] \`${now}\` and \`${before}\` put out exactly the same. ${named ? `The file has a value that is worked out and used nowhere: ${named}. The lines that print most likely still use the one before it; have them use this.` : "If the value ought to change what is put out, it is not used where that is done: look back from the lines that print, and leave the reading of the arguments alone."}`;
+}
+
 /** An option the user wrote with a blank after it (`--top N`), tried with an
  *  equals sign only: the way as asked for. Asked for `--top N`, chaty-qwen3.5-4b
  *  read `--top=` alone, tried `--top=3`, and gave `--top N` as the usage. */

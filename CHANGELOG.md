@@ -45,6 +45,8 @@
   caret at the end of it; a long one had two lines and a half, and the caret
   before its first word. What cannot be sent yet, with a reply still being
   written or no model loaded, stays in the box, where Enter threw it away.
+- **A list opens at what is chosen**, and the arrow keys, Home, End and a first
+  letter go through it.
 - **Esc in an input method** puts its candidates away and does nothing else. It
   also closed the dialog, or stopped the reply being written.
 - After renaming a conversation, changing a message or closing find, the
@@ -68,6 +70,47 @@
 - **Stop is at once**, also while nothing arrives, and leaves nothing behind;
   the parts of a split model stayed on the disk, and in the model list. An MLX
   model downloaded again stays usable until the new copy is whole.
+
+### A document in a chat is read, not skimmed
+
+- **As much of it as the model can hold.** Whatever the window, a chat was
+  given the first 9,000 characters of an attached file, with the full count
+  shown beside its name, and answered the rest from those. It gets what fits
+  now, which on most machines is all of it; where not, the chip says how far
+  the model reads, and the model knows it too.
+- **It stays with its conversation.** A look at another chat, or a restart,
+  and the next question was answered without it. A PDF with pictures in it was
+  gone after the first question.
+- **A scanned PDF can be attached.** Its pages go to a model that sees, where
+  the file was refused. In Code too, where a long document can now be read on
+  past its first part.
+- **It is read while you type.** By the time the question is there, most of
+  the wait is over. A question sent while the file is still being opened goes
+  as soon as it is.
+- **A link is read as a page**, lists, tables, code and PDFs with it, where it
+  was the paragraphs alone, up to 5,000 characters. One that does not open is
+  said not to have, where the model made up what might be there.
+- **A picture goes beside it.** Attached to a chat with a document, it took the
+  document's place, for good.
+- **A long read says how long.** A hundred pages are some minutes of work for a
+  9B model, and a percentage alone did not say so: about how much
+  longer stands beside it.
+- **Of several files dropped on a chat** the first is taken, and that is said.
+- **A message you had sent no longer comes back** into the box of the next new
+  chat.
+
+### It goes on while you are elsewhere
+
+- **Work does not wait for you to look.** With Chaty's window behind another or
+  minimized, macOS put its page to sleep after some seconds: deep research
+  stood still between two searches, Code while it waited for a page or a
+  command, and both went on when the window was seen again. They keep going
+  now. The export of a long conversation as a PDF could stop the same way.
+- **The computer stays awake** for a folder being read into the knowledge base,
+  as it did for downloads and replies, and how far it is shows on the Dock icon.
+- **Live over a long conversation answers.** One longer than the model can hold
+  got silence. The latest of it is what goes along now, with the document the
+  conversation is about.
 
 ### The knowledge base, while you do something else
 
@@ -122,6 +165,9 @@ Most of all with small models, which this version was tried on.
   open a file called `--top`, and a small model that saw as much still turned
   the code over twenty times. It is told what each argument is and how to take
   the option out. And where you wrote `--top N`, `--top=3` alone will not do.
+- **An option whose value changes nothing** is pointed out, with the value that
+  is worked out and never used. The small model had cut its list to the first
+  three, printed the whole one, and took the reading of `--top` apart.
 - **A file written again as it was** is said to be just that, with the command
   that still fails on it. "Written, 1010 bytes" was taken for a change, five
   times in a row.

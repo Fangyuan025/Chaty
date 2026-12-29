@@ -3983,8 +3983,10 @@ html[data-motion="reduce"] .sw.quick {
   border-radius: var(--r-sm);
   cursor: pointer;
 }
-.csel-opt:hover {
+.csel-opt:hover,
+.csel-opt:focus-visible {
   background: var(--surface);
+  outline: none;
 }
 .csel-opt.active {
   color: var(--text);
@@ -5540,6 +5542,28 @@ a:focus-visible,
 .attach-meta {
   font-size: 11px;
   color: var(--text-dim);
+}
+
+.attach-reading {
+  background: linear-gradient(
+    90deg,
+    var(--text-dim) 0%,
+    var(--text-dim) 42%,
+    var(--text) 50%,
+    var(--text-dim) 58%,
+    var(--text-dim) 100%
+  );
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: var(--shimmer);
+}
+@media (prefers-reduced-motion: reduce) {
+  .attach-reading {
+    color: var(--text-dim);
+    background: none;
+  }
 }
 
 .attach-remove {
@@ -8520,6 +8544,12 @@ html[data-motion="reduce"] .prefill-label {
 }
 [data-motion="reduce"] .cm-prefill-arc {
   transition: none;
+}
+.cm-prefill-left {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  white-space: nowrap;
 }
 .cm-prefill-pct {
   font-family: var(--font-mono);

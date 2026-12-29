@@ -137,7 +137,7 @@ import {
   type LiveView,
 } from "./liveCall";
 import { countdown, ticking, tooLongNote, waitedNote, waitFor, watchPage } from "./pageWait";
-import { sameTextNote, scriptOf, askedWithABlank, askedWithABlankNote, type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, triedNote, urlTakenForFile } from "./failedCommand";
+import { optionValue, sameOutputNote, sameTextNote, scriptOf, askedWithABlank, askedWithABlankNote, type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, optionTakenForFile, outOfScopeNote, plainCommand, printedAt, sameFailure, sameFailureNote, TriedTexts, triedNote, urlTakenForFile } from "./failedCommand";
 import { exampleArgs, notTwice, printsOnly, readsPageSource, toolInShell, toolMeant } from "./shellTool";
 import { platform } from "@tauri-apps/plugin-os";
 
@@ -174,6 +174,18 @@ export function nodeOwnOptionHint(cmd: string, stderr: string, code: number | nu
   return isZh()
     ? `提示:node 把 ${bad} 当成了它自己的选项。要传给代码的参数,前面单独加一个 --:node -e "…" -- ${bad} …,代码里从 process.argv[1] 开始取。`
     : `Note: node took ${bad} for an option of its own. Put a -- of its own before the arguments meant for the code: node -e "…" -- ${bad} …; the code finds them from process.argv[1] on.`;
+}
+
+/** `node -e "…process.argv.slice(2)…" -- --top 3`: with -e there is no
+ *  script's name in the list, and slice(2) drops the first argument. A 4B took
+ *  `["3"]` for how its script was called too, and undid what was right in it. */
+export function inlineArgvHint(cmd: string, code: number | null | undefined): string | null {
+  if (code) return null;
+  const m = /^\S*node(?:\.exe)?\s+(?:-\S+\s+)*(?:-e|--eval|-p|--print|-pe)\s+("(?:[^"\\]|\\.)*"|'[^']*')\s+\S/.exec(plainCommand(cmd, ""));
+  if (!m || !/process\.argv\s*(?:\.slice\(\s*2|\[\s*2)/.test(m[1])) return null;
+  return isZh()
+    ? "提示:node -e 没有脚本名这一项,参数从 process.argv[1] 开始,所以这里的 slice(2) 漏掉了第一个参数。写在脚本文件里时参数从 process.argv[2] 开始,slice(2) 是对的,不要照这次的结果去改脚本。"
+    : "Note: with node -e there is no script name in the list, so arguments begin at process.argv[1] and slice(2) here left out the first. In a script file they begin at process.argv[2] and slice(2) is right: do not change the script to go with this.";
 }
 
 /** `node -e "console.log(process.argv)"`, to see what a script is given: this
@@ -2838,7 +2850,7 @@ async function execTool(
       // Documents aren't plain text — route through the extractor (text +
       // embedded-image cache + automatic OCR for scanned PDFs).
       if (/\.(pdf|docx|xlsx|pptx)$/i.test(path)) {
-        return { result: await agentReadDoc(path) };
+        return { result: await agentReadDoc(path, asNum(a.offset)) };
       }
       return {
         result: await agentReadFile(
@@ -3175,6 +3187,8 @@ async function execTool(
       if (bsdSed) parts.push(bsdSed);
       const nodeOption = nodeOwnOptionHint(cmd, r.stderr ?? "", r.code);
       if (nodeOption) parts.push(nodeOption);
+      const inlineArgv = inlineArgvHint(cmd, r.code);
+      if (inlineArgv) parts.push(inlineArgv);
       const noArgv = emptyArgvHint(cmd, r.code);
       if (noArgv) parts.push(noArgv);
       return { result: parts.join("\n") };
@@ -4597,6 +4611,8 @@ export async function runAgentTurn(
   const blankTold = new Set<string>();
   /** The files' texts this turn, and what failed on each. */
   const tried = new TriedTexts();
+  /** What a script put out for an option's value, on the files as they are. */
+  const valueRuns = new Map<string, { command: string; value: string; output: string; edits: number }>();
   /** Background jobs whose end a result has already told of. */
   const toldEnded = new Set<number>();
   /** How each command last failed, after how many edits, and how many times
@@ -6790,6 +6806,17 @@ export async function runAgentTurn(
           } else {
             failedAs.delete(cmd);
             tried.ran(cmd, true);
+            // `--top 3` and `--top 2`, and the same five lines from both.
+            const ran = optionValue(cmd);
+            const before = ran ? valueRuns.get(ran.key) : undefined;
+            if (ran && /\[exit 0\]/.test(output)) {
+              valueRuns.set(ran.key, { command: cmd, value: ran.value, output, edits: editsMade });
+              if (before && before.edits === editsMade && editsMade > 0 && before.value !== ran.value && before.output === output) {
+                const text = await agentReadFileRaw(ran.script).then((t) => String(t ?? ""), () => "");
+                resultText += `\n\n${sameOutputNote(before.command, cmd, ran.script, text, lang === "zh")}`;
+                out = { ...out, result: resultText };
+              }
+            }
           }
         }
         if (["edit_file", "edit_lines", "multi_edit", "write_file"].includes(call.name)) {

@@ -137,7 +137,7 @@ pub async fn call(cmd: &str, args: &Value) -> Result<Value, String> {
             }
         }
         "agent_read_doc" => match req_s(args, "path") {
-            Ok(p) => res(ag::read_doc(&p, Some(ocr_models())).await),
+            Ok(p) => res(ag::read_doc(&p, Some(ocr_models()), args.get("offset").and_then(|v| v.as_u64()).map(|n| n as usize)).await),
             Err(e) => Err(e),
         },
         "read_attachment" => match req_s(args, "path") {

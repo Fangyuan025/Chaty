@@ -146,6 +146,11 @@ fn extract_pdf(path: &str, cap: usize, to: &Path, out: &mut Vec<String>) {
 /// its context on a single full-size page.
 const PAGE_MAX_SIDE: u32 = 1600;
 
+/// How many pages a PDF has.
+pub fn pdf_page_count(path: &str) -> usize {
+    lopdf::Document::load(path).map(|d| d.get_pages().len()).unwrap_or(0)
+}
+
 /// The picture on each page of a PDF, in page order: the largest image each
 /// page draws — on a scan, the page itself. Up to `cap` pages; pages with no
 /// readable image are skipped, and oversized ones are scaled down.
@@ -415,6 +420,7 @@ mod tests {
             page.set("Type", Object::Name(b"Page".to_vec()));
             page.set("Parent", Object::Reference(pages_id));
             page.set("Resources", Object::Dictionary(res));
+            page.set("MediaBox", vec![Object::from(0), Object::from(0), Object::from(612), Object::from(792)]);
             kids.push(Object::Reference(doc.add_object(Object::Dictionary(page))));
         }
         let mut root_pages = Dictionary::new();
@@ -428,6 +434,38 @@ mod tests {
         let catalog_id = doc.add_object(Object::Dictionary(catalog));
         doc.trailer.set("Root", Object::Reference(catalog_id));
         doc.save(path).unwrap();
+    }
+
+    /// A scan attached to a chat is its pages, and a file with neither text
+    /// nor pages that open says why.
+    #[test]
+    fn a_scan_is_attached_as_its_pages() {
+        let dir = std::env::temp_dir().join(format!("chaty-attach-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lease.pdf");
+        scan_pdf(&path, &[(800, 1100); 26]);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let att = rt.block_on(crate::attach::read(path.to_string_lossy().to_string(), dir.clone())).unwrap();
+        assert_eq!((att.kind.as_str(), att.pages, att.text.as_str()), ("scan", Some(26), ""));
+        assert_eq!(att.images.len(), 24);
+        assert!(att.truncated);
+        // The same in Code: its pages by path, not an error.
+        let read = rt.block_on(crate::agent::read_doc_core(path.clone(), None, None)).unwrap();
+        assert!(read.contains("view_image"), "{read}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A long document comes whole; how much of it fits is the window's to say.
+    #[test]
+    fn a_long_document_is_attached_whole() {
+        let dir = std::env::temp_dir().join(format!("chaty-attach-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("long.md");
+        std::fs::write(&path, format!("{}the end", "a line of it\n".repeat(9000))).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let att = rt.block_on(crate::attach::read(path.to_string_lossy().to_string(), dir.clone())).unwrap();
+        assert!(att.text.ends_with("the end") && !att.truncated && att.chars == 117_007, "{}", att.chars);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Issue #15: a scanned PDF is read page by page, in page order, and a

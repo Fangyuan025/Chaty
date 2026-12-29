@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { prefillPct } from "../lib/prefill";
+import { useEffect, useRef, useState } from "react";
+import { useI18n } from "../lib/i18n";
+import { prefillPct, readLeft, readLeftShown, type ReadMark } from "../lib/prefill";
 
 /** How far the read is, once it has gone on long enough to be worth showing:
  *  a short one was over as its ring appeared, a flicker before each reply. */
@@ -15,6 +16,24 @@ export function usePrefill(frac: number | null | undefined): number | null {
     };
   }, [reading]);
   return lasting && reading ? frac : null;
+}
+
+/** About how long the read still takes, beside its ring: a long document is
+ *  minutes of it, and a percentage alone did not say which. */
+export function PrefillLeft({ frac }: { frac: number }) {
+  const { t } = useI18n();
+  const marks = useRef<ReadMark[]>([]);
+  const [shown, setShown] = useState<number | null>(null);
+  useEffect(() => {
+    const m = marks.current;
+    // Another read: it starts over.
+    if (m.length && frac < m[m.length - 1].frac) m.length = 0;
+    if (m.length && frac === m[m.length - 1].frac) return;
+    m.push({ at: performance.now(), frac });
+    setShown((was) => readLeftShown(was, readLeft(m)));
+  }, [frac]);
+  if (shown === null) return null;
+  return <span className="cm-prefill-left">{shown > 90 ? t("readLeftMin", { n: Math.round(shown / 60) }) : t("readLeftSec", { n: shown })}</span>;
 }
 
 /** Circular prompt-processing progress: a small ring that fills 0→100% while a
