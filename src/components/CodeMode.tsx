@@ -112,7 +112,7 @@ import { localSave } from "../lib/localSave";
 import { loadSkills, type SkillFile } from "../lib/skillFiles";
 import { loadMemoryIndex, sessionMemoryIndex } from "../lib/memoryFiles";
 import { homeDir } from "@tauri-apps/api/path";
-import { fmtBytes } from "../lib/fmt";
+import { convTitle, fmtBytes } from "../lib/fmt";
 import { JumpBottom } from "./JumpBottom";
 import { PrefillRing, usePrefill } from "./PrefillRing";
 import { DiffStat } from "./DiffStat";
@@ -1672,8 +1672,7 @@ export function CodeMode({
 
   const persist = useCallback((next: CodeMsg[], ws: string | null, id: string) => {
     const firstUser = next.find((m) => m.role === "user");
-    const fallback =
-      (firstUser?.text ?? "New session").replace(/\s+/g, " ").trim().slice(0, 48) || "New session";
+    const fallback = convTitle(firstUser?.text ?? "", t("cmUntitled"), 48);
     const title = titlesRef.current.get(id) ?? fallback;
     codeSessionSave(id, title, ws, JSON.stringify(forDisk(next)))
       .then(refreshSessions)

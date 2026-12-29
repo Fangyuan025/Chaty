@@ -315,15 +315,48 @@ describe("run-check through the real loop", () => {
     expect(bar.length).toBeLessThanOrEqual(2);
   });
 
-  it("single-file html app with zero walkthrough → both web and functional notes fire", async () => {
+  it("a page that opens from disk is to be opened as the file it is, and gone through", async () => {
     const { injects } = await runRounds([
       call("write_file", { path: "index.html", content: "<html><body><input><button>add</button></body></html>" }),
       "All done, todo app delivered.",
       "Final.",
       "Final final.",
     ]);
+    const said = injects.join("\n");
+    expect(said).toContain("Open the file itself with");
+    expect(said).toContain("index.html");
+    expect(said).toContain("needs no server");
+    // Nothing of a dev server it does not have, nor of test runners.
+    expect(said).not.toContain("the dev server,");
+    expect(said).not.toContain("entry ticket");
+  });
+
+  it("a page is said to open as it is when it is written, once", async () => {
+    const { injects } = await runRounds([
+      call("write_file", { path: "a.html", content: "<html><body>a</body></html>" }),
+      call("write_file", { path: "b.html", content: "<html><body>b</body></html>" }),
+      call("browser_navigate", { url: "a.html" }),
+      "All done.",
+    ]);
+    const told = injects.filter((i) => i.includes("look at it with"));
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("a.html");
+    const served = await runRounds([
+      call("write_file", { path: "a.html", content: '<html><script type="module" src="/m.js"></script></html>' }),
+      "All done.",
+    ]);
+    expect(served.injects.join("\n")).not.toContain("look at it with");
+  });
+
+  it("a page that needs a server → both web and functional notes fire", async () => {
+    const { injects } = await runRounds([
+      call("write_file", { path: "index.html", content: '<html><body><script type="module" src="/src/main.tsx"></script></body></html>' }),
+      "All done, todo app delivered.",
+      "Final.",
+      "Final final.",
+    ]);
     expect(injects.some((i) => i.includes("entry ticket"))).toBe(true);
-    expect(injects.some((i) => i.includes("browser"))).toBe(true);
+    expect(injects.some((i) => i.includes("browser_navigate to the dev server"))).toBe(true);
   });
 
   it("html app followed by a browser walkthrough → silent", async () => {

@@ -359,4 +359,11 @@ describe("an argument of one line that is never closed", () => {
   it("does not take a file's text for whole", () => {
     expect(parseXmlToolCall(call("write_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=content>\none line"))?.args).toEqual({ path: "a.txt" });
   });
+  it("reads an argument whose opener ends in a second =", () => {
+    const c = parseXmlToolCall('<function=edit_file>\n<parameter=path>count.js</parameter>\n<parameter=edits=[{"old_string":"a => b","new_string":"if (x > 1) {}"}]</parameter>\n</function>')!;
+    expect(c.args).toEqual({ path: "count.js", edits: [{ old_string: "a => b", new_string: "if (x > 1) {}" }] });
+    // Not where a value only has such marks in it.
+    const d = parseXmlToolCall("<function=bash>\n<parameter=command>\necho '<parameter=edits=x'\n</parameter>\n</function>")!;
+    expect(d.args).toEqual({ command: "echo '<parameter=edits=x'" });
+  });
 });

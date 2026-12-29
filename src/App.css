@@ -12012,7 +12012,8 @@ body,
 }
 .ms-bubble-style > svg {
   flex: none;
-  margin-top: 4px;
+  /* In the middle of the first line (1.7 high), whatever size its words have. */
+  margin-top: calc(0.85em - 6px);
   color: var(--text-dim);
 }
 .ms-bubble-lyrics {

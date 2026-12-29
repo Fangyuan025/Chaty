@@ -76,7 +76,14 @@ Most of all with small models, which this version was tried on.
 - **A failed command points where its error does.** An error in Node's own
   form was taken to name no line, and the model was told that its command was
   wrong when its code was. And where a command fails after an edit exactly as
-  it did before, that is said, with the line it stops at.
+  it did before, that is said, with the line it stops at; after six edits that
+  leave the error word for word the same, Code pauses and says what it is
+  stuck on. An edit that breaks a file is shown the line it breaks at.
+- **A single page is opened as the file it is.** Told to look at its page on
+  "the dev server", a small model with no such thing went looking for one, in
+  the code, on the web and on one port after another: a first page took it up
+  to 23 steps, and now three or four.
+- **A thank-you gets a line back**, where it got a report of everything done.
 - **A page Code has made gets tried out for real.** Before it says a page is
   done, the model opens it and uses it, and there it often got stuck. A field
   now goes by the words you see beside it; clicking a field and then typing
@@ -113,6 +120,9 @@ Most of all with small models, which this version was tried on.
   finished, and pushed its prompt out of the window; a tall one in a narrow
   window was cut. In the music studio the line of stages, the notes under a
   finished piece and the icon for a score are drawn as they were meant to be.
+- **A title ends with a word.** One made from a long first message was cut in
+  the middle of a word, and one from a picture alone was in Chinese whatever
+  the language.
 - **Right-click a conversation** to pin, rename or delete it — in chat, in
   Code and in the picture and music studios. The menu there had a greyed-out
   Copy and nothing else.

@@ -12,6 +12,7 @@ import {
   dirOf,
   isPageScript,
   answerAfterGate,
+  opensFromDisk,
   type WrapupState,
 } from "./wrapupGate";
 
@@ -24,6 +25,23 @@ const base: WrapupState = {
   codeEditsSinceExec: { files: [], lines: 0 },
   nudged: false,
 };
+
+describe("a page opened from disk", () => {
+  it("is one that brings all it needs", () => {
+    for (const html of [
+      "<!doctype html><title>x</title><style>a{}</style><script>let a = 1;</script>",
+      '<link rel="stylesheet" href="style.css"><script src="app.js"></script><img src="//cdn.x/y.png">',
+      '<a href="#menu">x</a><script>fetch("https://api.x/y")</script>',
+    ]) expect(opensFromDisk(html), html).toBe(true);
+    for (const html of [
+      '<script type="module" src="./main.js"></script>',
+      '<link rel="stylesheet" href="/style.css">',
+      '<script>fetch("/api/items")</script>',
+      "<h1>{{ title }}</h1>",
+      "<?php echo 1 ?>",
+    ]) expect(opensFromDisk(html), html).toBe(false);
+  });
+});
 
 describe("wrapupNudge", () => {
   it("stays silent on a clean turn (no plan, no web edits)", () => {

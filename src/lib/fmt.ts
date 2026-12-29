@@ -29,8 +29,19 @@ export function fmtGbFromMb(mb: number): string {
   return `${(mb / 1024).toFixed(1)} GB`;
 }
 
-/** A conversation's title from its first message: one line, 40 characters.
- *  Image sessions are named from their first prompt the same way. */
-export function convTitle(text: string): string {
-  return text.replace(/\s+/g, " ").trim().slice(0, 40) || "新对话";
+/** A conversation's title from its first message: one line of at most `most`
+ *  characters, ending with a word and an ellipsis where there was more —
+ *  "a city folk song on a summer night, acou" stood in the header. Sessions of
+ *  every kind are named so. `empty`: what one without words is called. */
+export function convTitle(text: string, empty: string, most = 40): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  const chars = [...line]; // whole characters: an emoji is two units of a string
+  if (chars.length <= most) return line || empty;
+  let cut = chars.slice(0, most - 1).join("");
+  // Back to the end of a word, unless that takes most of it away.
+  if (/[\p{L}\p{N}]$/u.test(cut) && /^[a-z\u00c0-\u024f\u0400-\u04ff\d'’-]/i.test(chars[most - 1])) {
+    const at = cut.lastIndexOf(" ");
+    if (at >= most / 2) cut = cut.slice(0, at);
+  }
+  return `${cut.replace(/[\s,,、;;::.。(([“"'—-]+$/u, "")}…`;
 }

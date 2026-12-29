@@ -19,10 +19,12 @@ const call = (name: string, args: Record<string, string>) =>
   `<tool_call>\n<function=${name}>\n${Object.entries(args).map(([k, v]) => `<parameter=${k}>\n${v}\n</parameter>`).join("\n")}\n</function>\n</tool_call>`;
 const reply = (thought: string, rest: string) => `<think>\n${thought}\n</think>\n\n${rest}`;
 
-async function run(replies: string[], job: { listening?: number; tail: string }, maxSteps = 8, pages: string[] = []) {
+async function run(replies: string[], job: { listening?: number; tail: string; running?: boolean; code?: number }, maxSteps = 8, pages: string[] = []) {
   const main: string[] = [];
   const started: string[] = [];
   const clicks: string[] = [];
+  const cards = new Map<string, string>();
+  let reaped = false;
   let reads = 0;
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -43,6 +45,11 @@ async function run(replies: string[], job: { listening?: number; tail: string },
       return `Clicked: ${a.text}\n\n${a.text === "Start" ? "Running" : "Paused"}\n24:${59 - clicks.length}`;
     }
     if (cmd === "browser_read") return pages[Math.min(reads++, pages.length - 1)];
+    if (cmd === "agent_bg_reap") {
+      if (job.running !== false || !started.length || reaped) return [];
+      reaped = true;
+      return [{ id: 7, command: started[0], elapsedSecs: 1, interactive: false, ...job }];
+    }
     if (cmd === "agent_bg_output")
       return { id: 7, command: started[0], running: true, elapsedSecs: main.length * 3, interactive: true, ...job };
     return null;
@@ -53,12 +60,12 @@ async function run(replies: string[], job: { listening?: number; tail: string },
     thinkMode: "normal", toolFormat: "xml", toolRole: false, supportsThinking: true, nCtx: 16384, maxSteps, temperature: 0.3,
     signal: { cancelled: false }, approve: async () => true, approveDir: async () => false, approveSudo: async () => ({ ok: false }),
   } as never, {
-    onThinking: () => {}, onAssistantText: () => {}, onStep: () => {},
+    onThinking: () => {}, onAssistantText: () => {}, onStep: (s: { id: string; status: string }) => { cards.set(s.id, s.status); },
     onFinal: (text: string, _p: unknown, reason: unknown) => { final = text; why = reason; },
     onError: (e: string) => { final = `ERROR ${e}`; },
     onAskUser: async () => "",
   } as never);
-  return { main, started, clicks, final, why, reads };
+  return { main, started, clicks, final, why, reads, cards: [...cards.values()] };
 }
 
 const SERVE = reply("A server first.", call("bash_bg", { command: "python3 -m http.server 8081 &", note: "Starting a server." }));
@@ -72,6 +79,12 @@ describe("a server in the background", () => {
     expect(r.main[1]).toContain("<function=browser_navigate>");
     // A server is not a program to be typed at.
     expect(r.main[1]).not.toContain("bg_input");
+  });
+  it("that ended as it started is told of once, as what failed", async () => {
+    const r = await run([SERVE, "The port is taken."], { running: false, code: 1, tail: "OSError: Address already in use" });
+    expect(r.main[1]).toContain("has already ended (exit 1)");
+    expect(r.main[1]).toContain("Address already in use");
+    expect(r.cards).toEqual(["error"]);
   });
   it("looked at a third time with nothing new, is left for what the thought was going to do", async () => {
     const r = await run([SERVE, LOOK, LOOK, LOOK], { listening: 8081, tail: "Serving" });

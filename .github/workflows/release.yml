@@ -446,7 +446,8 @@ jobs:
             to. A page Code has made is tried out for real before it is called done: fields and buttons
             go by the words you see on them, a button with nothing behind it is said to have nothing
             behind it, and a server started in the background tells where it is. An edit that differs
-            from the file only in its line breaks or spaces lands at the first try.
+            from the file only in its line breaks or spaces lands at the first try, and a command that
+            fails points at the line its error comes from.
 
             ## Easier to read, easier to reach
 

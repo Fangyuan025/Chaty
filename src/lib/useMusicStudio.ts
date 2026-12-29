@@ -310,7 +310,7 @@ export function useMusicStudio({
       try {
         if (!id) {
           id = uid();
-          await musicSessionSave(id, convTitle(request.prompt || request.lyrics.split("\n").find((l) => l.trim() && !/^\[/.test(l.trim())) || "♪"));
+          await musicSessionSave(id, convTitle(request.prompt || request.lyrics.split("\n").find((l) => l.trim() && !/^\[/.test(l.trim())) || "", "♪"));
           writeLocal(NEW_DRAFT_KEY, "");
           setSessionId(id);
           sessionRef.current = id;

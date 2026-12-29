@@ -373,7 +373,7 @@ export function useImageStudio({
       try {
         if (!id) {
           id = uid();
-          await imageSessionSave(id, convTitle(request.prompt));
+          await imageSessionSave(id, convTitle(request.prompt, "—"));
           writeLocal(NEW_DRAFT_KEY, "");
           setSessionId(id);
           sessionRef.current = id;

@@ -58,6 +58,9 @@ export interface WrapupState {
    *  a page opened as a file (see `isPageScript`). They belong to the browser
    *  note, like any other page file. */
   pageFiles?: string[];
+  /** A page written this turn that opens from disk as it is (opensFromDisk),
+   *  by its path in the workspace. */
+  pageOnDisk?: string;
 }
 
 // ── Pages opened as files ──
@@ -120,6 +123,18 @@ export function isPageScript(path: string, workspace: string, pageDirs: Iterable
   const p = normPath(path, workspace);
   for (const d of pageDirs) if (p.startsWith(d === "/" ? "/" : `${d}/`)) return true;
   return false;
+}
+
+/** Can this page be opened from disk as it is? Not one whose scripts are
+ *  modules (a browser refuses those from file://), that names its files from
+ *  the server's root, or that asks a server for its data. */
+export function opensFromDisk(html: string): boolean {
+  return !(
+    /<script[^>]*\btype=["']?module/i.test(html) ||
+    /\b(?:src|href)=["']\/(?!\/)/i.test(html) ||
+    /\bfetch\(\s*["'`](?!https?:|data:)/.test(html) ||
+    /\{%|\{\{|<\?php|<%/.test(html)
+  );
 }
 
 // ── The answer the gate held back ──
@@ -305,10 +320,14 @@ export function wrapupNudge(st: WrapupState, lang: "zh" | "en"): string | null {
     (st.serverCtx || st.lastBrowserActionStep >= 0 || st.htmlEdited === true);
   if (webNote) {
     const target = st.devServerUrl;
+    // A page that opens as the file it is: told of "the dev server" it did not
+    // have, a 4B looked for one in the code, on the web and on up to seven ports.
+    const file = target ? null : st.pageOnDisk;
+    const open = file ? callExample("browser_navigate", JSON.stringify({ url: file })) : "";
     notes.push(
       zh
-        ? `- 页面代码在最近的改动之后没有经过浏览器走查。用 browser_navigate 打开${target ? ` ${target}` : " dev server 的页面"},把改动涉及的路径实际点一遍,确认没有 [console] 报错再交付。`
-        : `- The page code changed after the last browser check. browser_navigate to ${target ?? "the dev server"}, walk the paths your change touches, and confirm there are no [console] errors before delivering.`,
+        ? `- 页面代码在最近的改动之后没有经过浏览器走查。用 ${file ? `${open} 直接打开这个文件(不用起服务)` : `browser_navigate 打开${target ? ` ${target}` : " dev server 的页面"}`},把改动涉及的路径实际点一遍,确认没有 [console] 报错再交付。`
+        : `- The page code changed after the last browser check. ${file ? `Open the file itself with ${open} (it needs no server)` : `browser_navigate to ${target ?? "the dev server"}`}, walk the paths your change touches, and confirm there are no [console] errors before delivering.`,
     );
   }
 
@@ -356,7 +375,9 @@ export function wrapupNudge(st: WrapupState, lang: "zh" | "en"): string | null {
 
   // Functional bar, every stack: a build can be green and the app can even
   // launch while every actual FUNCTION is broken. Demand executed proof.
-  if (st.functionalUnverified) {
+  // Where a page is all there is, opening it and going through it is that
+  // proof, and the note above has asked for it.
+  if (st.functionalUnverified && !(webNote && st.pageOnDisk && codeFiles.length === 0)) {
     notes.push(
       zh
         ? `- 编译通过/能启动只是及格线:这次交付还没有任何一条基本功能被真正执行过——没有跑测试,没有用真实输入实跑程序,也没有浏览器走查。逐条执行核心功能并留证:核心逻辑测试(swift test / pytest / cargo test / npm test)、CLI 真实输入实跑、curl 探每个接口、或浏览器点一遍每个功能;方法参考 ${callExample("use_skill", '{"name":"debug-playbook"}')}。全部跑通再交付,答复里写明每条功能各自的验证方式。`

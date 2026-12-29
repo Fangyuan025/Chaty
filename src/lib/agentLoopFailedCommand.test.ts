@@ -14,7 +14,7 @@ g.navigator ??= { userAgent: "chaty-test" };
 
 const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
 const { runAgentTurn, bsdSedInPlaceHint } = await import("./agentLoop");
-const { namesSourceLine, failureIsInCode, failureSite, sameFailure } = await import("./failedCommand");
+const { namesSourceLine, failureIsInCode, failureSite, onlyHandlesFiles, plainCommand, printedAt, sameFailure } = await import("./failedCommand");
 
 type Chan = { onmessage?: (ev: { type: string; [k: string]: unknown }) => void };
 
@@ -138,9 +138,105 @@ describe("the line a failure names", () => {
     expect(failureSite("/tmp/wsother/a.js:2", "/tmp/ws")).toBeNull();
   });
 
-  it("the same failure is the same however long it took", () => {
-    expect(sameFailure("1 failed in 0.12s", "1 failed in 0.34s")).toBe(true);
-    expect(sameFailure("1 failed in 0.12s", "2 failed in 0.12s")).toBe(false);
+  it("the same failure is the same however long it took, wherever it moved", () => {
+    const f = (output: string, code = "") => ({ output, code });
+    expect(sameFailure(f("1 failed in 0.12s"), f("1 failed in 0.34s"))).toBe(true);
+    expect(sameFailure(f("1 failed in 0.12s"), f("2 failed in 0.12s"))).toBe(false);
+    // Moved down by an edit above it; and another place that fails alike.
+    const moved = ENOENT.replace("count.js:17:20", "count.js:24:20");
+    expect(sameFailure(f(ENOENT, "read(p)"), f(moved, "  read(p)"))).toBe(true);
+    expect(sameFailure(f(ENOENT, "read(p)"), f(moved, "read(q)"))).toBe(false);
+    expect(sameFailure(f('File "a.py", line 3'), f('File "a.py", line 9'))).toBe(true);
+  });
+});
+
+describe("a command by what it runs", () => {
+  it("is the same with the workspace's path in it and without", () => {
+    const ws = "/var/folders/x/ws";
+    for (const c of [
+      "node count.js --top 2",
+      "node ./count.js  --top 2",
+      "node /var/folders/x/ws/count.js --top 2",
+      "node /private/var/folders/x/ws/count.js --top 2",
+      "cd /var/folders/x/ws && node count.js --top 2",
+      'cd "/var/folders/x/ws" && node count.js --top 2',
+    ]) expect(plainCommand(c, ws), c).toBe("node count.js --top 2");
+    expect(plainCommand("cd sub && npm test", ws)).toBe("cd sub && npm test");
+    expect(plainCommand("node ../count.js", ws)).toBe("node ../count.js");
+  });
+  it("that only handles files says nothing of the code", () => {
+    for (const c of ["sed -i 's/a/b/' x.js", "cd app && mv a b", "git diff count.js", "npm install left-pad", "pip3 install x"]) expect(onlyHandlesFiles(c), c).toBe(true);
+    for (const c of ["npm test", "node count.js", "npm run build", "cd app && python3 -m pytest", "npx tsc --noEmit"]) expect(onlyHandlesFiles(c), c).toBe(false);
+  });
+});
+
+describe("the line that printed a failure", () => {
+  const text = "const fs = 1;\n  console.error(`错误:无法读取 ${name}`);\n  throw new Error(`could not open the file ${name} for reading`);\n";
+  const files = [{ path: "a.js", text: "let a;\n" }, { path: "count.js", text }];
+  it("is found by the words that are the program's own", () => {
+    expect(printedAt("\n[stderr]\n错误:无法读取 5\n\n[exit 1]", files)).toMatchObject({ path: "count.js", line: 2 });
+    expect(printedAt("Error: could not open the file 5 for reading", [{ path: "b.js", text: "x\nthrow new Error(`could not open the file ${n}`)" }])).toBeNull();
+    expect(printedAt("could not open the file\n[exit 1]", files)).toMatchObject({ line: 3 });
+  });
+  it("is not guessed at", () => {
+    // In two places; in none; and nothing to go by.
+    expect(printedAt("错误:无法读取 5", [...files, { path: "c.js", text }])).toBeNull();
+    expect(printedAt("Segmentation fault: 11", files)).toBeNull();
+    expect(printedAt("[exit 1]", files)).toBeNull();
+  });
+});
+
+describe("a command that goes on failing alike", () => {
+  afterEach(() => clearMocks());
+  async function goesOn(rounds: number, stderr: (i: number) => string) {
+    const results: string[] = [];
+    const asked: string[] = [];
+    let final = "";
+    let paused: unknown;
+    let ran = 0;
+    const outputs = [call("bash", { command: "node count.js --top 5" })];
+    for (let i = 0; i < rounds; i++) outputs.push(call("write_file", { path: "count.js", content: `${i}` }), call("bash", { command: "node count.js --top 5" }));
+    outputs.push("说明卡在哪里。");
+    mockIPC(async (cmd, args) => {
+      if (cmd === "generate") {
+        const a = args as { request: { messages: { role: string; content: string }[] }; onEvent: Chan };
+        const last = a.request.messages[a.request.messages.length - 1].content;
+        if (/tool_result name="bash"/.test(last)) results.push(last);
+        if (last.includes("本轮在这里暂停")) asked.push(last);
+        a.onEvent.onmessage?.({ type: "token", text: asked.length ? "说明卡在哪里。" : (outputs.shift() ?? "完成。") });
+        a.onEvent.onmessage?.({ type: "done", stats: { promptTokens: 100, completionTokens: 1, tokensPerSecond: 1, stopReason: "eos" } });
+        return null;
+      }
+      if (cmd === "agent_bash") return { stdout: "", stderr: stderr(ran++), code: 1, timedOut: false, bgId: null };
+      if (cmd === "agent_read_file_raw") return "const n = 1;\nconsole.error(`错误:无法读取 ${name}`);\n";
+      return null;
+    });
+    await runAgentTurn("加一个 --top N", [], "/tmp/ws", "zh",
+      { thinkMode: "off", maxSteps: 40, nCtx: 32768, signal: { cancelled: false }, approve: async () => true, approveDir: async () => false, approveSudo: async () => ({ ok: false }) } as never,
+      { onThinking: () => {}, onAssistantText: () => {}, onStep: () => {}, onFinal: (t: string, _s: unknown, _k: unknown, st: unknown) => { final = t; paused = st; }, onError: (m: string) => { throw new Error(m); } } as never);
+    return { results, final, paused, asked, ran };
+  }
+
+  it("is told how many edits left it so, with the line that says it, and then pauses", async () => {
+    const r = await goesOn(9, () => "错误:无法读取 5");
+    expect(r.results[1]).toContain("一模一样");
+    expect(r.results[1]).toContain("count.js:2");
+    expect(r.results[2]).toContain("已经改了 2 次");
+    expect(r.results[2]).toContain("console.error(`错误:无法读取 ${name}`);");
+    expect(r.ran).toBe(7);
+    // What it came back with stays, and it says what it is stuck on.
+    expect(r.asked[0]).toContain("无法读取 5");
+    expect(r.asked[0]).not.toContain("没有执行");
+    expect(r.final).toContain("说明卡在哪里。");
+    expect(r.final).toContain("改了 6 次");
+    expect(r.paused).toMatchObject({ kind: "cycle" });
+  });
+
+  it("goes on where the error changes", async () => {
+    const r = await goesOn(9, (i) => `错误:无法读取 ${"abcdefghijkl"[i]}`);
+    expect(r.ran).toBe(10);
+    expect(r.results.join("\n")).not.toContain("一模一样");
+    expect(r.paused).toBeUndefined();
   });
 });
 

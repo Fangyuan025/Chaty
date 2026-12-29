@@ -106,6 +106,7 @@ import {
   runCheckAboveBar,
   isLocalPageUrl,
   loadedUrlFrom,
+  opensFromDisk,
   LOOKING,
   normPath,
   fileUrlPath,
@@ -115,6 +116,7 @@ import {
 } from "./wrapupGate";
 import { isReadOnlyCommand, isSymbolicCheck } from "./readOnlyCmd";
 import { noChangeAsked } from "./noChange";
+import { closesTalk, closingLine } from "./closing";
 import { isFileEdit } from "./permMode";
 import { saysDone } from "./saysDone";
 import { changeCounts } from "./diff";
@@ -134,7 +136,7 @@ import {
   type LiveView,
 } from "./liveCall";
 import { countdown, ticking, tooLongNote, waitedNote, waitFor, watchPage } from "./pageWait";
-import { failureIsInCode, failureSite, sameFailure, sameFailureNote } from "./failedCommand";
+import { type Failure, SAME_FAILURE_LIMIT, failureIsInCode, failureSite, onlyHandlesFiles, plainCommand, printedAt, sameFailure, sameFailureNote } from "./failedCommand";
 import { exampleArgs, notTwice, printsOnly, readsPageSource, toolInShell, toolMeant } from "./shellTool";
 import { platform } from "@tauri-apps/plugin-os";
 
@@ -604,6 +606,25 @@ const NOTE_EXEMPT = new Set(["ask_user", "write_file", "edit_file", "multi_edit"
 const SILENT_CALLS = 2;
 const NOTE_ASKS = 3;
 
+/** An answer written as `<note>…</note>`: the words are the user's, the tag is
+ *  the note rule's word misread, and stood in the answer as it was. Only a tag
+ *  that opens a line outside code is one. */
+export function withoutNoteTags(text: string): string {
+  if (!/^\s*<note>/m.test(text)) return text;
+  let code = false;
+  let open = 0;
+  return text
+    .split("\n")
+    .map((l) => {
+      if (/^\s*(```|~~~)/.test(l)) code = !code;
+      if (code) return l;
+      const opened = l.replace(/^(\s*)<note>[ \t]*/, (_m, lead: string) => (open++, lead));
+      return open > 0 ? opened.replace(/[ \t]*<\/note>/, () => (open--, "")) : opened;
+    })
+    .join("\n")
+    .trim();
+}
+
 /** Prose outside every think block and before any tool call. */
 function proseAfter(raw: string): string {
   let t = normalizeChannels(withoutToolCallSpans(raw));
@@ -614,11 +635,11 @@ function proseAfter(raw: string): string {
   const open = t.indexOf("<think>");
   if (open !== -1) t = t.slice(0, open); // still thinking → prose so far only
   const tc = callStart(t);
-  return (tc === -1 ? t : t.slice(0, tc)).trim();
+  return withoutNoteTags((tc === -1 ? t : t.slice(0, tc)).trim());
 }
 
 /** The first characters every call opener shares — see callStart. */
-const CALL_OPENERS = ["<tool_call>", "<|tool_call>", "<|tool_call_start|>", "<function=", "<ifm|tool_call", "<function name=", "<｜GCML｜tool_calls>", "<｜GCML｜invoke", "<|tool_call|>"];
+const CALL_OPENERS = ["<note>", "</note>", "<tool_call>", "<|tool_call>", "<|tool_call_start|>", "<function=", "<ifm|tool_call", "<function name=", "<｜GCML｜tool_calls>", "<｜GCML｜invoke", "<|tool_call|>"];
 
 /** The words so far, as the answer box shows them while they stream: a call
  *  whose opener is only partly written (`<tool_`, `<|tool`) is not words —
@@ -2780,7 +2801,7 @@ async function execTool(
   /** Present when a `sudo` command was approved and the user entered a
    *  password — piped to `sudo -S` on stdin by the backend. */
   sudoPassword?: string,
-): Promise<{ result: string; diff?: ToolStep["diff"]; failed?: boolean }> {
+): Promise<{ result: string; diff?: ToolStep["diff"]; failed?: boolean; ended?: number }> {
   const a = call.args;
   switch (call.name) {
     case "read_file": {
@@ -3149,6 +3170,8 @@ async function execTool(
       if (info && !info.running) {
         return {
           result: (isZh() ? `后台命令 #${id} 已经结束 (exit ${info.code})。` : `Background job #${id} has already ended (exit ${info.code}).`) + said,
+          failed: info.code !== 0,
+          ended: id,
         };
       }
       return {
@@ -3157,8 +3180,10 @@ async function execTool(
           : `Background job started: #${id}. ${at ? `${at} ` : ""}You are told when it ends; bg_output shows how it is doing.${said}`,
       };
     }
-    case "bg_output":
-      return { result: bgReport(await agentBgOutput(Number(a.id))) };
+    case "bg_output": {
+      const info = await agentBgOutput(Number(a.id));
+      return { result: bgReport(info), ...(info.running ? {} : { ended: info.id }) };
+    }
     case "bg_input": {
       const keys = Array.isArray(a.keys)
         ? (a.keys as unknown[]).map(asStr).filter(Boolean)
@@ -4292,6 +4317,10 @@ export async function runAgentTurn(
     opts.toolFormat ?? "json",
   );
   const opening = utf8Length(prompt.opening);
+  // "谢谢,就这样。": nothing was asked, and nothing hangs on it.
+  const before = history[history.length - 1];
+  const closing =
+    !opts.resume && !opts.images?.length && before?.role === "assistant" && closesTalk(userInput, before.content);
   const messages: ChatMessage[] = [
     { role: "system", content: prompt.opening + prompt.own },
     // Without the pictures whose files are gone: the engine refuses them.
@@ -4303,7 +4332,7 @@ export async function runAgentTurn(
         (opts.resume ? resumeNudge(opts.resume, lang === "zh") : "") +
         grantsLine(grants, lang === "zh", history) +
         (opts.planMode ? planLine(lang === "zh") : "") +
-        narrateLine(lang === "zh") +
+        (closing ? closingLine(lang === "zh") : narrateLine(lang === "zh")) +
         nowLine(lang === "zh") +
         turnSuffix,
       ...(userImages ? { images: userImages } : {}),
@@ -4496,6 +4525,7 @@ export async function runAgentTurn(
   let pageWaits = 0;
   let clockTold = false;
   let sourceLooks = 0;
+  let pageOpenSaid = false;
   /** The last few UI-action results, to catch a CYCLE rather than a repeat.
    *  Alternating between two dead controls (click A, click B, click A …)
    *  never produces two identical calls in a row, so the repeat counter above
@@ -4531,8 +4561,11 @@ export async function runAgentTurn(
    *  missingProgram): told once, and a command that starts one again is
    *  answered without being run. */
   const missingPrograms = new Set<string>();
-  /** How each command last failed, and after how many edits. */
-  const failedAs = new Map<string, { output: string; edits: number }>();
+  /** Background jobs whose end a result has already told of. */
+  const toldEnded = new Set<number>();
+  /** How each command last failed, after how many edits, and how many times
+   *  over it has failed so with an edit in between. */
+  const failedAs = new Map<string, Failure & { edits: number; same: number }>();
   let editsMade = 0;
   /** A turn pausing because the model keeps making the same call: its own
    *  few lines on what is done, what stands in the way and what the user can
@@ -4540,16 +4573,17 @@ export async function runAgentTurn(
    *  times — paused") told the user nothing about the work or the obstacle,
    *  and "Continue" was a guess. The exchange is recorded, so the next turn's
    *  prompt still extends this one; a reply that calls a tool anyway, or says
-   *  nothing, is dropped and the transcript left as it was. */
-  const sayWhatBlocks = async (tool: string): Promise<string> => {
+   *  nothing, is dropped and the transcript left as it was. `ran`: what the
+   *  call came back with, where it is one that was run. */
+  const sayWhatBlocks = async (tool: string, ran?: string): Promise<string> => {
     if (opts.signal.cancelled) return "";
     const before = messages.length;
     pushUser(
-      loopNoteMsg(
+      (ran === undefined ? loopNoteMsg : toolResultMsg)(
         tool,
-        lang === "zh"
-          ? "这个调用没有执行,本轮在这里暂停。这一条回复不要调用任何工具,用三四句话直接告诉用户:已经完成了什么;卡在哪一步、原因是什么;需要用户做什么,或者你接下来打算换什么做法。"
-          : "This call was not run; the turn pauses here. In this reply call no tool: tell the user in three or four sentences what is done, which step is stuck and why, and what they need to do — or what you would try differently next.",
+        (ran === undefined ? "" : `${ran}\n\n`) + (lang === "zh"
+          ? `${ran === undefined ? "这个调用没有执行,本轮" : "本轮"}在这里暂停。这一条回复不要调用任何工具,用三四句话直接告诉用户:已经完成了什么;卡在哪一步、原因是什么;需要用户做什么,或者你接下来打算换什么做法。`
+          : `${ran === undefined ? "This call was not run; the turn" : "The turn"} pauses here. In this reply call no tool: tell the user in three or four sentences what is done, which step is stuck and why, and what they need to do — or what you would try differently next.`),
       ),
     );
     let raw = "";
@@ -4870,6 +4904,8 @@ export async function runAgentTurn(
       // (and show a completion card), then it can react on this very step.
       try {
         for (const j of await agentBgReap()) {
+          // The call that started it, or a look at it, said so already.
+          if (toldEnded.has(j.id)) continue;
           const head =
             lang === "zh"
               ? `后台命令 #${j.id} 已结束 (exit ${j.code}): ${j.command}`
@@ -5621,8 +5657,16 @@ export async function runAgentTurn(
           // not the delivered code (minesweeper audit).
           const macAppStaleBundle =
             wroteMacAppEntry && lastPackageStep >= 0 && appSourceEditStep > lastPackageStep;
+          let pageOnDisk: string | undefined;
+          if (htmlEdited && !devServerUrl) {
+            const pages = [...editedFiles].filter((f) => /\.html?$/i.test(f)).reverse();
+            const page = pages.find((f) => /(?:^|[\\/])index\.html?$/i.test(f)) ?? pages[0];
+            const html = page ? await agentReadFileRaw(page).then((t) => String(t ?? ""), () => "") : "";
+            if (html && opensFromDisk(html)) pageOnDisk = page;
+          }
           const nudge = wrapupNudge(
             {
+              pageOnDisk,
               macAppMissingBundle,
               macAppStaleBundle,
               functionalUnverified,
@@ -6592,6 +6636,10 @@ export async function runAgentTurn(
 
       cb.onStep(stepObj);
       let resultText: string;
+      // Of a command that failed: whether it did the last time it ran too, and
+      // whether it has gone on failing alike through too many edits.
+      let failedBefore = false;
+      let stuckOn: { cmd: string; times: number } | null = null as { cmd: string; times: number } | null;
       let unverifiedWriteCount = 0;
       try {
         let out: Awaited<ReturnType<typeof execTool>>;
@@ -6634,6 +6682,7 @@ export async function runAgentTurn(
         // A call that did part of its job (multi_read with a file it could not
         // read) hands back what it has AND says it failed.
         stepObj.status = out.failed ? "error" : "done";
+        if (out.ended !== undefined) toldEnded.add(out.ended);
         // What the STEP CARD keeps, which is not what the model was given.
         // `resultText` above is the model's copy and stays whole; this one is
         // only ever rendered at 6000 characters, and holding the rest of a
@@ -6655,17 +6704,32 @@ export async function runAgentTurn(
         // where the file's name was read, ran it six times more, and settled on
         // the shell being broken.
         if (call.name === "bash" && !call.args.background) {
-          const cmd = asStr(call.args.command).trim();
+          const cmd = plainCommand(asStr(call.args.command), workspace);
           const output = resultText;
           if (/\[exit (?!0\])-?\d+/.test(output)) {
             const was = failedAs.get(cmd);
-            if (was && editsMade > was.edits && sameFailure(was.output, output)) {
-              const site = failureSite(output, workspace);
-              const code = site ? await agentReadFileRaw(site.path).then((t) => String(t ?? "").split("\n")[site.line - 1] ?? "", () => "") : "";
-              resultText += `\n\n${sameFailureNote(site, code, lang === "zh")}`;
-              out = { ...out, result: resultText };
+            failedBefore = was !== undefined;
+            const read = (p: string) => agentReadFileRaw(p).then((t) => String(t ?? ""), () => "");
+            let site = failureSite(output, workspace);
+            let code = site ? ((await read(site.path)).split("\n")[site.line - 1] ?? "") : "";
+            let same = 0;
+            if (was && sameFailure(was, { output, code })) {
+              same = was.same + (editsMade > was.edits ? 1 : 0);
+              if (editsMade > was.edits) {
+                const named = code;
+                if (!site) {
+                  // Reported in the program's own words: the line that says them.
+                  const texts = await Promise.all([...editedFiles].slice(-6).map(async (path) => ({ path, text: await read(path) })));
+                  const by = printedAt(output, texts);
+                  if (by) [site, code] = [by, by.code];
+                }
+                resultText += `\n\n${sameFailureNote(site, code, lang === "zh", same)}`;
+                out = { ...out, result: resultText };
+                code = named;
+                if (same >= SAME_FAILURE_LIMIT) stuckOn = { cmd, times: same };
+              }
             }
-            failedAs.set(cmd, { output, edits: editsMade });
+            failedAs.set(cmd, { output, code, edits: editsMade, same });
           } else failedAs.delete(cmd);
         }
         if (["edit_file", "edit_lines", "multi_edit", "write_file"].includes(call.name)) {
@@ -7074,11 +7138,28 @@ export async function runAgentTurn(
             ? `\n\n[增量提示] 已连续写入 ${unverifiedWriteCount} 个源文件而没有任何验证。按增量流程走:先用 validate_change(或构建命令)确认当前已写的部分能编译,再继续下一个功能。一次堆太多再统一调试,错误会互相纠缠。`
             : `\n\n[incremental] You have written ${unverifiedWriteCount} source files in a row with no verification. Work incrementally: validate_change (or a build command) to confirm what exists compiles, then move to the next feature. Piling up files and debugging them as one batch makes the failures tangle.`;
       }
+      // One command failing alike after edit upon edit: the turn pauses, with
+      // the model's word on what it is stuck on. chaty-qwen3.5-4b read `5` for
+      // the file's name twelve edits over, three and a half minutes of them.
+      if (stuckOn && !opts.signal.cancelled) {
+        const { cmd, times } = stuckOn;
+        const shown = cmd.length > 80 ? `${cmd.slice(0, 80)}…` : cmd;
+        const notice =
+          lang === "zh"
+            ? `改了 ${times} 次,\`${shown}\` 的报错始终没有变化,已暂停以免空转。可以点「继续」让它换个做法,或者直接告诉它问题在哪里。`
+            : `${times} edits, and \`${shown}\` still fails just as it did — paused instead of spinning. "Continue" lets it try another way; or tell it where the fault is.`;
+        const said = await sayWhatBlocks(call.name, resultText);
+        if (!said) pushUser(toolResultMsg(call.name, resultText), { name: call.name, args: call.args });
+        cb.onFinal(withHeld(said ? `${said}\n\n${notice}` : notice), undefined, "steps", { kind: "cycle", steps: `edit_file → bash \`${shown}\`` });
+        return;
+      }
       // Green-point regression hint: a red result right after edits that
       // followed a PASSING check should point suspicion at exactly those
       // edits — and warn against "improving" code that already passed.
       if (
         lastFailedRun !== null &&
+        !failedBefore &&
+        !(call.name === "bash" && onlyHandlesFiles(asStr(call.args?.command))) &&
         regressionHintsShown < 2 &&
         lastGreenStep >= 0 &&
         editedSinceGreen.size > 0 &&
@@ -7129,6 +7210,24 @@ export async function runAgentTurn(
             (lang === "zh"
               ? "\n\n这条命令只是打印了一句话,别的什么都没有发生。"
               : "\n\nThis command only printed a sentence; nothing else happened.") + instead;
+        }
+      }
+      // An edit whose new text is its old: the same words come out again unless
+      // the next go is let stray a little (a 4B sent one such edit five times).
+      if (isFileEdit(call.name) && /^ERROR: .*(?:一字不差|word for word)/.test(resultText)) hotNext = true;
+      // A page that is a file and no more: how to look at it, said as it is
+      // written. Without it the answer came first, was held back for want of a
+      // look, and a server was hunted for to have one.
+      if (call.name === "write_file" && !pageOpenSaid && !devServerUrl && !stepObj.result?.startsWith("ERROR")) {
+        const page = asStr(call.args?.path);
+        const html = asStr(call.args?.content);
+        if (/\.html?$/i.test(page) && /<\/html>/i.test(html) && opensFromDisk(html)) {
+          pageOpenSaid = true;
+          const open = callExample("browser_navigate", JSON.stringify({ url: page }));
+          resultText +=
+            lang === "zh"
+              ? `\n\n(它用到的文件都写好以后,先用 ${open} 打开看一遍,再答复。直接打开文件就行,不用起服务。)`
+              : `\n\n(Once the files it uses are all written, look at it with ${open} before you answer. It opens as a file and needs no server.)`;
         }
       }
       // A page of its own, looked through by its source: Qwen3.5 9B searched

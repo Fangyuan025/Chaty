@@ -1130,6 +1130,41 @@ pub async fn agent_validate_change(files: Option<Vec<String>>) -> Result<String,
     Ok(out)
 }
 
+/// What a checker found, without what it says of itself. Its last six lines
+/// used to be kept: of Node's they were a caret, the message and Node's own
+/// stack and version, with the line and the code on it cut away, and a model
+/// told "Identifier 'fileName' has already been declared" had to look for it.
+fn checker_says(abs: &Path, stderr: &str) -> String {
+    let name = abs.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let real = std::fs::canonicalize(abs).map(|c| c.to_string_lossy().to_string()).unwrap_or_default();
+    let mut text = stderr.replace("\r\n", "\n");
+    for full in [real.as_str(), &abs.to_string_lossy()] {
+        if !full.is_empty() {
+            text = text.replace(full, &name);
+        }
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    // swiftc draws the code under each error; the first few are enough, the
+    // rest mostly follow from them.
+    let errors: Vec<&str> = lines.iter().copied().filter(|l| l.starts_with(&name) && l.contains(": error:")).take(3).collect();
+    let kept: Vec<&str> = if errors.is_empty() {
+        // Python: the way to the file through our own one-liner comes first.
+        let from = lines.iter().rposition(|l| l.starts_with("  File \"")).unwrap_or(0);
+        lines[from..]
+            .iter()
+            .copied()
+            .filter(|l| {
+                let t = l.trim_start();
+                !(t.is_empty() || t.starts_with("at ") && l.starts_with(' ') || t.starts_with("Node.js v") || t.starts_with("(node:"))
+            })
+            .take(6)
+            .collect()
+    } else {
+        errors
+    };
+    kept.iter().map(|l| l.chars().take(200).collect::<String>()).collect::<Vec<_>>().join("\n")
+}
+
 /// Cheap post-edit syntax gate. Returns None when no checker exists for the
 /// file type; Some(Err(msg)) when the file fails to parse. Checkers are
 /// millisecond-cheap: pure-Rust parsing for JSON/TOML, `python3 -m
@@ -1149,9 +1184,7 @@ pub(crate) fn syntax_check(abs: &Path) -> Option<Result<(), String>> {
         if out.status.success() {
             Some(Ok(()))
         } else {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let tail: String = err.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-            Some(Err(tail.chars().take(600).collect()))
+            Some(Err(checker_says(abs, &String::from_utf8_lossy(&out.stderr))))
         }
     };
     let p = abs.to_string_lossy();
@@ -1278,12 +1311,36 @@ fn py_undefined_names(abs: &Path) -> Vec<(String, usize)> {
 /// The offending region with line numbers, parsed out of a checker message —
 /// saves the model the re-read it would otherwise spend locating the error.
 fn error_context(abs: &Path, err: &str) -> String {
-    let re = regex::Regex::new(r"(?i)line (\d+)").unwrap();
-    let Some(line1) = re.captures(err).and_then(|c| c[1].parse::<usize>().ok()) else {
+    // "line 3" of Python, bash, JSON and TOML; "x.js:3" of Node; "x.swift:3:9: error" of swiftc.
+    let re = regex::Regex::new(r"(?im)\bline (\d+)|\.\w+:(\d+)(?::\d+)?(?::|\s*$)").unwrap();
+    let line = re.captures(err).and_then(|c| c.get(1).or(c.get(2)).and_then(|m| m.as_str().parse::<usize>().ok()));
+    let Some(line1) = line else {
         return String::new();
     };
     let Ok(text) = std::fs::read_to_string(abs) else { return String::new() };
     trf!("\n出错位置:\n{}", "\nAt the error site:\n{}", numbered_context(&text, line1.saturating_sub(1), 1))
+        + &declared_before(&text, err, line1)
+}
+
+/// Where the name a second declaration repeats was declared first: an edit
+/// that wrote again what stood above it was answered with the second place
+/// alone, and that one was written anew three times over.
+fn declared_before(text: &str, err: &str, line1: usize) -> String {
+    let twice = regex::Regex::new(r"Identifier '([^']+)' has already been declared").unwrap();
+    let Some(name) = twice.captures(err).map(|c| c[1].to_string()) else { return String::new() };
+    let word = regex::escape(&name);
+    let Ok(declares) = regex::Regex::new(&format!(r"^\s*(?:export\s+)?(?:(?:const|let|var|class|(?:async\s+)?function\*?)\s+(?:[\[{{][^=]*)?|import\s[^'\x22]*){word}(?:[^\w$]|$)")) else {
+        return String::new();
+    };
+    let Some((i, line)) = text.lines().enumerate().find(|(i, l)| i + 1 != line1 && declares.is_match(l)) else {
+        return String::new();
+    };
+    let line: String = line.trim().chars().take(160).collect();
+    trf!(
+        "`{name}` 在第 {} 行已经声明过:{line}\n两处只留一处,把多出来的那处删掉。\n",
+        "`{name}` is already declared on line {}: {line}\nKeep one of the two and delete the other.\n",
+        i + 1
+    )
 }
 
 fn syntax_note(abs: &Path, was_clean: Option<bool>) -> String {
@@ -1292,8 +1349,8 @@ fn syntax_note(abs: &Path, was_clean: Option<bool>) -> String {
             let ctx = error_context(abs, &e);
             match was_clean {
                 Some(true) => trf!(
-                    "\n语法检查失败——本次编辑把一个原本可解析的文件改坏了:\n{e}{ctx}\n请立即修复;如需还原,该文件已有检查点可回退。",
-                    "\nSyntax check failed — this edit BROKE a previously-parsable file:\n{e}{ctx}\nfix now, or rewind the checkpoint."
+                    "\n语法检查失败——本次编辑把一个原本可解析的文件改坏了:\n{e}{ctx}\n先把这里修好,再做别的。",
+                    "\nSyntax check failed — this edit BROKE a previously-parsable file:\n{e}{ctx}\nFix this before anything else."
                 ),
                 _ => trf!("\n语法检查失败:\n{e}{ctx}", "\nSyntax check failed:\n{e}{ctx}"),
             }
@@ -4937,6 +4994,19 @@ fn port_conflict_note(text: &str, command: &str) -> Option<String> {
     port_candidates(text, command).into_iter().find_map(|port| port_taken_note(port, None))
 }
 
+/// A port nobody is on, after one that is taken: named, it is the next one
+/// tried. Told only to use another, a 4B went from 8080 to 3000 to 5000 — which
+/// a Mac keeps for AirPlay — and started a server four times over.
+#[cfg(unix)]
+fn free_port_after(port: u16) -> Option<u16> {
+    use std::net::{Ipv4Addr, TcpListener};
+    (1..=60u16).filter_map(|i| port.checked_add(i)).find(|p| {
+        TcpListener::bind((Ipv4Addr::UNSPECIFIED, *p)).is_ok()
+            && TcpListener::bind((Ipv4Addr::LOCALHOST, *p)).is_ok()
+            && !port_is_listening(*p)
+    })
+}
+
 /// The port a server's command asks for by name, where it does.
 fn port_asked_for(command: &str) -> Option<u16> {
     regex::Regex::new(r"(?:\bhttp\.server\s+|--port[ =]|\bPORT=)(\d{2,5})\b")
@@ -4960,14 +5030,15 @@ fn port_taken_note(port: u16, own: Option<u32>) -> Option<String> {
                 .map(|(id, j)| (*id, j.command.clone(), j.root.clone()))
         });
         let here = workspace().ok();
+        let other = free_port_after(port).map(|p| trf!("(如 {p},现在空着)", " ({p} is free)")).unwrap_or_default();
         Some(match job {
             // Another project's server, still up: what it serves is not this
             // one's page, and told it could be used a 4B tested that instead.
             Some((id, cmd, Some(root))) if here.as_ref().is_some_and(|h| *h != root) => {
                 let root = root.display();
                 trf!(
-                    "\n\n[端口 {port} 已被占用] 占着它的是后台任务 #{id}({cmd}),它是在另一个文件夹({root})里启动的,那里打开的不是这个工作区的页面。换一个端口启动,不要用它。",
-                    "\n\n[port {port} is taken] Background job #{id} ({cmd}) holds it. It was started in another folder ({root}), so what it serves is not this workspace's page. Start on another port; do not use that one."
+                    "\n\n[端口 {port} 已被占用] 占着它的是后台任务 #{id}({cmd}),它是在另一个文件夹({root})里启动的,那里打开的不是这个工作区的页面。换一个端口启动{other},不要用它。",
+                    "\n\n[port {port} is taken] Background job #{id} ({cmd}) holds it. It was started in another folder ({root}), so what it serves is not this workspace's page. Start on another port{other}; do not use that one."
                 )
             }
             Some((id, cmd, _)) => trf!(
@@ -4975,8 +5046,8 @@ fn port_taken_note(port: u16, own: Option<u32>) -> Option<String> {
                 "\n\n[port {port} is taken] Background job #{id} ({cmd}) holds it. If that is the server you want, it is still running — use it; to restart it, bg_kill {id} first."
             ),
             None => trf!(
-                "\n\n[端口 {port} 已被占用] 占着它的是进程 {pid}({name}),不是这里的后台任务,可能是之前遗留的服务器。确认没用后可以 `kill {pid}` 再重试,或者换一个端口。",
-                "\n\n[port {port} is taken] Process {pid} ({name}) holds it — not one of this app's background jobs, likely a server left over from before. If it is not needed, `kill {pid}` and retry, or use another port."
+                "\n\n[端口 {port} 已被占用] 占着它的是进程 {pid}({name}),不是这里的后台任务,可能是之前遗留的服务器。确认没用后可以 `kill {pid}` 再重试,或者换一个端口{other}。",
+                "\n\n[port {port} is taken] Process {pid} ({name}) holds it — not one of this app's background jobs, likely a server left over from before. If it is not needed, `kill {pid}` and retry, or use another port{other}."
             ),
         })
     }
@@ -6842,6 +6913,47 @@ mod tests {
     }
 
     #[test]
+    fn a_syntax_error_is_told_with_its_line() {
+        let dir = std::env::temp_dir().join(format!("chaty-syntaxline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Each as its checker prints it, for a machine without one.
+        let f = dir.join("x.js");
+        std::fs::write(&f, "let a = 1;\nlet b = 2;\nlet a = 3;\n").unwrap();
+        let full = f.to_string_lossy();
+        let node = checker_says(&f, &format!(
+            "{full}:3\nlet a = 3;\n    ^\n\nSyntaxError: Identifier 'a' has already been declared\n    at wrapSafe (node:internal/modules/cjs/loader:1866:18)\n    at checkSyntax (node:internal/main/check_syntax:76:3)\n\nNode.js v26.7.0\n"
+        ));
+        assert_eq!(node, "x.js:3\nlet a = 3;\n    ^\nSyntaxError: Identifier 'a' has already been declared");
+        assert!(error_context(&f, &node).contains("    3  let a = 3;"), "{}", error_context(&f, &node));
+        let py = dir.join("w.py");
+        std::fs::write(&py, "x = 1\ndef f(:\n  pass\n").unwrap();
+        let full = py.to_string_lossy();
+        let said = checker_says(&py, &format!(
+            "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n    import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')\n                ~~~~~~~^^^\n  File \"{full}\", line 2\n    def f(:\n          ^\nSyntaxError: invalid syntax\n"
+        ));
+        assert_eq!(said, "  File \"w.py\", line 2\n    def f(:\n          ^\nSyntaxError: invalid syntax");
+        assert!(error_context(&py, &said).contains("    2  def f(:"));
+        let sw = dir.join("v.swift");
+        std::fs::write(&sw, "func f() {\n let a = \n}\n}\n").unwrap();
+        let full = sw.to_string_lossy();
+        let said = checker_says(&sw, &format!(
+            "{full}:2:9: error: expected initial value after '='\n1 | func f() {{\n2 |  let a = \n  |         `- error: expected initial value after '='\n\n{full}:4:1: error: extraneous '}}' at top level\n"
+        ));
+        assert_eq!(said, "v.swift:2:9: error: expected initial value after '='\nv.swift:4:1: error: extraneous '}' at top level");
+        assert!(error_context(&sw, &said).contains("    2   let a = "));
+        // With where the name was declared first.
+        assert!(error_context(&f, &node).contains("let a = 1;\n") && error_context(&f, &node).contains('1'));
+        let said = declared_before("import fs from 'fs';\nconst { x, y } = q;\nlet yy = 1;\nlet y = 2;\n", "Identifier 'y' has already been declared", 4);
+        assert!(said.contains("const { x, y } = q;") && said.contains('2'), "{said}");
+        assert_eq!(declared_before("let yy = 1;\nlet y = 2;\n", "Identifier 'y' has already been declared", 2), "");
+        // And for real, where Node is.
+        if let Some(Err(e)) = syntax_check(&f) {
+            assert!(e.starts_with("x.js:3\nlet a = 3;"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn diagnostics_typo_and_error_context() {
         let _g = serial();
         let dir = std::env::temp_dir().join(format!("chaty-agent-diag-{}", std::process::id()));
@@ -7778,6 +7890,9 @@ mod tests {
         assert!(port_taken_note(port, Some(unsafe { libc::getpgid(0) } as u32)).is_none());
         assert!(note.contains(&port.to_string()) && note.contains(&std::process::id().to_string()), "{note}");
         assert!(port_conflict_note("Server running on :3000", "node server.js").is_none());
+        // One that is free is named, for the next try.
+        let free = free_port_after(port).expect("a free port");
+        assert!(free > port && !port_is_listening(free) && note.contains(&free.to_string()), "{note}");
         drop(listener);
     }
 

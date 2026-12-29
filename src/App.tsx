@@ -1606,7 +1606,7 @@ export default function App() {
     try {
       if (fresh) {
         setConversationId(convId);
-        await saveConversation(convId, convTitle(userText), model?.path ?? null);
+        await saveConversation(convId, convTitle(userText, t("newChat")), model?.path ?? null);
       }
       await saveMessage(uMsg.id, convId, "user", userText);
       await saveMessage(aMsg.id, convId, "assistant", assistantText);
@@ -3232,7 +3232,7 @@ ${pdf ? ready : ""}
     const newId = uid();
     const parent = conversations.find((c) => c.id === conversationId);
     const firstUser = slice.find((m) => m.role === "user");
-    const title = parent?.title ?? convTitle(firstUser?.content ?? "新对话");
+    const title = parent?.title ?? convTitle(firstUser?.content ?? "", t("newChat"));
     try {
       await saveConversation(newId, title, model?.path ?? null);
       const copied: UiMessage[] = [];
@@ -3980,7 +3980,7 @@ ${pdf ? ready : ""}
     try {
       if (freshConv) {
         setConversationId(convId);
-        await saveConversation(convId, convTitle(text), model.path);
+        await saveConversation(convId, convTitle(text, t("newChat")), model.path);
       }
       await saveMessage(userMsg.id, convId, "user", text, visionImgs);
       await refreshConversations();

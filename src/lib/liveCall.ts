@@ -170,7 +170,11 @@ export function xmlOpenTag(tag: "function" | "parameter"): string {
   // and the note was read as missing, three times running.
   const slash = tag === "parameter" ? "(?:\\/(?=(?:parameter|param)\\s*=))?" : "";
   // `<parameter:content>` too: the colon some templates name a value with.
-  return `<${slash}${name}(?:\\s*[=:]\\s*|>|\\s+name\\s*=\\s*|\\s+)["']?([A-Za-z_][\\w.-]*)["']?\\s*>`;
+  // And one closed by a second `=` with the JSON right after it:
+  // `<parameter=edits=[{…}]</parameter>`, a 4B's way out of an edit that would
+  // not go in, answered with "old_string is missing".
+  const close = tag === "parameter" ? "(?:\\s*>|\\s*=(?=\\s*[\\[{]))" : "\\s*>";
+  return `<${slash}${name}(?:\\s*[=:]\\s*|>|\\s+name\\s*=\\s*|\\s+)["']?([A-Za-z_][\\w.-]*)["']?${close}`;
 }
 
 /** A value wrapped in CDATA — MiniCPM5's template wraps any that holds `<`,
