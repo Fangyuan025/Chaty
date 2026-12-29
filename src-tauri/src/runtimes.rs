@@ -496,8 +496,8 @@ async fn fetch_index() -> Result<(), String> {
         ));
     }
     let _: Index = serde_json::from_slice(&body).map_err(|e| trf!("运行时列表格式不对:{e}", "the runtime list is malformed: {e}"))?;
-    std::fs::create_dir_all(root()).map_err(|e| e.to_string())?;
-    std::fs::write(root().join("index.json"), &body).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(root()).map_err(crate::agent::io_said)?;
+    std::fs::write(root().join("index.json"), &body).map_err(crate::agent::io_said)?;
     let mut state = load_state();
     state.last_check = now();
     save_state(&state);
@@ -507,7 +507,7 @@ async fn fetch_index() -> Result<(), String> {
 /// Hex SHA-256 of a file.
 pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
     use sha2::Digest;
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut f = std::fs::File::open(path).map_err(crate::agent::io_said)?;
     let mut h = sha2::Sha256::new();
     std::io::copy(&mut f, &mut h).map_err(|e| e.to_string())?;
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
@@ -553,7 +553,7 @@ fn probe(e: Engine, exe: &Path) -> Result<(), String> {
 
 /// Unpack `zip` into `dir`, every entry kept inside it.
 fn unpack(zip: &Path, dir: &Path) -> Result<(), String> {
-    let f = std::fs::File::open(zip).map_err(|e| e.to_string())?;
+    let f = std::fs::File::open(zip).map_err(crate::agent::io_said)?;
     let mut archive = zip::ZipArchive::new(f).map_err(|e| trf!("运行时包无法解压:{e}", "the runtime pack does not unpack: {e}"))?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
@@ -562,13 +562,13 @@ fn unpack(zip: &Path, dir: &Path) -> Result<(), String> {
         };
         let out = dir.join(rel);
         if entry.is_dir() {
-            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&out).map_err(crate::agent::io_said)?;
             continue;
         }
         if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent).map_err(crate::agent::io_said)?;
         }
-        let mut w = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        let mut w = std::fs::File::create(&out).map_err(crate::agent::io_said)?;
         std::io::copy(&mut entry, &mut w).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {

@@ -2830,6 +2830,47 @@ function thoughtTool(thinking: string, lang: "zh" | "en", looked = false): strin
     : `\nYour own thinking says to use ${named} — so send ${named}, not update_plan: ${call}`;
 }
 
+/** What is in a folder, as `list_dir` says it. */
+async function listing(base: string | undefined): Promise<string> {
+  const entries = await agentListDir(base);
+  // A listing that is ONLY a couple of folders is nearly information-free
+  // ("CalendarApp/" — now what?), and the model's answer to it is to
+  // re-issue the same call hoping for more, straight into the repeat
+  // breaker (repro rounds 3 & 10). Descend one level up front so the
+  // first call already answers the question the repeat would have asked.
+  if (entries.length > 0 && entries.length <= 3 && entries.every((e) => e.isDir)) {
+    const lines: string[] = [];
+    for (const e of entries) {
+      lines.push(`${e.name}/`);
+      try {
+        const kids = await agentListDir(base ? `${base}/${e.name}` : e.name);
+        for (const k of kids.slice(0, 20)) {
+          lines.push(`  ${k.name}${k.isDir ? "/" : ""}`);
+        }
+        if (kids.length > 20) lines.push(`  … (${kids.length - 20} more)`);
+      } catch {
+        /* unreadable subdir: keep the bare folder line */
+      }
+    }
+    return lines.join("\n");
+  }
+  // Plain names, folders ending in "/": icons here read as decoration to
+  // the model, which then decorated its own answers with them.
+  const body = entries.map((e) => `${e.name}${e.isDir ? "/" : ""}`).join("\n") || "(空目录 / empty)";
+  return body;
+}
+
+/** A file call given a folder is answered with what is in it: told to use
+ *  list_dir instead, a model spent a step on being told. */
+async function orListing(path: string, read: () => Promise<string>): Promise<string> {
+  try {
+    return await read();
+  } catch (e) {
+    if (!/这是一个目录|that's a directory/.test(e instanceof Error ? e.message : String(e))) throw e;
+    return (isZh() ? `${path} 是一个文件夹,里面有:\n` : `${path} is a folder. In it:\n`) + (await listing(path));
+  }
+}
+
 /** Execute a tool call → a text result for the model, plus optional diff data. */
 async function execTool(
   call: ToolCall,
@@ -2853,12 +2894,8 @@ async function execTool(
         return { result: await agentReadDoc(path, asNum(a.offset)) };
       }
       return {
-        result: await agentReadFile(
-          path,
-          asNum(a.offset),
-          asNum(a.limit),
-          readChars,
-          a.symbol ? asStr(a.symbol) : undefined,
+        result: await orListing(path, () =>
+          agentReadFile(path, asNum(a.offset), asNum(a.limit), readChars, a.symbol ? asStr(a.symbol) : undefined),
         ),
       };
     }
@@ -2899,35 +2936,8 @@ async function execTool(
         : "";
       return { result: parts.join("\n\n") + left + note, failed: failures.length > 0 };
     }
-    case "list_dir": {
-      const base = a.path ? asStr(a.path) : undefined;
-      const entries = await agentListDir(base);
-      // A listing that is ONLY a couple of folders is nearly information-free
-      // ("CalendarApp/" — now what?), and the model's answer to it is to
-      // re-issue the same call hoping for more, straight into the repeat
-      // breaker (repro rounds 3 & 10). Descend one level up front so the
-      // first call already answers the question the repeat would have asked.
-      if (entries.length > 0 && entries.length <= 3 && entries.every((e) => e.isDir)) {
-        const lines: string[] = [];
-        for (const e of entries) {
-          lines.push(`${e.name}/`);
-          try {
-            const kids = await agentListDir(base ? `${base}/${e.name}` : e.name);
-            for (const k of kids.slice(0, 20)) {
-              lines.push(`  ${k.name}${k.isDir ? "/" : ""}`);
-            }
-            if (kids.length > 20) lines.push(`  … (${kids.length - 20} more)`);
-          } catch {
-            /* unreadable subdir: keep the bare folder line */
-          }
-        }
-        return { result: lines.join("\n") };
-      }
-      // Plain names, folders ending in "/": icons here read as decoration to
-      // the model, which then decorated its own answers with them.
-      const body = entries.map((e) => `${e.name}${e.isDir ? "/" : ""}`).join("\n") || "(空目录 / empty)";
-      return { result: body };
-    }
+    case "list_dir":
+      return { result: await listing(a.path ? asStr(a.path) : undefined) };
     case "glob": {
       const hits = await agentGlob(asStr(a.pattern));
       return { result: hits.length ? hits.join("\n") : "(无匹配 / no matches)" };
@@ -3077,7 +3087,7 @@ async function execTool(
     case "outline": {
       const path = argPath(a);
       if (!path) return { result: MISSING_PATH() };
-      return { result: await agentOutline(path) };
+      return { result: await orListing(path, () => agentOutline(path)) };
     }
     case "bash": {
       const cmd = asStr(a.command).trim();

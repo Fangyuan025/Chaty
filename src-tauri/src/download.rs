@@ -265,7 +265,7 @@ pub(crate) async fn xet_fallback_download(
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp_dir = tmp_root.join("xet-tmp").join(format!("dl-{stamp}"));
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&tmp_dir).map_err(crate::agent::io_said)?;
 
     let client = hf_hub::HFClient::builder()
         .user_agent(UA)
@@ -305,7 +305,7 @@ pub(crate) async fn xet_fallback_download(
         if !src.is_file() {
             return Err(trf!("仓库中没有该文件:{path}", "file not found in repo: {path}"));
         }
-        std::fs::rename(&src, dest).or_else(|_| std::fs::copy(&src, dest).map(|_| ())).map_err(|e| e.to_string())
+        std::fs::rename(&src, dest).or_else(|_| std::fs::copy(&src, dest).map(|_| ())).map_err(crate::agent::io_said)
     });
     let _ = std::fs::remove_dir_all(&tmp_dir);
     finish
@@ -1729,7 +1729,7 @@ async fn download_mlx_repo_inner(
     let name = folder_name(repo.rsplit('/').next().unwrap_or(&repo));
     let dir = models_dir.join(&name);
     let staged = models_dir.join(STAGED).join(&name);
-    std::fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&staged).map_err(crate::agent::io_said)?;
 
     let cancel = register_cancel(&name);
     let mut fresh = true;
@@ -1761,7 +1761,7 @@ async fn download_mlx_repo_inner(
             let dest = staged.join(path);
             // An image model's files sit in component folders.
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(parent).map_err(crate::agent::io_said)?;
             }
             match crate::fetch::fetch(&client, &url, &dest, &cancel, &mut tell(&on_progress, downloaded, total)).await {
                 Ok(_) => {}
@@ -1998,7 +1998,7 @@ async fn download_inner(
             dir = dir.join(sub);
         }
     }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
 
     let safe: String = sanitize(filename);
     // GGUF weights, the safetensors an image model's VAE (and some text

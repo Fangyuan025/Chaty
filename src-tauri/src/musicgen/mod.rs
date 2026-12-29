@@ -728,7 +728,7 @@ fn default_output_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 pub fn music_output_dir(app: tauri::AppHandle) -> Result<String, String> {
     let dir = default_output_root(&app)?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
     Ok(dir.to_string_lossy().to_string())
 }
 

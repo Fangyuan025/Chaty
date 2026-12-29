@@ -186,10 +186,10 @@ fn save_file(args: &Value) -> Result<Value, String> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(req_s(args, "data")?.trim()).map_err(|e| e.to_string())?;
     let ext: String = args["ext"].as_str().unwrap_or("bin").chars().filter(char::is_ascii_alphanumeric).take(8).collect();
     let dir = files_dir(&req_s(args, "session")?);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
     let hash: String = sha2::Sha256::digest(&bytes).iter().take(8).map(|b| format!("{b:02x}")).collect();
     let path = dir.join(format!("{hash}.{ext}"));
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&path, &bytes).map_err(crate::agent::io_said)?;
     Ok(json!(path.to_string_lossy()))
 }
 

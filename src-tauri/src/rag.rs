@@ -104,7 +104,7 @@ fn with_db<T>(
             .app_data_dir()
             .map_err(|e| e.to_string())?
             .join("rag");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
         let conn = Connection::open(dir.join("rag.db")).map_err(|e| e.to_string())?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -301,14 +301,14 @@ fn extract_text(path: &str) -> Result<String, String> {
         // A web page is indexed as it reads: its markup, scripts and styles
         // came through as passages of source before.
         "html" | "htm" | "xhtml" => {
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(path).map_err(crate::agent::io_said)?;
             Ok(crate::textenc::html_text(&crate::textenc::decode_page(&bytes, None)))
         }
         _ => {
             // Text-ish files (code, markup, config, …), in the encoding they
             // are in: UTF-16 from Notepad, Big5 and Shift_JIS read as GBK
             // before. Any text-based extension just works here.
-            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(path).map_err(crate::agent::io_said)?;
             Ok(crate::textenc::decode_unlabeled(&bytes))
         }
     }
@@ -318,7 +318,7 @@ fn extract_text(path: &str) -> Result<String, String> {
 /// notes, one block per slide in the order the deck shows them.
 pub(crate) fn extract_pptx(path: &str) -> Result<String, String> {
     use std::io::Read;
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(path).map_err(crate::agent::io_said)?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| trf!("PPTX 解析失败:{e}", "not a valid .pptx: {e}"))?;
     let mut budget = crate::zipguard::Budget::default();
@@ -723,7 +723,7 @@ fn pdf_by_page(doc: &pdf_extract::Document) -> Result<String, String> {
 /// Extract visible text from a .docx (OOXML: a zip whose `word/document.xml`
 /// holds the body), as `office_text` reads it.
 pub(crate) fn extract_docx(path: &str) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(path).map_err(crate::agent::io_said)?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|e| trf!("DOCX 解析失败:{e}", "not a valid .docx: {e}"))?;
     let body = zip
@@ -1921,7 +1921,7 @@ pub async fn rag_download_model(
         let _ = on_progress.send(RagDlProgress::Done);
         return Ok(());
     }
-    std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dest.parent().unwrap()).map_err(crate::agent::io_said)?;
     let cancel = crate::download::register_cancel("rag-embed");
     let result = fetch_embed_model(&app, &dest, endpoint, &cancel, &on_progress).await;
     crate::download::clear_cancel("rag-embed");

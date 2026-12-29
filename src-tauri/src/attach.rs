@@ -139,7 +139,7 @@ async fn scan(name: String, path: PathBuf, why: String) -> Result<Attachment, St
 /// came through as a page of mojibake, which the model was handed as the
 /// document; it is turned away, saying what can be attached.
 fn read_text_file(path: &str, name: &str, ext: &str) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(path).map_err(crate::agent::io_said)?;
     if crate::textenc::looks_binary(&bytes) {
         return Err(not_text(name, ext));
     }

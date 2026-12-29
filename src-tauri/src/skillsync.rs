@@ -182,7 +182,7 @@ fn throttled(base: &Path) -> bool {
 
 fn sync_one(name: &str, repo: &str) -> Result<(), String> {
     let base = skill_dir(name);
-    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&base).map_err(crate::agent::io_said)?;
     if throttled(&base) {
         return Ok(());
     }
@@ -272,17 +272,17 @@ fn sync_one(name: &str, repo: &str) -> Result<(), String> {
             let text = std::str::from_utf8(&bytes).map_err(|_| format!("{path} is not UTF-8"))?;
             let dest = staging.join(path);
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(parent).map_err(crate::agent::io_said)?;
             }
-            std::fs::write(&dest, text).map_err(|e| e.to_string())?;
+            std::fs::write(&dest, text).map_err(crate::agent::io_said)?;
         }
 
         // Atomic-enough flip: rename the staging tree into place, then point
         // `current` at it. A crash between the two leaves the old rev live.
         let dest = base.join(&sha);
         let _ = std::fs::remove_dir_all(&dest);
-        std::fs::rename(&staging, &dest).map_err(|e| e.to_string())?;
-        std::fs::write(base.join("current"), format!("{sha}\n")).map_err(|e| e.to_string())?;
+        std::fs::rename(&staging, &dest).map_err(crate::agent::io_said)?;
+        std::fs::write(base.join("current"), format!("{sha}\n")).map_err(crate::agent::io_said)?;
         // Prune every other rev dir — one live layer is all we serve.
         if let Ok(entries) = std::fs::read_dir(&base) {
             for e in entries.flatten() {

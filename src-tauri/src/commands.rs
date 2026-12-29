@@ -511,7 +511,7 @@ fn write_keep_disk(on: bool) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(&file, if on { "1" } else { "0" }).map_err(|e| e.to_string())
+    std::fs::write(&file, if on { "1" } else { "0" }).map_err(crate::agent::io_said)
 }
 
 /// At launch, before a model loads: the switch as it was last set (on, if it
@@ -758,7 +758,7 @@ pub fn reset_gpu_layer_cap() {
 /// Write `content` to `path` (used by conversation export after a save dialog).
 #[tauri::command(async)]
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
-    std::fs::write(&path, content).map_err(|e| trf!("写入文件失败:{e}", "failed to write file: {e}"))
+    std::fs::write(&path, content).map_err(crate::agent::io_said).map_err(|e| trf!("写入文件失败:{e}", "failed to write file: {e}"))
 }
 
 /// Write base64 bytes to `path` (a diagram exported as a PNG).
@@ -767,7 +767,7 @@ pub fn write_base64_file(path: String, data: String) -> Result<(), String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data.as_bytes())
         .map_err(|e| trf!("数据解码失败:{e}", "could not decode the data: {e}"))?;
-    std::fs::write(&path, bytes).map_err(|e| trf!("写入文件失败:{e}", "failed to write file: {e}"))
+    std::fs::write(&path, bytes).map_err(crate::agent::io_said).map_err(|e| trf!("写入文件失败:{e}", "failed to write file: {e}"))
 }
 
 /// Write base64 little-endian f32 mono PCM to `path` as a 16-bit PCM WAV file
@@ -803,7 +803,7 @@ pub fn write_wav_file(path: String, audio: String, sample_rate: u32) -> Result<(
         let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
         out.extend_from_slice(&v.to_le_bytes());
     }
-    std::fs::write(&path, out).map_err(|e| trf!("写入文件失败:{e}", "failed to write file: {e}"))
+    std::fs::write(&path, out).map_err(crate::agent::io_said).map_err(|e| trf!("写入文件失败:{e}", "failed to write file: {e}"))
 }
 
 #[derive(Serialize)]
@@ -1231,9 +1231,9 @@ pub fn save_pasted_file(app: tauri::AppHandle, name: String, data: String) -> Re
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("attachments");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
     let path = dir.join(pasted_name(&name, &bytes, chrono::Local::now()));
-    std::fs::write(&path, &bytes).map_err(|e| trf!("无法保存粘贴的文件:{e}", "could not save the pasted file: {e}"))?;
+    std::fs::write(&path, &bytes).map_err(crate::agent::io_said).map_err(|e| trf!("无法保存粘贴的文件:{e}", "could not save the pasted file: {e}"))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1337,7 +1337,7 @@ pub fn open_models_dir(app: tauri::AppHandle) -> Result<String, String> {
         model_dirs(&app).into_iter().find(|d| dir_has_models(d)),
         models_write_dir(&app)?,
     );
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
     let path = dir.to_string_lossy().to_string();
     open_default(&path)?;
     Ok(path)
@@ -1454,7 +1454,7 @@ pub fn set_models_root(
     path: Option<String>,
 ) -> Result<ModelsRootChange, String> {
     let base = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&base).map_err(crate::agent::io_said)?;
     let marker = base.join(MODELS_ROOT_FILE);
     // Counted through the real listing rather than guessed at, before and
     // after, so the number means "models that disappeared from your picker"
@@ -1467,7 +1467,7 @@ pub fn set_models_root(
         Some(raw) => {
             let dir = PathBuf::from(&raw);
             check_models_root(&dir)?;
-            std::fs::write(&marker, &raw).map_err(|e| e.to_string())?;
+            std::fs::write(&marker, &raw).map_err(crate::agent::io_said)?;
             // Loose GGUFs dropped into the new folder get the same
             // one-folder-per-model tidy-up the default roots receive, so the
             // picker lists them immediately.
@@ -1483,7 +1483,7 @@ pub fn set_models_root(
 #[tauri::command]
 pub fn open_data_dir(app: tauri::AppHandle) -> Result<String, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
     let path = dir.to_string_lossy().to_string();
     open_default(&path)?;
     Ok(path)
@@ -1511,7 +1511,7 @@ pub fn open_html_report(
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join(subdir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
     // Name the file after its content, not the clock: opening the same canvas
     // twice used to leave a second timestamped copy in the folder every time.
     // A different variant still hashes differently and gets its own file.
@@ -1539,7 +1539,7 @@ fn canvas_sessions_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, Str
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("canvas-sessions");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
     Ok(dir)
 }
 
@@ -1589,7 +1589,7 @@ pub fn canvas_session_save(app: tauri::AppHandle, key: String, data: String) -> 
         return Err(trf!("画布会话标识无效", "bad canvas session key"));
     }
     let dir = canvas_sessions_dir(&app)?;
-    std::fs::write(dir.join(format!("{key}.json")), data).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{key}.json")), data).map_err(crate::agent::io_said)?;
     prune_canvas_sessions(&dir, 100);
     Ok(())
 }
@@ -1734,7 +1734,7 @@ pub(crate) fn models_download_dir_standalone() -> Result<PathBuf, String> {
         Some(chosen) => Ok(chosen),
         None => {
             let data = base.join("models");
-            std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&data).map_err(crate::agent::io_said)?;
             Ok(write_dir_for(model_dirs_standalone(), data))
         }
     }
@@ -2026,7 +2026,7 @@ pub async fn delete_model_file(
     let parent_is_models_root = is_models_root(&model_dirs(&app), parent.as_deref());
     if parent_is_models_root {
         let mmproj = crate::inference::llama::find_mmproj(&canon.to_string_lossy());
-        std::fs::remove_file(&canon).map_err(|e| trf!("删除失败:{e}", "delete failed: {e}"))?;
+        std::fs::remove_file(&canon).map_err(crate::agent::io_said).map_err(|e| trf!("删除失败:{e}", "delete failed: {e}"))?;
         // The rest of a split model goes with its first part.
         for part in gguf_parts(&canon) {
             if part != canon {
@@ -2042,7 +2042,7 @@ pub async fn delete_model_file(
         }
     } else {
         let dir = parent.expect("non-root parent");
-        std::fs::remove_dir_all(&dir).map_err(|e| trf!("删除失败:{e}", "delete failed: {e}"))?;
+        std::fs::remove_dir_all(&dir).map_err(crate::agent::io_said).map_err(|e| trf!("删除失败:{e}", "delete failed: {e}"))?;
     }
     Ok(())
 }
@@ -2062,7 +2062,7 @@ pub async fn save_file(src: String, dest: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn image_data_url(path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        let bytes = std::fs::read(&path).map_err(|e| trf!("读取失败:{e}", "read failed: {e}"))?;
+        let bytes = std::fs::read(&path).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败:{e}", "read failed: {e}"))?;
         use base64::Engine as _;
         let lower = path.to_lowercase();
         // Serve PNG/JPEG/etc. verbatim so the preview is pixel-exact; downscale
@@ -2458,7 +2458,7 @@ pub fn cancel_voice_download() {
 #[tauri::command]
 pub fn open_voice_models_dir(app: tauri::AppHandle) -> Result<String, String> {
     let dir = voice_models_dir(&app)?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said)?;
     let path = dir.to_string_lossy().to_string();
     open_default(&path)?;
     Ok(path)

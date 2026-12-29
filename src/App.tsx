@@ -1881,7 +1881,9 @@ export default function App() {
   // where it used to open at its end with the match somewhere above. The find
   // bar (⌘F) marks its own query the same way, the current match stronger.
   const findJumpRef = useRef<string | null>(null);
-  const [find, setFind] = useState<{ open: boolean; q: string; at: number; n: number }>({ open: false, q: "", at: -1, n: 0 });
+  /** `of`: the words `n` was counted for. Counted two frames after they are
+   *  typed, it was "No results" till then. */
+  const [find, setFind] = useState<{ open: boolean; q: string; at: number; n: number; of: string }>({ open: false, q: "", at: -1, n: 0, of: "" });
   const findRanges = useRef<Range[]>([]);
   /** Bumped by ⌘F with the bar already open: it takes the focus again. */
   const [findKey, setFindKey] = useState(0);
@@ -1896,7 +1898,7 @@ export default function App() {
       reg.delete("chaty-find");
       reg.delete("chaty-find-now");
       findRanges.current = [];
-      if (find.open && find.n) setFind((f) => ({ ...f, at: -1, n: 0 }));
+      if (find.open && (find.n || find.of)) setFind((f) => ({ ...f, at: -1, n: 0, of: "" }));
       return;
     }
     let frame = requestAnimationFrame(() => {
@@ -1920,7 +1922,7 @@ export default function App() {
         findRanges.current = seen;
         reg.set("chaty-find", new HighlightCtor(...ranges));
         if (find.open) {
-          setFind((f) => (f.n === seen.length && f.at < seen.length ? f : { ...f, n: seen.length, at: seen.length ? Math.max(0, Math.min(f.at, seen.length - 1)) : -1 }));
+          setFind((f) => (f.n === seen.length && f.at < seen.length && f.of === find.q ? f : { ...f, of: find.q, n: seen.length, at: seen.length ? Math.max(0, Math.min(f.at, seen.length - 1)) : -1 }));
           return;
         }
         reg.delete("chaty-find-now");
@@ -1979,7 +1981,7 @@ export default function App() {
   }, [find.open, conversationId]);
   const stepFind = (dir: 1 | -1) => setFind((f) => (f.n ? { ...f, at: (f.at + dir + f.n) % f.n } : f));
   const closeFind = () => {
-    setFind({ open: false, q: "", at: -1, n: 0 });
+    setFind({ open: false, q: "", at: -1, n: 0, of: "" });
     (globalThis.CSS as unknown as { highlights?: Map<string, unknown> })?.highlights?.delete("chaty-find-now");
   };
 
@@ -4840,6 +4842,7 @@ ${pdf ? ready : ""}
               onQuery={(q) => setFind((f) => ({ ...f, q, at: 0 }))}
               index={find.at}
               count={find.n}
+              counted={find.of !== ""}
               onStep={stepFind}
               onClose={closeFind}
             />

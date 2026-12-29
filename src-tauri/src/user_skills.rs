@@ -138,11 +138,11 @@ fn first_line(body: &str) -> String {
 }
 
 fn import_into(dir: &Path, src: &Path) -> Result<UserSkill, String> {
-    let meta = std::fs::metadata(src).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    let meta = std::fs::metadata(src).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     if meta.len() > MAX_BYTES {
         return Err(trf!("技能文件太大(超过 256 KB)", "skill file too large (over 256 KB)"));
     }
-    let text = std::fs::read_to_string(src).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    let text = std::fs::read_to_string(src).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     let (fields, body) = split_frontmatter(&text).unwrap_or_else(|| (Vec::new(), text.clone()));
     let body = body.trim();
     if body.is_empty() {
@@ -177,13 +177,13 @@ fn import_into(dir: &Path, src: &Path) -> Result<UserSkill, String> {
         out.push('\n');
         out
     };
-    std::fs::create_dir_all(dir).map_err(|e| trf!("创建技能目录失败: {e}", "could not create the skills folder: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(crate::agent::io_said).map_err(|e| trf!("创建技能目录失败: {e}", "could not create the skills folder: {e}"))?;
     // The name decides the file, and the name is written inside the file too:
     // a suffix chosen for the path must be the one in the frontmatter.
     name = free_name(dir, &name, &render);
     let out = render(&name);
     let dest = dir.join(format!("{name}.md"));
-    std::fs::write(&dest, out).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    std::fs::write(&dest, out).map_err(crate::agent::io_said).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
     Ok(UserSkill { name, description, path: dest.display().to_string() })
 }
 
@@ -217,7 +217,7 @@ fn delete_in(dir: &Path, path: &str) -> Result<(), String> {
     if !inside {
         return Err(trf!("只能删除技能目录里的文件", "only files in the skills folder can be removed"));
     }
-    std::fs::remove_file(&target).map_err(|e| trf!("删除失败: {e}", "remove failed: {e}"))
+    std::fs::remove_file(&target).map_err(crate::agent::io_said).map_err(|e| trf!("删除失败: {e}", "remove failed: {e}"))
 }
 
 /// Global skills in `~/.chaty/skills/`, the ones imported here among them.

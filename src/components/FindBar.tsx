@@ -14,6 +14,7 @@ export function FindBar({
   onQuery,
   index,
   count,
+  counted,
   onStep,
   onClose,
 }: {
@@ -22,6 +23,8 @@ export function FindBar({
   /** The current match, 0-based; -1 for none. */
   index: number;
   count: number;
+  /** There is a count, if of what was typed a letter ago. */
+  counted: boolean;
   onStep: (dir: 1 | -1) => void;
   onClose: () => void;
 }) {
@@ -66,8 +69,8 @@ export function FindBar({
           }
         }}
       />
-      <span className={`find-count ${query && !count ? "none" : ""}`}>
-        {query ? (count ? `${index + 1}/${count}` : t("findNone")) : ""}
+      <span className={`find-count ${query && !count && counted ? "none" : ""}`}>
+        {!query ? "" : count ? `${index + 1}/${count}` : counted ? t("findNone") : ""}
       </span>
       <button className="find-btn" type="button" disabled={!count} title={t("findPrev")} aria-label={t("findPrev")} onClick={() => onStep(-1)}>
         <Icon name="chevron-up" size={13} strokeWidth={2} />

@@ -120,6 +120,33 @@ macro_rules! trf {
     };
 }
 
+/// What went wrong with a file, in the language of the interface. The system's
+/// own words are English in every one, and end in a number: "读取失败: No such
+/// file or directory (os error 2)".
+pub(crate) fn io_said(e: std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    // macOS keeps a folder from an app with this one, and does not say where
+    // it is allowed.
+    if cfg!(target_os = "macos") && e.raw_os_error() == Some(1) {
+        return tr(
+            "系统不允许访问（可在 系统设置 → 隐私与安全性 → 文件与文件夹 中允许）",
+            "the system does not allow it (System Settings → Privacy & Security → Files and Folders)",
+        );
+    }
+    match e.kind() {
+        K::NotFound => tr("没有这个文件或文件夹", "no such file or folder"),
+        K::PermissionDenied => tr("没有权限", "permission denied"),
+        K::IsADirectory => tr("这是一个文件夹", "that is a folder"),
+        K::NotADirectory => tr("路径中有一段不是文件夹", "part of the path is not a folder"),
+        K::AlreadyExists => tr("已经存在", "it exists already"),
+        K::DirectoryNotEmpty => tr("文件夹不是空的", "the folder is not empty"),
+        K::StorageFull => tr("磁盘已满", "the disk is full"),
+        K::ReadOnlyFilesystem => tr("所在的磁盘是只读的", "the disk it is on is read-only"),
+        K::InvalidData if e.to_string().contains("UTF-8") => tr("不是文本文件", "it is not a text file"),
+        _ => e.to_string(),
+    }
+}
+
 pub(crate) fn lang_is_en() -> bool {
     *LANG.lock().unwrap() == Lang::En
 }
@@ -338,7 +365,7 @@ pub fn agent_read_file(
     let budget = max_chars.unwrap_or(24_000).clamp(4_000, 400_000);
 
     let abs = resolve(&path)?;
-    let meta = std::fs::metadata(&abs).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    let meta = std::fs::metadata(&abs).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     if meta.is_dir() {
         return Err(tr("这是一个目录，请用 list_dir", "that's a directory — use list_dir"));
     }
@@ -348,7 +375,7 @@ pub fn agent_read_file(
     // footer's offsets stopped at the cut, and the total it quoted was the
     // cut's, with nothing to say the file went on.
     use std::io::BufRead;
-    let file = std::fs::File::open(&abs).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(&abs).map_err(crate::agent::io_said)?;
     let mut reader = std::io::BufReader::new(file);
     // A NUL in the first 8 KB means binary (git's test). Its "lines" were
     // returned as mojibake full of NUL bytes, which no model can read — and a
@@ -462,7 +489,7 @@ fn read_line_display(line1: usize, line: &str, anchors: bool) -> String {
 pub fn agent_read_file_raw(path: String) -> Result<String, String> {
     use std::io::Read;
     let abs = resolve(&path)?;
-    let file = std::fs::File::open(&abs).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    let file = std::fs::File::open(&abs).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     let mut bytes = Vec::new();
     file.take(MAX_READ_BYTES as u64).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -1407,9 +1434,9 @@ fn write_text(abs: &Path, text: &str) -> Result<(), String> {
         return Err(String::new());
     }
     if let Some(parent) = abs.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(parent).map_err(crate::agent::io_said)?;
     }
-    std::fs::write(abs, text.as_bytes()).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))
+    std::fs::write(abs, text.as_bytes()).map_err(crate::agent::io_said).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))
 }
 
 #[tauri::command(async)]
@@ -1518,7 +1545,7 @@ pub fn agent_edit_file(
         None => (new_string, false),
     };
     let abs = resolve(&path)?;
-    let text = std::fs::read_to_string(&abs).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    let text = std::fs::read_to_string(&abs).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     let (new_string, retabbed) = match crate::edit_match::tabbed_like_file(&new_string, &old_string, &text) {
         Some(fixed) => (fixed, Some(retabbed_note())),
         None => match crate::edit_match::makefile_recipe_tabs(&new_string, &old_string, &path) {
@@ -1702,7 +1729,7 @@ struct ResolvedOp {
 #[tauri::command(async)]
 pub fn agent_edit_lines(path: String, edits: serde_json::Value) -> Result<String, String> {
     let abs = resolve(&path)?;
-    let text = std::fs::read_to_string(&abs).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    let text = std::fs::read_to_string(&abs).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     let had_trailing_nl = text.ends_with('\n');
     let lines: Vec<&str> = text.lines().collect();
 
@@ -2055,7 +2082,7 @@ pub fn agent_multi_edit(path: String, edits: Vec<EditOp>) -> Result<String, Stri
         return Err(tr("edits 为空", "no edits given"));
     }
     let abs = resolve(&path)?;
-    let text = std::fs::read_to_string(&abs).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    let text = std::fs::read_to_string(&abs).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     let mut cur = text;
     let total = edits.len();
     // An edit that changes nothing is no reason to refuse the others: with two
@@ -2293,7 +2320,7 @@ pub async fn browser_scroll(to: Option<String>, by: Option<f64>) -> Result<Strin
 
 fn write_shot(png: Vec<u8>) -> Result<String, String> {
     let path = crate::pictures::shot_path(None);
-    std::fs::write(&path, png).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    std::fs::write(&path, png).map_err(crate::agent::io_said).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -2439,15 +2466,15 @@ pub async fn browser_render_html(app: tauri::AppHandle, html: String) -> Result<
         .app_cache_dir()
         .map_err(|e| e.to_string())?
         .join("canvas-shots");
-    std::fs::create_dir_all(&dir).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(crate::agent::io_said).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
     let html_path = dir.join("canvas.html");
-    std::fs::write(&html_path, html).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    std::fs::write(&html_path, html).map_err(crate::agent::io_said).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
     let url = format!("file://{}", html_path.display());
     let (png, console) = tokio::task::spawn_blocking(move || crate::browser::capture_headless(&url))
         .await
         .map_err(|e| trf!("浏览器任务异常: {e}", "browser task failed: {e}"))??;
     let png_path = dir.join("canvas-shot.png");
-    std::fs::write(&png_path, png).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
+    std::fs::write(&png_path, png).map_err(crate::agent::io_said).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;
     Ok(CanvasCapture { image: png_path.to_string_lossy().to_string(), console })
 }
 
@@ -2642,7 +2669,10 @@ pub fn agent_resolve_image(path: String) -> Result<String, String> {
 #[tauri::command(async)]
 pub fn agent_outline(path: String) -> Result<String, String> {
     let abs = resolve(&path)?;
-    let text = std::fs::read_to_string(&abs).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    if abs.is_dir() {
+        return Err(tr("这是一个目录，请用 list_dir", "that's a directory — use list_dir"));
+    }
+    let text = std::fs::read_to_string(&abs).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     let mut out = String::new();
     let mut n = 0;
     for (i, line) in text.lines().enumerate() {
@@ -2672,7 +2702,7 @@ pub fn agent_outline(path: String) -> Result<String, String> {
 fn read_symbol_context(path: &str, sym: &str) -> Result<String, String> {
     let root = workspace()?;
     let abs = resolve(path)?;
-    let text = std::fs::read_to_string(&abs).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
+    let text = std::fs::read_to_string(&abs).map_err(crate::agent::io_said).map_err(|e| trf!("读取失败: {e}", "read failed: {e}"))?;
     let lines: Vec<&str> = text.lines().collect();
 
     // Locate the definition line: a symbol line that names `sym`.
@@ -2848,7 +2878,7 @@ pub fn agent_list_dir(path: Option<String>) -> Result<Vec<DirEntry>, String> {
         Some(p) if !p.trim().is_empty() && p != "." => resolve(&p)?,
         _ => workspace()?,
     };
-    let rd = std::fs::read_dir(&abs).map_err(|e| trf!("列目录失败: {e}", "list failed: {e}"))?;
+    let rd = std::fs::read_dir(&abs).map_err(crate::agent::io_said).map_err(|e| trf!("列目录失败: {e}", "list failed: {e}"))?;
     let mut out: Vec<DirEntry> = Vec::new();
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -3111,7 +3141,7 @@ fn cp_put_back(path: &Path, original: Option<&[u8]>) -> Result<(), String> {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            std::fs::write(path, bytes).map_err(|e| e.to_string())
+            std::fs::write(path, bytes).map_err(crate::agent::io_said)
         }
         None => match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -8731,6 +8761,29 @@ mod tests {
         let err = rt.block_on(read_doc_core(tmp.join("notes.rtf"), None, None)).unwrap_err();
         assert!(err.contains("read_file"), "steer missing: {err}");
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// What the system says of a file is said in the interface's language, and
+    /// without its number.
+    #[test]
+    fn a_file_error_is_in_the_interface_s_language() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("chaty-iosaid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.bin"), [0xffu8, 0xfe, 0x00, 0x81]).unwrap();
+        let gone = || io_said(std::fs::read(dir.join("gone")).unwrap_err());
+        let folder = || io_said(std::fs::read(&dir).unwrap_err());
+        let bytes = || io_said(std::fs::read_to_string(dir.join("b.bin")).unwrap_err());
+        set_lang("zh");
+        assert_eq!(gone(), "没有这个文件或文件夹");
+        if cfg!(unix) {
+            assert_eq!(folder(), "这是一个文件夹");
+        }
+        assert_eq!(bytes(), "不是文本文件");
+        set_lang("en");
+        assert_eq!(gone(), "no such file or folder");
+        set_lang("zh");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A long document is read on from where the last part ended.

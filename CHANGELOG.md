@@ -183,6 +183,8 @@ Most of all with small models, which this version was tried on.
   used in its `catch`, it had a small model looking at the command's arguments
   for twenty steps. The line it is declared on is named, and why it cannot be
   seen from the other.
+- **A folder is listed where a file was meant.** Asked to read or outline one,
+  Code got an error and spent a step on the right call.
 - **Not back and forth.** An edit that brings a file back to a text that has
   already failed says so, and on which command.
 - **An edit's closing mark no longer lands in the file.** A small model that
@@ -255,9 +257,12 @@ Most of all with small models, which this version was tried on.
 
 - **Sending with no model loaded** opens the list of your models, where it had
   opened the system's folder picker. What you typed stays.
-- **Find in a chat** no longer covers the match it is on, as it did in the
-  first message. Esc in the sidebar's search clears it, and once more goes back
-  to the message box.
+- **What goes wrong with a file is said in your language**, where the system's
+  English stood in the middle of a sentence, number and all: "(os error 2)". A
+  folder macOS keeps from the app says where to allow it.
+- **Find in a chat** does not say "No results" before it has looked, and no
+  longer covers the match it is on, as it did in the first message. Esc in the
+  sidebar's search clears it, and once more goes back to the message box.
 - **Two questions at once** come one after the other, where the second took the
   first one's place. A conversation that could not be saved says so in Chaty's
   own box.
