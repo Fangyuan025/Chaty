@@ -864,6 +864,19 @@ body {
 .tb-main.tight .model-chip .chip-meta:not(.chip-pct) {
   display: none;
 }
+/* Beside window buttons of its own, closer still: in the smallest window with
+   the sidebar open, the close button was half outside it and the model's chip
+   had no room at all. */
+:root:not([data-os="macos"]) .tb-main.tight {
+  gap: 2px;
+  padding-left: 8px;
+}
+:root:not([data-os="macos"]) .tb-main.tight .win-btn {
+  width: 38px;
+}
+:root:not([data-os="macos"]) .tb-main.tight .model-chip {
+  padding-inline: 8px;
+}
 /* What the chip shows, as one piece that comes in when it changes — the
    model being loaded, then the one loaded — out of a soft blur, while the
    chip's width goes to the new one (App animates it). */
@@ -5369,7 +5382,7 @@ a:focus-visible,
 }
 /* From the middle of the page a menu has the room under the box, not over
    it. */
-:is(.main, .code-main):has(> .fresh-below) :is(.tools-menu, .cm-slash, .cm-perm-menu, .is-pop) {
+:is(.main, .code-main):has(> .fresh-below) :is(.tools-menu, .cm-slash, .cm-pick-menu, .is-pop) {
   bottom: auto;
   top: calc(100% + 8px);
 }
@@ -7802,16 +7815,10 @@ body:has(.live-overlay) .win-btn.close:hover {
   padding-left: 9px;
   padding-right: 9px;
 }
-@container code-main (max-width: 520px) {
-  .cbar .cm-head-label {
+/* Too little room for both words: the mode's icon says which it is. */
+@container code-main (max-width: 440px) {
+  .cm-pick ~ .cm-pick .cm-pick-label {
     display: none;
-  }
-  .cbar .cm-bypass {
-    padding-left: 8px;
-    padding-right: 8px;
-  }
-  .cbar .cm-think-tab {
-    padding: 0 7px;
   }
 }
 /* Code mode's header, in the window's top row over the panel: the workspace
@@ -7899,31 +7906,6 @@ body:has(.live-overlay) .win-btn.close:hover {
 .cm-head-spacer {
   flex: 1;
 }
-.cm-bypass {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  padding: 0 10px;
-  font-size: 12.5px;
-  color: var(--text-dim);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
-}
-.cm-bypass:hover {
-  color: var(--text);
-  background: var(--ink-faint);
-}
-/* On, it is a warning: nothing is asked before files change. */
-.cm-bypass.on {
-  color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
-  background: color-mix(in srgb, var(--warn) 10%, transparent);
-}
-
 /* ---- scroll / messages ---- */
 /* Holds the transcript and the pill that jumps back to the newest output —
    the chat's .chat-wrap, so the pill sits just above the composer. */
@@ -8380,25 +8362,6 @@ html[data-motion="reduce"] .prefill-label {
 .stop-reason {
   animation: ui-fade-in 0.25s var(--ease);
 }
-/* How the next message runs, in the box's bar: how much it thinks, and
-   whether it asks before changing files. */
-.cbar .cm-think-switch {
-  height: 28px;
-  padding: 2px;
-  background: var(--ink-faint);
-  border: 0;
-  border-radius: var(--r-full);
-}
-.cbar .cm-think-tab {
-  height: 24px;
-  border-radius: var(--r-full);
-}
-.cbar .cm-bypass {
-  height: 28px;
-  font-size: 12.5px;
-  border-color: transparent;
-  border-radius: var(--r-full);
-}
 .cm-runbar-label {
   min-width: 0;
   overflow: hidden;
@@ -8775,48 +8738,6 @@ html[data-motion="reduce"] .prefill-label {
   gap: 6px;
 }
 
-/* Thinking-intensity switch (header) */
-.cm-think-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-.cm-think-tab {
-  height: 22px;
-  white-space: nowrap;
-  padding: 0 9px;
-  font-size: 12px;
-  color: var(--text-dim);
-  background: transparent;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background var(--t-fast), color var(--t-fast);
-}
-.cm-think-tab:hover:not(:disabled) {
-  color: var(--text);
-}
-.cm-think-tab.active {
-  color: var(--text);
-  background: var(--ink-soft);
-}
-.cm-think-tab:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-/* "Off", on a model that only thinks: shown, and not to be had. */
-.cm-think-tab.fixed {
-  opacity: 0.4;
-  cursor: default;
-}
-.cm-think-tab.fixed:hover {
-  color: var(--text-dim);
-}
-
 /* Reasoning panel (per step + final) */
 /* Reasoning, as chat shows it: a quiet line — caret, then the words — and,
    opened, the thought set off by a hairline on its left. */
@@ -9020,22 +8941,54 @@ html[data-motion="reduce"] .prefill-label {
   background: var(--accent-bright);
 }
 
-/* ---- permission modes (under the input) ---- */
-.cm-perm {
+/* ---- how the next message runs, in the box's bar: how deep it thinks, and
+   whether it asks before changing files — each folded to the value in force ---- */
+.cm-pick {
   position: relative;
   display: inline-flex;
 }
-.cm-perm-trigger.open {
+.cm-pick-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-full);
+  cursor: pointer;
+  transition: color var(--t-fast), background var(--t-fast);
+}
+.cm-pick-trigger:not(:disabled):is(:hover, .open) {
   color: var(--text);
   background: var(--ink-faint);
 }
-/* Upward, from the line under the input: below it is the window's edge. */
-.cm-perm-menu {
+.cm-pick-trigger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cm-pick-caret {
+  margin-left: -2px;
+  opacity: 0.6;
+}
+/* A warning: nothing is asked before files change. */
+.cm-pick-trigger.warn,
+.cm-pick-trigger.warn:not(:disabled):is(:hover, .open) {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+/* Upward: under the box is the window's edge. */
+.cm-pick-menu {
   position: absolute;
   left: 0;
   bottom: calc(100% + 6px);
   z-index: 70;
-  width: min(340px, calc(100vw - 32px));
+  width: max-content;
+  min-width: 200px;
+  max-width: min(340px, calc(100vw - 32px));
   padding: 6px;
   background: var(--panel);
   border: 1px solid var(--border-strong);
@@ -9043,14 +8996,18 @@ html[data-motion="reduce"] .prefill-label {
   box-shadow: var(--shadow-3);
   animation: ui-pop-in var(--t-med) var(--ease-out) both;
 }
-.cm-perm-title {
+.cm-pick-menu.wide {
+  width: min(340px, calc(100vw - 32px));
+  max-width: none;
+}
+.cm-pick-title {
   padding: 4px 10px 6px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--faint);
   user-select: none;
 }
-.cm-perm-opt {
+.cm-pick-opt {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -9064,24 +9021,31 @@ html[data-motion="reduce"] .prefill-label {
   border-radius: var(--r-sm);
   cursor: pointer;
 }
-.cm-perm-opt:hover {
+.cm-pick-opt:is(:hover, .at) {
   background: var(--surface);
 }
-.cm-perm-text {
+.cm-pick-opt.fixed {
+  cursor: default;
+  background: transparent;
+}
+.cm-pick-opt.fixed .cm-pick-name {
+  color: var(--faint);
+}
+.cm-pick-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
   flex: 1;
 }
-.cm-perm-name {
+.cm-pick-name {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-size: 13px;
   font-weight: 550;
 }
-.cm-perm-badge {
+.cm-pick-badge {
   padding: 1px 7px;
   font-size: 11px;
   font-weight: 500;
@@ -9089,19 +9053,19 @@ html[data-motion="reduce"] .prefill-label {
   background: var(--surface-2);
   border-radius: var(--r-full);
 }
-.cm-perm-desc {
+.cm-pick-desc {
   font-size: 12px;
   line-height: 1.45;
   color: var(--text-dim);
 }
-.cm-perm-side {
+.cm-pick-side {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   color: var(--text-dim);
 }
-.cm-perm-num {
+.cm-pick-num {
   min-width: 10px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;

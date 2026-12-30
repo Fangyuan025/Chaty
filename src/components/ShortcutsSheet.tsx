@@ -45,6 +45,7 @@ export function ShortcutsSheet({ mac, onClose }: { mac: boolean; onClose: () => 
       title: "skInCode",
       rows: [
         [[shift, "Tab"], "skPermMode"],
+        [[mod, shift, "E"], "skThinkDepth"],
         [["↑"], "skRecallTask"],
         [["Esc"], "skStop"],
       ],

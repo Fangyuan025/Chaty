@@ -54,7 +54,7 @@ A chat that shows its work. Reasoning streams into a panel you can fold away; on
 </picture>
 
 - **Rendered as it streams** — highlighted code, tables, KaTeX, Mermaid, and HTML you can run in place. Blocks render one by one, so a fast model doesn't make the window stutter.
-- **What's on, at a glance** — a quiet line above the composer names what the next message will use (thinking, web search, the knowledge base), each one click from off.
+- **What's on, at a glance** — the message box itself shows what the next message will use (thinking, web search, the knowledge base), each one click from off.
 - **Pictures in** — any vision model: a GGUF with its projector, or an MLX build.
 - **Canvas** — ask for a page and watch it build in a live preview beside its source; later changes land as patches.
 - **Web search without a key**, full-text search across your history, and export to Markdown, JSON, a web page or PDF.

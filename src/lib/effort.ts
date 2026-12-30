@@ -31,7 +31,9 @@ export function thinkTabActive(
   tab: string,
   { nativeEffort, thinkMode, rung }: { nativeEffort: boolean; thinkMode: string; rung: string },
 ): boolean {
-  if (!nativeEffort) return thinkMode === tab;
+  // "low" is what a ladder's bottom rung leaves behind: without a ladder it
+  // runs as Normal does, and nothing was lit.
+  if (!nativeEffort) return (thinkMode === "low" ? "normal" : thinkMode) === tab;
   if (tab === "off") return thinkMode === "off";
   return thinkMode !== "off" && rung === tab;
 }

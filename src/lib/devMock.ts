@@ -717,6 +717,8 @@ const KB_SOURCES = [
 // ?model=none: nothing loaded — the chat welcome offers "Set up for me".
 // ?model=thinkonly: a model that cannot be asked not to think.
 const THINK_ONLY_MODEL = { ...MODEL, modelName: "QwQ 32B", thinkOnly: true };
+// ?model=ladder: one with thinking levels of its own, as many as there are.
+const LADDER_MODEL = { ...MODEL, modelName: "Raon-1 mini", supportsThinking: true, effortLevels: ["low", "medium", "high", "xhigh", "max"] };
 let CURRENT: unknown =
   START_MODEL === "none"
     ? null
@@ -726,7 +728,9 @@ let CURRENT: unknown =
         ? MUSIC_MODEL
         : START_MODEL === "thinkonly"
           ? THINK_ONLY_MODEL
-          : MODEL;
+          : START_MODEL === "ladder"
+            ? LADDER_MODEL
+            : MODEL;
 
 /** Command → canned response. Anything unlisted returns a benign default. */
 // Session dir grants (out-of-workspace access) — lets the grant pipeline be

@@ -48,6 +48,11 @@ describe("thinkTabActive", () => {
     }
   });
 
+  test("lights Normal where a ladder's bottom rung was picked before", () => {
+    const lit = ["off", "normal", "deep"].filter((tab) => thinkTabActive(tab, { nativeEffort: false, thinkMode: "low", rung: "" }));
+    expect(lit).toEqual(["normal"]);
+  });
+
   test("lights the chosen rung on a model with one", () => {
     const tabs = ["off", "low", "medium", "high", "xhigh"];
     const lit = tabs.filter((tab) =>

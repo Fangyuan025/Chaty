@@ -4713,6 +4713,7 @@ ${pdf ? ready : ""}
         model={model}
         picks={picks}
         active={appMode === "code" && !studioMode}
+        mac={IS_MACOS}
         onExportable={onCodeExportable}
         actionsRef={codeActions}
         headSlot={headSlot}

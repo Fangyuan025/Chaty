@@ -14,6 +14,10 @@
   box's foot, where they were spread over it, beside it and on a line below it.
   Reference pictures and the kind of song are inside it as well. A click
   anywhere in the box is a click on the text.
+- **How deep Code thinks is folded to the level in force**, as its permission
+  mode is. A click on it, or ⌘⇧E (Ctrl+Shift+E), opens the levels with what
+  each does, or the model's own where it has them; the pointer, a number, or
+  the arrows and Enter pick one.
 - **A picture you attach is shown as a picture**, large enough to tell which it
   is, in chat and in Code. In the conversation it stands over your words, larger
   than it was, and not in a frame with them.
@@ -90,6 +94,10 @@
 - A model that lacks a file says "Incomplete", where it had an orange "!".
 - In a narrow window Code's model menu keeps its name with no folder open; it
   was cut down to one letter.
+- In the smallest window on Windows and Linux, Code's top row left half of the
+  close button outside and no room for the model's name.
+- `/think deep` picks the deepest level of a model that has levels of its own;
+  on those it did nothing.
 - Screen readers and the system's fonts are told which language the app is in;
   it said English in all three.
 

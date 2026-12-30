@@ -16,7 +16,7 @@ import { watchContentHeight } from "../lib/autoGrow";
 import { focusBoxText, useGlide } from "../lib/composerBox";
 /** Matches `.cm-input` max-height. */
 const CM_COMPOSER_MAX_H = 200;
-import { effortLabel, intensityOf, thinkTabActive } from "../lib/effort";
+import { intensityOf } from "../lib/effort";
 import { changeCounts } from "../lib/diff";
 import {
   activityOf,
@@ -40,6 +40,7 @@ import { notePreview } from "../lib/notifyText";
 import { DiffView } from "./DiffView";
 import { Icon } from "./Icon";
 import { PermModePicker } from "./PermModePicker";
+import { ThinkPicker } from "./ThinkPicker";
 import { SelectBar, SelectToggle, selectClick, useMultiSelect } from "./MultiSelect";
 import { keepRows } from "../lib/keepRows";
 import { SessionRow, useLive, type RowActions } from "./SideRow";
@@ -123,7 +124,6 @@ import { UserCopy } from "./UserText";
 import { prefersStill, shrinking, useHeightOnChange } from "../lib/smoothHeight";
 import { BeforeCommit, Hold, movedByCommit, watchScrollInput } from "../lib/followEnd";
 
-const THINK_MODES: ThinkMode[] = ["off", "normal", "deep"];
 const uid = () => Math.random().toString(36).slice(2);
 
 
@@ -870,6 +870,7 @@ export function CodeMode({
   model,
   picks,
   active,
+  mac,
   headSlot,
   railW,
   railHidden,
@@ -905,6 +906,7 @@ export function CodeMode({
   /** With no model up, the ones to pick from (none while one is coming). */
   picks: React.ReactNode;
   active: boolean;
+  mac: boolean;
   /** The window's top row, over this panel: the header renders there. */
   headSlot: HTMLElement | null;
   /** The sidebar's width, shared with chat and the image studio so the
@@ -1074,6 +1076,20 @@ export function CodeMode({
    *  it, otherwise whatever Chaty's current intensity maps onto, otherwise the
    *  ladder's second rung — which is where the old three-rung default sat. */
   const rung = useMemo(() => rungOf(effortLevels, codeEffort, runThink), [effortLevels, codeEffort, runThink]);
+  /** A level of the menu's: not thinking, one of Chaty's own, or a rung of
+   *  the model's ladder. */
+  const pickThink = useCallback(
+    (tab: string) => {
+      const own = tab === "off" || !nativeEffort;
+      const to = own ? (tab as ThinkMode) : intensityOf(effortLevels, tab);
+      setThinkMode(to);
+      localSave("chaty.code.think", to);
+      if (own) return;
+      setCodeEffort(tab);
+      localSave("chaty.code.effort", tab);
+    },
+    [nativeEffort, effortLevels],
+  );
   const [approval, setApproval] = useState<Approval | null>(null);
   /** The question put early for the file change being written, and its
    *  answer — handed back when the whole call comes to be approved. */
@@ -1560,6 +1576,8 @@ export function CodeMode({
     if (!active || !asked || (running && runSid !== null && runSid !== sid)) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || dialogOpen() || (e.key === "Escape" && escTaken())) return;
+      // A menu open in the box has these keys: Enter in it allowed the command.
+      if (document.querySelector(".cm-pick-menu")) return;
       const digit = /^[1-9]$/.test(e.key);
       if (e.key !== "Enter" && e.key !== "Escape" && !digit) return;
       const at = e.target as HTMLElement | null;
@@ -2287,10 +2305,11 @@ export function CodeMode({
       newSession();
     } else if (cmd.startsWith("/think ")) {
       const arg = cmd.slice(7).trim();
-      if (arg === "off" || arg === "low" || arg === "normal" || arg === "deep") {
-        setThinkMode(arg);
-        localSave("chaty.code.think", arg);
-      }
+      // On a ladder, by the rung the word stands for: the deepest is its last.
+      if (arg === "off" || !nativeEffort) {
+        if (arg === "off" || arg === "low" || arg === "normal" || arg === "deep") pickThink(arg);
+      } else if (arg === "deep") pickThink(effortLevels[effortLevels.length - 1]);
+      else if (arg === "low" || arg === "normal") pickThink(rungOf(effortLevels, "", arg));
     } else if (cmd === "/bypass") {
       toggleBypass();
     } else if (cmd === "/help") {
@@ -3822,48 +3841,7 @@ export function CodeMode({
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21.4 11.05l-8.5 8.5a5 5 0 01-7.07-7.07l8.49-8.49a3 3 0 014.24 4.24l-8.49 8.49a1 1 0 01-1.42-1.42l7.8-7.79" /></svg>
               </button>
-              <div className="cm-think-switch" title={t(nativeEffort ? "effortHint" : "cmThinkHint")}>
-                {/* A model with its own ladder shows that ladder, whatever its
-                    length; `off` is Chaty's, because a ladder has no rung for
-                    not thinking at all. */}
-                {(nativeEffort ? ["off", ...effortLevels] : THINK_MODES).map((tab) => {
-                  const active = thinkTabActive(tab, { nativeEffort, thinkMode: runThink, rung });
-                  const fixed = tab === "off" && thinkOnly;
-                  return (
-                    <button
-                      key={tab}
-                      className={`cm-think-tab ${active ? "active" : ""} ${fixed ? "fixed" : ""}`}
-                      aria-disabled={fixed || undefined}
-                      title={fixed ? t("thinkAlways") : undefined}
-                      onClick={() => {
-                        if (fixed) return;
-                        if (tab === "off") {
-                          setThinkMode("off");
-                          localSave("chaty.code.think", "off");
-                          return;
-                        }
-                        if (!nativeEffort) {
-                          setThinkMode(tab as ThinkMode);
-                          localSave("chaty.code.think", tab);
-                          return;
-                        }
-                        const mode = intensityOf(effortLevels, tab);
-                        setCodeEffort(tab);
-                        setThinkMode(mode);
-                        localSave("chaty.code.effort", tab);
-                        localSave("chaty.code.think", mode);
-                      }}
-                      disabled={running}
-                    >
-                      {tab === "off"
-                        ? t("cmThinkOff")
-                        : nativeEffort
-                          ? effortLabel(tab, t)
-                          : t(tab === "normal" ? "cmThinkNormal" : "cmThinkDeep")}
-                    </button>
-                  );
-                })}
-              </div>
+              <ThinkPicker levels={effortLevels} thinkMode={runThink} rung={rung} thinkOnly={thinkOnly} disabled={running} mac={mac} onPick={pickThink} />
               <PermModePicker mode={mode} onPick={pickMode} />
               <span className="cbar-gap" />
               {ctxUsed > 0 && ctxTotal > 0 && <ContextRing used={ctxUsed} total={ctxTotal} />}
