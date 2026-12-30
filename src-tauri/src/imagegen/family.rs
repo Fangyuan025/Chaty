@@ -31,8 +31,6 @@ pub enum Role {
 }
 
 impl Role {
-    pub const ALL: [Role; 7] = [Role::Vae, Role::Llm, Role::LlmVision, Role::ClipL, Role::ClipG, Role::T5xxl, Role::Tokenizer];
-
     pub fn key(self) -> &'static str {
         match self {
             Role::Vae => "vae",
@@ -43,10 +41,6 @@ impl Role {
             Role::T5xxl => "t5xxl",
             Role::Tokenizer => "tokenizer",
         }
-    }
-
-    pub fn from_key(k: &str) -> Option<Role> {
-        Role::ALL.into_iter().find(|r| r.key() == k)
     }
 }
 

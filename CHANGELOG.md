@@ -72,6 +72,10 @@
 - **Stop is at once**, also while nothing arrives, and leaves nothing behind;
   the parts of a split model stayed on the disk, and in the model list. An MLX
   model downloaded again stays usable until the new copy is whole.
+- **Two builds of one vision model can come at once.** Both wrote into the one
+  file their encoder arrives in, which could leave it broken with nothing said.
+  The second now waits for the first one's and uses it, and stopping one
+  download leaves the other alone.
 
 ### A document in a chat is read, not skimmed
 
@@ -271,6 +275,10 @@ Most of all with small models, which this version was tried on.
   own box.
 - **Small windows.** The welcome page opens at its top and fits, the hint in
   the message box keeps to one line, and the settings' search has its height.
+- **On Windows the GPU gets another chance.** Once loads had crashed its driver
+  until there were no layers left to offer, Chaty stayed on the CPU for good,
+  where its message said a driver update brings the GPU back. It is now tried
+  again when the driver, or Chaty, has been updated.
 - **What you delete leaves the disk.** The text of a deleted conversation or
   knowledge base stayed in the free space of Chaty's database until something
   was written over it, and the file never got smaller. It is now cleared as it

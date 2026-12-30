@@ -7173,9 +7173,9 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let f = tmp.join("ok.py");
         std::fs::write(&f, "def add(a, b):\n    return a + b\n").unwrap();
-        match syntax_check(&f) {
-            Some(Err(e)) => panic!("valid python flagged as broken: {e}"),
-            _ => {} // Ok(()) with a Python installed, None without — both fine
+        // Ok(()) with a Python installed, None without — both fine.
+        if let Some(Err(e)) = syntax_check(&f) {
+            panic!("valid python flagged as broken: {e}");
         }
         let _ = std::fs::remove_dir_all(&tmp);
     }

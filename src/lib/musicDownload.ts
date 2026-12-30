@@ -18,12 +18,13 @@ export function destSubdir(dest: string): string | undefined {
 
 /** Download `todo` into the folder of the model at `modelPath`. `onBytes`
  *  hears the bytes done so far across all of them; `onFile` the name of the
- *  one under way (the key a cancel names). Throws what the download threw. */
+ *  one under way, and says what a cancel is to call it. Throws what the
+ *  download threw. */
 export async function downloadMusicParts(
   modelPath: string,
   todo: MusicSuggestion[],
   onBytes: (done: number) => void,
-  onFile: (name: string) => void,
+  onFile: (name: string) => string,
   onError: (message: string) => void,
   onWaiting?: () => void,
 ): Promise<number> {
@@ -31,7 +32,7 @@ export async function downloadMusicParts(
   let base = 0;
   for (const s of todo) {
     const name = s.dest.split("/").pop() ?? s.dest;
-    onFile(name);
+    const key = onFile(name);
     let got = 0;
     await downloadModel(
       hfResolveUrl(s.repo, s.file),
@@ -48,6 +49,8 @@ export async function downloadMusicParts(
       },
       destSubdir(s.dest),
       dir,
+      undefined,
+      key,
     );
     base += Math.max(got, s.size);
   }

@@ -180,7 +180,7 @@ fn import_into(dir: &Path, src: &Path) -> Result<UserSkill, String> {
     std::fs::create_dir_all(dir).map_err(crate::agent::io_said).map_err(|e| trf!("创建技能目录失败: {e}", "could not create the skills folder: {e}"))?;
     // The name decides the file, and the name is written inside the file too:
     // a suffix chosen for the path must be the one in the frontmatter.
-    name = free_name(dir, &name, &render);
+    name = free_name(dir, &name, render);
     let out = render(&name);
     let dest = dir.join(format!("{name}.md"));
     std::fs::write(&dest, out).map_err(crate::agent::io_said).map_err(|e| trf!("写入失败: {e}", "write failed: {e}"))?;

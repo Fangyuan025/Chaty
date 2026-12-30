@@ -54,7 +54,7 @@ jobs:
           xcodebuild -version
           xcodebuild -downloadComponent MetalToolchain
           ./scripts/build-mlx-sidecar.sh
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: chaty-mlx
           path: |
@@ -83,7 +83,7 @@ jobs:
         with: { workspaces: src-tauri, cache-targets: false }
       - run: npm ci
       - name: MLX sidecar (chaty-mlx), built on macOS 26
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with: { name: chaty-mlx, path: src-tauri/binaries }
       - run: chmod +x src-tauri/binaries/chaty-mlx-aarch64-apple-darwin
       - name: Build image engine sidecar (chaty-sd, Metal)
@@ -131,7 +131,7 @@ jobs:
         run: |
           ./scripts/agent-archive.sh "${GITHUB_REF_NAME#v}" src-tauri/target/release/bundle/macos/Chaty.app agent
           python3 scripts/agent-check.py agent/*.tar.gz "${GITHUB_REF_NAME#v}"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: agent-macos
           path: agent/*
@@ -161,7 +161,7 @@ jobs:
       - name: Remove the signing keychain
         if: always()
         run: if [ -n "${SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$SIGN_KEYCHAIN" || true; fi
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-dmg
           path: "*.dmg"
@@ -282,7 +282,7 @@ jobs:
         run: |
           ./scripts/agent-archive.sh "${GITHUB_REF_NAME#v}" /c/ct/release agent
           python scripts/agent-check.py agent/*.zip "${GITHUB_REF_NAME#v}"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: agent-windows
           path: agent/*
@@ -293,7 +293,7 @@ jobs:
           $ver = "${env:GITHUB_REF_NAME}".TrimStart("v")
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
             /DAppVersion=$ver /DSrcDir=C:\ct\release src-tauri\installer\Chaty.iss
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-installer
           path: C:\ct\release\bundle\inno\*.exe
@@ -370,7 +370,7 @@ jobs:
         run: |
           ./scripts/agent-archive.sh "${GITHUB_REF_NAME#v}" src-tauri/target/release agent
           python3 scripts/agent-check.py agent/*.tar.gz "${GITHUB_REF_NAME#v}"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: agent-linux
           path: agent/*
@@ -390,7 +390,7 @@ jobs:
               ~/.cache/tauri/linuxdeploy-x86_64.AppImage \
                 --appdir "$(basename "$APPDIR")" \
                 --plugin gtk --plugin gstreamer --output appimage || true
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-appimage
           path: |
@@ -402,7 +402,7 @@ jobs:
     needs: [build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         # The installers and the agent only: chaty-mlx's own artifact is
         # build-macos's input.
         with: { pattern: "{macos-dmg,windows-installer,linux-appimage,agent-macos,agent-windows,agent-linux}", merge-multiple: true, path: dist }
@@ -416,7 +416,7 @@ jobs:
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
             | { grep '^chaty-agent-' || true; } | while read -r f; do rm -fv "dist/$f"; done
       - name: Create GitHub Release with both installers
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: dist/*
           generate_release_notes: true
@@ -443,7 +443,8 @@ jobs:
 
             A dropped connection used to throw a model of many gigabytes away. The download now goes on
             from where it broke off, by itself, or with "Try again" later, even after a restart. Room on
-            the disk is looked for before it begins, and the store says what you already have.
+            the disk is looked for before it begins, and the store says what you already have. Two builds
+            of one vision model can be downloaded at once: they no longer write into one file.
 
             ## A document in a chat is read, not skimmed
 
@@ -488,8 +489,9 @@ jobs:
             ## Smaller things
 
             What you delete now leaves the disk: the text is cleared from Chaty's database as it is
-            deleted, and the file is trimmed when Chaty quits. Security updates for the libraries that
-            read property lists and talk to the Linux desktop.
+            deleted, and the file is trimmed when Chaty quits. On Windows, a GPU given up on after its
+            driver crashed is tried again once the driver, or Chaty, is updated. Security updates for the
+            libraries that read property lists and talk to the Linux desktop.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

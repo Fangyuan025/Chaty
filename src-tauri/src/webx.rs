@@ -10,6 +10,7 @@
 //!    text passthrough for code/JSON/CSS/XML, PDF text extraction, and
 //!    metadata for binaries — plus harvested links/images so the agent can
 //!    walk into sub-pages.
+//!
 //! Everything is key-less and talks to the sites directly (no proxy service).
 
 

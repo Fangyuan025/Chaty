@@ -416,7 +416,7 @@ pub(crate) fn extract_pptx(path: &str) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join("\n\n");
     if out.is_empty() {
-        return Err(trf!("没有从演示文稿中解析到文本", "no text found in the deck").into());
+        return Err(trf!("没有从演示文稿中解析到文本", "no text found in the deck"));
     }
     Ok(out)
 }
@@ -1460,8 +1460,7 @@ pub async fn rag_add_document(
         // An image with neither a caption nor OCR text has nothing to index.
         if vision_text.is_none() && ocr.is_empty() {
             return Err(
-                trf!("无法从图片中提取内容：未加载视觉模型且未识别到文字", "Nothing to index from the image — no vision model loaded and no OCR text found.")
-                    .into(),
+                trf!("无法从图片中提取内容：未加载视觉模型且未识别到文字", "Nothing to index from the image — no vision model loaded and no OCR text found."),
             );
         }
         (Some(ocr), vision_text)
@@ -1576,7 +1575,7 @@ pub async fn rag_add_document(
         }
         let chunks = chunk_text(&text);
         if chunks.is_empty() {
-            return Err(trf!("文档中没有可索引的文本", "no indexable text in document").into());
+            return Err(trf!("文档中没有可索引的文本", "no indexable text in document"));
         }
 
         if stopped() {
@@ -1652,7 +1651,7 @@ pub fn rag_list_supported_files(dir: String) -> Result<Vec<String>, String> {
     const MAX_FILES: usize = 5000;
     let root = std::path::PathBuf::from(&dir);
     if !root.is_dir() {
-        return Err(trf!("不是有效的文件夹", "not a directory").into());
+        return Err(trf!("不是有效的文件夹", "not a directory"));
     }
     let mut out: Vec<String> = Vec::new();
     let mut stack = vec![root];
@@ -1768,7 +1767,7 @@ pub fn rag_corpus(app: tauri::AppHandle, max_chars: Option<usize>) -> Result<Str
         }
         let trimmed: String = out.trim().chars().take(cap).collect();
         if trimmed.is_empty() {
-            return Err(trf!("知识库为空或全部文档已禁用", "knowledge base is empty or all documents are disabled").into());
+            return Err(trf!("知识库为空或全部文档已禁用", "knowledge base is empty or all documents are disabled"));
         }
         Ok(trimmed)
     })
@@ -1796,7 +1795,7 @@ pub fn rag_corpus_docs(
             .query_row("SELECT COUNT(*) FROM docs WHERE enabled = 1 AND chunks > 0", [], |r| r.get(0))
             .unwrap_or(0);
         if n_docs == 0 {
-            return Err(trf!("知识库为空或全部文档已禁用", "knowledge base is empty or all documents are disabled").into());
+            return Err(trf!("知识库为空或全部文档已禁用", "knowledge base is empty or all documents are disabled"));
         }
         let per_doc = (cap / n_docs as usize).clamp(800, 8000);
 

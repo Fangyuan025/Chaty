@@ -35,14 +35,26 @@ describe("downloads, the app's", () => {
 
   it("stops the file in flight, and the files after it, when cancelled", async () => {
     dl.dlBegin({ id: "b", name: "Gemma", variant: "Q8_0", repo: "r", total: 10 });
-    dl.dlFile("b", "gemma-Q8_0.gguf");
+    const key = dl.dlFile("b", "gemma-Q8_0.gguf");
     await dl.dlCancel("b");
-    expect(cancelled).toEqual(["gemma-Q8_0.gguf"]);
+    expect(cancelled).toEqual([key]);
     expect(dl.dlStopping("b")).toBe(true);
     dl.dlCancelled("b");
     // A cancel leaves nothing to show.
     expect(dl.dlGet("b")).toBeUndefined();
     expect(dl.dlStopping("b")).toBe(false);
+  });
+
+  it("stops one of two that fetch a file of the same name", async () => {
+    dl.dlBegin({ id: "q4", name: "V", variant: "Q4", repo: "r", total: 10 });
+    dl.dlBegin({ id: "q8", name: "V", variant: "Q8", repo: "r", total: 10 });
+    const one = dl.dlFile("q4", "mmproj-F16.gguf");
+    expect(dl.dlFile("q8", "mmproj-F16.gguf")).not.toBe(one);
+    expect(dl.dlGet("q4")?.files).toEqual(["mmproj-F16.gguf"]);
+    await dl.dlCancel("q4");
+    expect(cancelled).toEqual([one]);
+    dl.dlCancelled("q4");
+    dl.dlCancelled("q8");
   });
 
   it("says the connection is gone, and forgets how fast it was", () => {

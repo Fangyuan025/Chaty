@@ -106,13 +106,13 @@ mod imp {
         // App-level TCC consent first — this is the prompt the user can grant.
         if !crate::voice::request_mic_permission() {
             return Err(
-                trf!("麦克风权限被拒绝，请在 系统设置 → 隐私与安全性 → 麦克风 中允许 Chaty", "Microphone access denied — allow Chaty in System Settings → Privacy & Security → Microphone.").into(),
+                trf!("麦克风权限被拒绝，请在 系统设置 → 隐私与安全性 → 麦克风 中允许 Chaty", "Microphone access denied — allow Chaty in System Settings → Privacy & Security → Microphone."),
             );
         }
 
         let mut stop_slot = STOP.lock().unwrap();
         if stop_slot.is_some() {
-            return Err(trf!("已经在录音了", "already recording").into());
+            return Err(trf!("已经在录音了", "already recording"));
         }
 
         let sh = shared().clone();
@@ -152,7 +152,7 @@ mod imp {
                 Ok(rate)
             }
             Ok(Err(e)) => Err(e),
-            Err(_) => Err(trf!("录音线程启动失败", "capture thread failed to start").into()),
+            Err(_) => Err(trf!("录音线程启动失败", "capture thread failed to start")),
         }
     }
 

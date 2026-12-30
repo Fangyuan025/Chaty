@@ -6,9 +6,11 @@
 //! failing, by the next download of the same file, whenever that is. A model
 //! is many gigabytes: one dropped connection used to mean all of them again.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use reqwest::header::{CONTENT_RANGE, ETAG, LOCATION, RANGE};
@@ -104,6 +106,46 @@ fn kept(dest: &Path) -> Option<(u64, Mark)> {
 /// Bytes of `dest` that need not be fetched: all of it, or what was kept.
 pub(crate) fn present(dest: &Path) -> u64 {
     std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0).max(kept(dest).map_or(0, |(n, _)| n))
+}
+
+/// Where something is being brought to now.
+static BUSY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// A place held by the download that brings something there.
+pub(crate) struct Place(PathBuf);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+/// One name for `dest`, however its folder is reached.
+fn place_of(dest: &Path) -> PathBuf {
+    match (dest.parent().and_then(|d| d.canonicalize().ok()), dest.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => dest.to_path_buf(),
+    }
+}
+
+pub(crate) fn being_fetched(dest: &Path) -> bool {
+    BUSY.lock().unwrap_or_else(|e| e.into_inner()).contains(&place_of(dest))
+}
+
+/// Hold `dest`, once whoever is bringing something there has. Two builds of a
+/// model have one vision encoder between them: fetched at the same time, both
+/// wrote into its one `.part`. None: stopped while waiting.
+pub(crate) async fn hold(dest: &Path, cancel: &AtomicBool) -> Option<Place> {
+    let at = place_of(dest);
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        if BUSY.lock().unwrap_or_else(|e| e.into_inner()).insert(at.clone()) {
+            return Some(Place(at));
+        }
+        tokio::time::sleep(TICK).await;
+    }
 }
 
 /// Take away what has come of `dest`.
@@ -285,7 +327,9 @@ async fn once(
     Ok(done)
 }
 
-/// Bring `url` to `dest`, whose folder is there; its size comes back. Stopped, what had come is taken away; failed, it stays for the next time.
+/// Bring `url` to `dest`, whose folder is there; its size comes back. Stopped,
+/// what had come is taken away; failed, it stays for the next time — if it can
+/// be gone on with then.
 pub(crate) async fn fetch(
     client: &reqwest::Client,
     url: &str,
@@ -293,7 +337,7 @@ pub(crate) async fn fetch(
     cancel: &AtomicBool,
     say: &mut (dyn FnMut(Said) + Send),
 ) -> Result<u64, Halt> {
-    let mut fails = 0;
+    let (mut fails, mut changes) = (0, 0);
     let mut came = kept(dest).is_some();
     let began = Instant::now();
     loop {
@@ -307,7 +351,11 @@ pub(crate) async fn fetch(
                 Err(e) => Halt::Failed(write_failed(&e, dest, 0)),
             },
             Err(Broke::Halt(h)) => h,
-            Err(Broke::Changed) => continue,
+            Err(Broke::Changed) if changes < 3 => {
+                changes += 1;
+                continue;
+            }
+            Err(Broke::Changed) => Halt::Line { have: 0, timed_out: false },
             Err(Broke::Line { timed_out }) => {
                 let have = kept(dest).map_or(0, |(n, _)| n);
                 if have > had {
@@ -328,7 +376,7 @@ pub(crate) async fn fetch(
                 }
             }
         };
-        if matches!(halt, Halt::Cancelled) {
+        if matches!(halt, Halt::Cancelled) || kept(dest).is_none() {
             drop_part(dest);
         }
         return Err(halt);
@@ -544,6 +592,53 @@ pub(crate) mod tests {
         let (r, _) = go(&url, &dest, &AtomicBool::new(false)).await;
         assert!(matches!(r, Err(Halt::Status(StatusCode::NOT_FOUND))));
         assert_eq!(asked.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Two builds of a model, one vision encoder: the second waits for the
+    /// first, and is stopped while it does.
+    #[tokio::test]
+    async fn one_place_is_fetched_to_by_one_at_a_time() {
+        let d = dir("place");
+        let dest = d.join("mmproj-F16.gguf");
+        let (go_on, stop) = (AtomicBool::new(false), AtomicBool::new(true));
+        let first = hold(&dest, &go_on).await.unwrap();
+        assert!(being_fetched(&dest) && being_fetched(&d.join(".").join("mmproj-F16.gguf")));
+        assert!(!being_fetched(&d.join("m.gguf")));
+        assert!(hold(&dest, &stop).await.is_none());
+        assert!(tokio::time::timeout(Duration::from_millis(400), hold(&dest, &go_on)).await.is_err(), "it waits");
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_secs(2), hold(&dest, &go_on)).await.unwrap();
+        assert!(second.is_some() && being_fetched(&dest));
+        drop(second);
+        assert!(!being_fetched(&dest));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A server that never says which file it sends: what came of one cannot
+    /// be gone on with, and is not left behind. And one that changes its mind
+    /// with every answer is not asked for ever.
+    #[tokio::test]
+    async fn what_cannot_be_gone_on_with_does_not_stay() {
+        let d = dir("nameless");
+        let dest = d.join("m.gguf");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m.gguf", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0u8; 2048]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5000\r\nconnection: close\r\n\r\nabc");
+        });
+        let (r, _) = go(&url, &dest, &AtomicBool::new(false)).await;
+        assert!(matches!(r, Err(Halt::Line { have: 0, .. })), "{r:?}");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+
+        let body = file(50_000);
+        let turn = |n: usize, e: &'static str| [Does::Changed(file(50_000 + n as u32), e), Does::Cut(1000)];
+        let does = [vec![Does::Cut(90_000)], (0..9).flat_map(|n| turn(n, ["\"a\"", "\"b\""][n % 2])).collect()].concat();
+        let (url, asked) = serve(body, does);
+        let _ = go(&url, &dest, &AtomicBool::new(false)).await;
+        assert!(asked.lock().unwrap().len() < 19);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

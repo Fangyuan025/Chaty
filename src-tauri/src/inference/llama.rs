@@ -41,17 +41,18 @@ use super::{ChatMessage, GenParams, GenRequest, GenStats, InferenceBackend, Mode
 // Result to catch, the window just vanishes. The guard turns that one-shot
 // death into a persistent CPU fallback: an `inflight` marker is written just
 // before the load and removed when load() returns (Ok or Err — a clean error
-// is not a crash); if the marker is still there at the NEXT startup, the
-// previous load killed the process, so GPU offload gets blocked for good
-// (GGML_VK_VISIBLE_DEVICES="" → the Vulkan backend registers zero devices)
-// and the UI is told to say so.
+// is not a crash); if the marker is still there afterwards, the load killed
+// the process, so fewer layers are offered until one survives. With none left
+// the GPU is not used at all (GGML_VK_VISIBLE_DEVICES="" → the Vulkan backend
+// registers zero devices), the UI says so, and it is tried again once the
+// driver or the app is another.
 
 const GPU_INFLIGHT: &str = "llama-load.inflight";
-/// Pre-2.1.3 marker: its mere existence meant "GPU off, forever". Still read so
-/// a machine carrying one is not left stranded, but never written again.
+/// Pre-2.1.3 marker: its mere existence meant "GPU off, forever". Taken for a
+/// cap of an older version, and never written again.
 const GPU_BLOCKED: &str = "llama-gpu-blocked";
-/// How many layers the engine may offload after a load killed the process.
-/// A number, not a tombstone.
+/// How many layers the engine may offload after a load killed the process, and
+/// on a second line what that was learned on (see `cap_ground`).
 const GPU_CAP: &str = "llama-gpu-cap";
 
 use crate::errlog::chaty_data_dir;
@@ -65,17 +66,23 @@ use crate::errlog::chaty_data_dir;
 // The production caller is inside `#[cfg(windows)]`; everywhere else this is
 // exercised only by its own test, which is the point of keeping it pure.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn gpu_guard_check(base: &Path) -> Option<i32> {
+fn gpu_guard_check(base: &Path, ground: impl Fn() -> String) -> Option<i32> {
     let inflight = base.join(GPU_INFLIGHT);
     let cap_file = base.join(GPU_CAP);
-    // The old tombstone: honour it as "CPU only" so an existing install keeps
-    // its protection, but let a successful load clear it like any other cap.
     let legacy = base.join(GPU_BLOCKED);
-    let mut cap = if legacy.exists() {
-        Some(0)
-    } else {
-        std::fs::read_to_string(&cap_file).ok().and_then(|t| t.trim().parse().ok())
+    // A cap learned with another driver or version says nothing of this one.
+    // With no layers left to offer, no load was ever on the GPU to clear it:
+    // it was the CPU from then on, the driver updated or not, where the
+    // message said that an update brings the GPU back.
+    let mut cap = match std::fs::read_to_string(&cap_file) {
+        Ok(t) if t.lines().nth(1) == Some(ground().as_str()) => cap_in(&t),
+        Ok(_) => {
+            let _ = std::fs::remove_file(&cap_file);
+            None
+        }
+        Err(_) => None,
     };
+    let _ = std::fs::remove_file(&legacy);
     if inflight.exists() {
         // The marker survived, so the process died inside a load. It carries
         // what that load was attempting; try half as much rather than giving
@@ -88,16 +95,27 @@ fn gpu_guard_check(base: &Path) -> Option<i32> {
             .unwrap_or(0);
         let next = backoff_layers(attempted.max(0));
         cap = Some(cap.map_or(next, |c: i32| c.min(next)));
-        let _ = std::fs::write(&cap_file, next.to_string());
-        let _ = std::fs::remove_file(&legacy);
+        let _ = std::fs::write(&cap_file, format!("{next}\n{}", ground()));
         let _ = std::fs::remove_file(&inflight);
     }
     cap
 }
 
+/// The number a cap file holds.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cap_in(text: &str) -> Option<i32> {
+    text.lines().next().and_then(|l| l.trim().parse().ok())
+}
+
+/// What a crash was learned on: the app's version and the drivers'.
+#[cfg(windows)]
+fn cap_ground() -> String {
+    format!("{} {}", env!("CARGO_PKG_VERSION"), crate::gpu::driver_versions()).trim().to_string()
+}
+
 /// Forget the cap — the machine is not the one that crashed any more. Called
-/// when a load succeeds with the GPU, and by the user from Settings.
-pub fn clear_gpu_cap() {
+/// when a load succeeds with the GPU.
+fn clear_gpu_cap() {
     let base = chaty_data_dir();
     let _ = std::fs::remove_file(base.join(GPU_CAP));
     let _ = std::fs::remove_file(base.join(GPU_BLOCKED));
@@ -158,12 +176,12 @@ pub fn apply_gpu_crash_guard() -> Option<i32> {
     {
         let base = chaty_data_dir();
         let crashed = base.join(GPU_INFLIGHT).exists();
-        let cap = gpu_guard_check(&base);
+        let cap = gpu_guard_check(&base, cap_ground);
         if crashed {
             crate::errlog::append_error(
                 "gpu-crash-guard",
                 &match cap {
-                    Some(0) => "previous model load crashed the process (likely GPU driver abort, issue #5 class); running CPU-only until a load succeeds or the cap is reset in Settings".to_string(),
+                    Some(0) => "previous model load crashed the process (likely GPU driver abort, issue #5 class); running CPU-only until the graphics driver or the app is updated".to_string(),
                     Some(n) => format!("previous model load crashed the process (likely GPU driver abort, issue #5 class); retrying with at most {n} GPU layers"),
                     None => "previous model load crashed the process".to_string(),
                 },
@@ -191,12 +209,7 @@ pub fn gpu_layer_cap() -> Option<i32> {
     #[cfg(windows)]
     {
         let base = chaty_data_dir();
-        if base.join(GPU_BLOCKED).exists() {
-            return Some(0);
-        }
-        return std::fs::read_to_string(base.join(GPU_CAP))
-            .ok()
-            .and_then(|t| t.trim().parse().ok());
+        return std::fs::read_to_string(base.join(GPU_CAP)).ok().and_then(|t| cap_in(&t));
     }
     #[cfg(not(windows))]
     None
@@ -2742,17 +2755,14 @@ fn speculate(
     // caller answers one by taking an ordinary step, which would decode
     // `token` a second time at a position the model already holds.
     let accepted = u16::try_from(ids.len() - 1).unwrap_or(u16::MAX);
-    match dec.spec_mut() {
-        // Telling the head what survived is bookkeeping for the NEXT round.
-        Some(spec) => {
-            if let Err(e) = spec.accept(accepted) {
-                dec.disable_head(&format!("accept refused: {e}"));
-            }
+    // Telling the head what survived is bookkeeping for the NEXT round. None
+    // there: it fell over while verifying (`decode` switches it off rather
+    // than failing a decode the model completed). It will not be asked again;
+    // this run still stands.
+    if let Some(spec) = dec.spec_mut() {
+        if let Err(e) = spec.accept(accepted) {
+            dec.disable_head(&format!("accept refused: {e}"));
         }
-        // The head fell over while verifying (`decode` switches it off rather
-        // than failing a decode the model completed). It will not be asked
-        // again; this run still stands.
-        None => {}
     }
     Ok(Some((ids, drafts.len())))
 }
@@ -4739,7 +4749,7 @@ fn steered_arch(path: &Path) -> Option<String> {
     let header = super::gguf::read_header_file(path, false, false).ok()?;
     let arch = header.arch?;
     let key = format!("{arch}.reasoning_effort.names");
-    header.keys.iter().any(|k| *k == key).then_some(arch)
+    header.keys.contains(&key).then_some(arch)
 }
 
 fn gguf_diagnosis<R: std::io::Read>(r: R) -> Option<String> {
@@ -6872,6 +6882,8 @@ mod tests {
     fn gpu_crash_guard_state_machine() {
         let base = std::env::temp_dir().join(format!("chaty-gpu-guard-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
+        let on = |ground: &'static str| move || ground.to_string();
+        let gpu_guard_check = |base: &Path| super::gpu_guard_check(base, on("2.4 gpu=1"));
         assert_eq!(gpu_guard_check(&base), None, "a clean dir caps nothing");
 
         // A load died attempting 40 layers. Offer half, not zero: the reporter
@@ -6893,21 +6905,34 @@ mod tests {
         // A cap never rises on its own — only a successful load clears it.
         std::fs::write(base.join(GPU_INFLIGHT), "999").unwrap();
         assert_eq!(gpu_guard_check(&base), Some(0), "a later crash cannot raise it");
+
+        // Another driver, or another version of the app: tried anew, and what
+        // is learned then is learned on that.
+        assert_eq!(super::gpu_guard_check(&base, on("2.4 gpu=2")), None, "the driver was updated");
+        assert_eq!(gpu_guard_check(&base), None, "and the cap is gone");
+        std::fs::write(base.join(GPU_INFLIGHT), "6").unwrap();
+        assert_eq!(super::gpu_guard_check(&base, on("2.4 gpu=2")), Some(0));
+        assert_eq!(super::gpu_guard_check(&base, on("2.4 gpu=2")), Some(0));
         std::fs::remove_dir_all(&base).ok();
     }
 
-    /// An install carrying the old tombstone keeps its protection, and can get
-    /// out of it — before this the file was written once and read forever.
+    /// What an older version left behind, the tombstone or a number with
+    /// nothing beside it, is let go of; a crash since then counts.
     #[test]
-    fn the_old_tombstone_is_honoured_and_escapable() {
+    fn a_cap_of_an_older_version_is_let_go_of() {
         let base = std::env::temp_dir().join(format!("chaty-gpu-legacy-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
+        let gpu_guard_check = |base: &Path| super::gpu_guard_check(base, || "2.4".to_string());
         std::fs::write(base.join(GPU_BLOCKED), "previous model load crashed\n").unwrap();
-        assert_eq!(gpu_guard_check(&base), Some(0), "an old block still means CPU-only");
-        // A crash on top of it replaces it with a real cap rather than stacking.
-        std::fs::write(base.join(GPU_INFLIGHT), "8").unwrap();
-        assert_eq!(gpu_guard_check(&base), Some(0));
-        assert!(!base.join(GPU_BLOCKED).exists(), "the tombstone is migrated away");
+        assert_eq!(gpu_guard_check(&base), None);
+        assert!(!base.join(GPU_BLOCKED).exists());
+        std::fs::write(base.join(GPU_CAP), "0").unwrap();
+        assert_eq!(gpu_guard_check(&base), None);
+        assert!(!base.join(GPU_CAP).exists());
+        std::fs::write(base.join(GPU_CAP), "0").unwrap();
+        std::fs::write(base.join(GPU_INFLIGHT), "40").unwrap();
+        assert_eq!(gpu_guard_check(&base), Some(20));
+        assert_eq!(gpu_guard_check(&base), Some(20));
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -10943,8 +10968,6 @@ mod point_stop_tests {
         kvkeep::Point { n, state: std::rc::Rc::new(Saved { model: Part::Mem(kvkeep::Pages::new(0).unwrap()), head: None }) }
     }
 
-    /// The opening is found by its words, whatever the template puts round
-    /// them, and ends a token short; never where they are not there, or few.
     /// A reply stopped before its first word leaves two questions in a row;
     /// Gemma 3's and Mistral's templates raise on that.
     #[test]
@@ -10967,6 +10990,8 @@ mod point_stop_tests {
         assert!(joined_users(&asked[1..]).is_none());
     }
 
+    /// The opening is found by its words, whatever the template puts round
+    /// them, and ends a token short; never where they are not there, or few.
     #[test]
     fn the_opening_ends_where_its_words_do() {
         let words: String = (0..400).map(|i| format!("word{i} ")).collect();

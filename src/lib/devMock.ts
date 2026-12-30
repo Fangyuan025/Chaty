@@ -1874,7 +1874,8 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "download_model":
     case "download_mlx_repo": {
       const ch = args?.onProgress as { onmessage?: (ev: unknown) => void } | undefined;
-      const key = String(args?.filename ?? String(args?.repo ?? "").split("/").pop() ?? "");
+      const name = String(args?.filename ?? String(args?.repo ?? "").split("/").pop() ?? "");
+      const key = String(args?.key ?? name);
       const total = 2_400_000_000;
       MOCK_DL_CANCEL.delete(key);
       return (async () => {
@@ -1886,7 +1887,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
           }
           ch?.onmessage?.({ type: "progress", downloaded: Math.round((total * i) / 70), total });
         }
-        const path = `/Users/demo/Models/${key}`;
+        const path = `/Users/demo/Models/${name}`;
         ch?.onmessage?.({ type: "done", path });
         return cmd === "download_mlx_repo" ? path : null;
       })();
@@ -1974,10 +1975,6 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
         readme: DEMO_README === "rich" ? RICH_README : '<p align="center"> <img src="assets/banner.png" alt="banner" width="100%"/> </p>\n\n# Gemma 4 12B QAT\n\n<b>V2.0 is available</b> — Gemma 4 12B QAT is the <em>Quantization-Aware Training</em> version of Gemma 4 12B. It aims to keep quality close to bfloat16 while using much less memory.\n\n- Text and image input\n- 128K context\n\n<details><summary>Benchmarks</summary>MMLU 78.3 · GSM8K 91.2</details>\n\n![chart](./assets/chart.png)',
         totalRamMb: 49152,
       };
-    case "list_hf_ggufs":
-      throw "该仓库没有 .gguf 文件";
-    case "list_hf_mlx":
-      return { name: "Qwen3-4B-4bit-MLX", files: 9, totalSize: 2306867200 };
 
     default:
       console.warn(`[devMock] unhandled command: ${cmd}`, args);

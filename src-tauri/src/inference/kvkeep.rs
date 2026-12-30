@@ -779,11 +779,6 @@ impl<T: Copy + PartialEq, S: StateBytes> Keep<T, S> {
         }
     }
 
-    /// Everything set aside goes (memory is short).
-    pub fn clear_aside(&mut self) {
-        self.aside.clear();
-    }
-
     /// The conversations and Code sessions `tags` names were deleted: what is
     /// kept of them goes, in memory and on disk, and the cache, if it holds
     /// one of them, is not kept past it. How many went.

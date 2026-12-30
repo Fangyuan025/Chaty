@@ -176,7 +176,7 @@ pub(crate) fn parse_key(spec: &str) -> Option<KeyStroke> {
             let code = if c.is_ascii_digit() {
                 format!("Digit{upper}")
             } else {
-                format!("KeyX").replace('X', &upper.to_string())
+                "KeyX".to_string().replace('X', &upper.to_string())
             };
             // A letter pressed WITH ctrl/cmd/alt is a command, not typing: no
             // text, or the page gets the character too. Shift alone still types.
@@ -1072,7 +1072,7 @@ impl BrowserSession {
             let mut lines = c.lines();
             let port = lines.next()?.trim().parse::<u16>().ok()?;
             let path = lines.next()?.trim().to_string();
-            connect(&format!("ws://127.0.0.1:{port}{path}")).ok().map(|(ws, _)| ws)
+            connect(format!("ws://127.0.0.1:{port}{path}")).ok().map(|(ws, _)| ws)
         });
         // Chrome only writes DevToolsActivePort AFTER init; a stale one from a
         // previous run of a persistent profile would be read as the wrong port.
@@ -1189,7 +1189,7 @@ impl BrowserSession {
             if let Some(mut c) = child {
                 let _ = c.kill();
             }
-            return Err(trf!("CDP 会话附加失败", "failed to attach CDP session").into());
+            return Err(trf!("CDP 会话附加失败", "failed to attach CDP session"));
         }
 
         let mut s = BrowserSession {
@@ -1303,7 +1303,7 @@ impl BrowserSession {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if Instant::now() > deadline {
-                return Err(trf!("CDP 响应超时", "CDP response timed out").into());
+                return Err(trf!("CDP 响应超时", "CDP response timed out"));
             }
             let frame = match self.ws.read() {
                 Ok(Message::Text(t)) => t.to_string(),
@@ -1311,7 +1311,7 @@ impl BrowserSession {
                 Ok(Message::Close(_)) => return Err(trf!("CDP 连接已关闭", "the CDP connection closed")),
                 Ok(Message::Frame(_)) => continue,
                 Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    return Err(trf!("CDP 读取超时", "CDP read timed out").into());
+                    return Err(trf!("CDP 读取超时", "CDP read timed out"));
                 }
                 Err(e) => return Err(trf!("CDP 读取失败:{e}", "CDP read failed: {e}")),
             };
@@ -2013,16 +2013,6 @@ impl BrowserSession {
         let _ = self.eval(SETTLE_INSTALL_JS);
     }
 
-    /// Wait for the page to finish reacting to the action we just performed,
-    /// in two phases:
-    ///   1. up to `work_ms`, wait for work to START — an in-flight fetch/XHR or
-    ///      a DOM change past the baseline. A submit whose confirmation arrives
-    ///      a second later (network round-trip, or a plain `setTimeout` render
-    ///      with no request at all) is caught here; a genuinely dead click pays
-    ///      this wait once and reports "nothing happened".
-    ///   2. then wait for quiet — no requests in flight and no change for
-    ///      `quiet_ms` — capped by `max_ms` overall.
-    /// Returns whether any work was observed.
     /// Wait for the page to finish reacting — without waiting on a page that
     /// is merely alive.
     ///
@@ -2038,6 +2028,7 @@ impl BrowserSession {
     /// the wire. Returning early on a page that is still working is not the
     /// hazard it sounds like: the caller re-reads the page, and the repeat
     /// gate above tolerates a single unchanged result for exactly this reason.
+    /// Returns whether any work was observed.
     fn wait_settled(&mut self, max_ms: u64, _quiet_ms: u64) -> bool {
         // Each poll costs an eval round trip of its own — on the order of a
         // hundred milliseconds — so a budget counted in accumulated SLEEP runs

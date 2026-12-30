@@ -28,7 +28,7 @@ export interface DlTask {
   /** The connection is gone, and is being tried again. */
   waiting?: boolean;
   error?: string;
-  /** The file in flight: what a cancel names to the backend. */
+  /** What a cancel names the file in flight to the backend by. */
   key: string | null;
   /** The model's file or folder, once it is in. */
   path?: string;
@@ -77,9 +77,12 @@ export function dlBegin(t: Pick<DlTask, "id" | "name" | "variant" | "repo" | "to
   return true;
 }
 
-/** The file now in flight (what a cancel stops). */
-export function dlFile(id: string, key: string) {
-  patch(id, { key, files: [...new Set([...(dlGet(id)?.files ?? []), key])] });
+/** The file now in flight, and the key a cancel stops it by, which is its own:
+ *  two models can each have an `mmproj-F16.gguf` on the way. */
+export function dlFile(id: string, file: string): string {
+  const key = `${id}/${file}`;
+  patch(id, { key, files: [...new Set([...(dlGet(id)?.files ?? []), file])] });
+  return key;
 }
 
 export function dlProgress(id: string, done: number, total?: number) {

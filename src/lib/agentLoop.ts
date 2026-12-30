@@ -4421,7 +4421,6 @@ export async function runAgentTurn(
   // reach the identical-call breaker, so they are counted here: Qwen3.5 9B,
   // planning, tried edit_file fourteen times running to the step limit.
   let blockedCount = 0;
-  /** Answer a stopped call; true when the turn should pause instead. */
   /** The user's own "不用改" / "no change needed", which holds for the turn. */
   const noChange = noChangeAsked(opts.asked ?? userInput);
   const stopped = (name: string): Blocked | null =>
@@ -4430,6 +4429,7 @@ export async function runAgentTurn(
     why === "said"
       ? lang === "zh" ? `你说了「${noChange}」:未执行` : `you said "${noChange}": not run`
       : lang === "zh" ? "计划模式:未执行" : "plan mode: not run";
+  /** Answer a stopped call; true when the turn should pause instead. */
   const sendBlockedBack = (name: string, why: Blocked, call: ToolCall): boolean => {
     blockedCount++;
     if (blockedCount >= BLOCKED_PAUSE) {

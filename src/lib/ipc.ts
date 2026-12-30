@@ -1176,10 +1176,6 @@ export async function agentBgKill(id: number): Promise<string> {
 export async function agentBgReap(): Promise<AgentBgInfo[]> {
   return invoke<AgentBgInfo[]>("agent_bg_reap");
 }
-/** All currently running background commands (UI indicator). */
-export async function agentBgList(): Promise<AgentBgInfo[]> {
-  return invoke<AgentBgInfo[]>("agent_bg_list");
-}
 /** Every background command the tasks panel shows: running first, then finished. */
 export async function agentBgAll(): Promise<AgentBgInfo[]> {
   return invoke<AgentBgInfo[]>("agent_bg_all");
@@ -1544,12 +1540,6 @@ export interface ModelEntry {
   missing?: string[];
 }
 
-export interface HfFile {
-  name: string;
-  size: number;
-  url: string;
-}
-
 // ---- HuggingFace endpoint (Settings → Model) ----
 // The official host, or a path-compatible mirror like https://hf-mirror.com
 // for networks where huggingface.co is unreachable. App.tsx mirrors the
@@ -1568,11 +1558,6 @@ export function setHfEndpoint(url: string | undefined | null): void {
 /** The active HF base URL (no trailing slash). */
 export function hfBase(): string {
   return hfEndpoint;
-}
-
-/** List `.gguf` files in a HuggingFace repo (`owner/name` or a full URL). */
-export async function listHfGgufs(repo: string): Promise<HfFile[]> {
-  return await invoke<HfFile[]>("list_hf_ggufs", { repo, endpoint: hfEndpoint });
 }
 
 export type DownloadProgress =
@@ -1596,6 +1581,8 @@ export async function downloadModel(
   /** The files this one belongs with and their size in all: room for them is
    *  looked for before the first. */
   group?: { files: string[]; bytes: number },
+  /** What `cancelDownload` calls it, where the file's name is not enough. */
+  key: string = filename,
 ): Promise<void> {
   await asJob(async (job) => {
     await invoke("download_model", {
@@ -1604,6 +1591,7 @@ export async function downloadModel(
       subdir: subdir ?? null,
       dir: dir ?? null,
       group: group ?? null,
+      key,
       onProgress: downloadChannel(job, onProgress),
     });
   });
@@ -1722,47 +1710,24 @@ export function hfResolveUrl(repo: string, path: string): string {
   return `${hfEndpoint}/${repo}/resolve/main/${path}?download=true`;
 }
 
-export interface MlxRepoInfo {
-  /** Suggested model folder name (the repo's name segment). */
-  name: string;
-  files: number;
-  totalSize: number;
-}
-
-/** Probe a HuggingFace repo as an MLX folder model (config.json + safetensors). */
-export async function listHfMlx(repo: string): Promise<MlxRepoInfo> {
-  return await invoke<MlxRepoInfo>("list_hf_mlx", { repo, endpoint: hfEndpoint });
-}
-
 /**
  * Download a whole MLX repo into `models/<Name>/` with aggregate progress.
- * Cancel with `cancelDownload(info.name)` (the folder name is the key).
+ * Cancel with `cancelDownload(key)`.
  * Resolves to the model folder path.
  */
 export async function downloadMlxRepo(
   repo: string,
   onProgress: (p: DownloadProgress) => void,
+  key: string,
 ): Promise<string> {
   return asJob(async (job) =>
     invoke<string>("download_mlx_repo", {
       repo,
       endpoint: hfEndpoint,
+      key,
       onProgress: downloadChannel(job, onProgress),
     }),
   );
-}
-
-/** True when an HF GGUF filename is a vision encoder (mmproj), not a chat model. */
-export function isMmprojFile(name: string): boolean {
-  return /mmproj/i.test(name);
-}
-
-/** Best mmproj companion in a repo's GGUF list: F16 > BF16 > Q8 > rest, then smallest. */
-export function pickMmproj(files: HfFile[]): HfFile | null {
-  const projs = files.filter((f) => isMmprojFile(f.name));
-  if (projs.length === 0) return null;
-  const score = (n: string) => (/f16/i.test(n) && !/bf16/i.test(n) ? 0 : /bf16/i.test(n) ? 1 : /q8/i.test(n) ? 2 : 3);
-  return [...projs].sort((a, b) => score(a.name) - score(b.name) || a.size - b.size)[0];
 }
 
 /** Folder name for the vision-model layout ("owner/Name-GGUF" → "Name"). */
@@ -1772,9 +1737,10 @@ export function modelFolderFor(repo: string): string {
   return clean || "model";
 }
 
-/** Ask an in-flight `downloadModel(…, filename)` to stop (partial file removed). */
-export async function cancelDownload(filename: string): Promise<void> {
-  await invoke("cancel_download", { key: filename });
+/** Ask an in-flight `downloadModel` or `downloadMlxRepo` to stop (partial file
+ *  removed), by the key it was given — a file's name where none was. */
+export async function cancelDownload(key: string): Promise<void> {
+  await invoke("cancel_download", { key });
 }
 
 /** Take away what a download stopped or put away had brought into `folder`:
@@ -2158,10 +2124,6 @@ export async function webResearch(query: string): Promise<WebResearch> {
   return await invoke<WebResearch>("web_research", { query });
 }
 
-export async function fetchUrl(url: string): Promise<PageContent> {
-  return await invoke<PageContent>("fetch_url", { url });
-}
-
 // ---- extended web tools (coding agent) ----
 
 export interface SiteResult {
@@ -2527,16 +2489,6 @@ export async function saveFileCopy(src: string, suggestedName: string): Promise<
   if (!dest) return null;
   await saveFile(src, dest);
   return dest;
-}
-
-/** One-shot vision analysis: run the loaded vision model on image paths + a
- *  prompt, return its full text answer. Throws if no vision model is loaded. */
-export async function visionQuery(
-  images: string[],
-  prompt: string,
-  maxTokens?: number,
-): Promise<string> {
-  return await invoke<string>("vision_query", { images, prompt, maxTokens: maxTokens ?? null });
 }
 
 /** File extensions the vision pipeline accepts as direct image input. */

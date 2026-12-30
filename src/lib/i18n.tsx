@@ -1619,8 +1619,8 @@ export const T = {
     en: "This model folder is missing its image-processor configuration (preprocessor_config.json), so vision is disabled and the model was loaded text-only. Restore that file from the official model repo and reload to re-enable vision.", pt: "Falta a configuração do processador de imagem (preprocessor_config.json) nesta pasta de modelo, então a visão está desativada e o modelo foi carregado apenas com texto. Restaure esse arquivo do repositório oficial e recarregue para reativar a visão."
   },
   gpuCrashCpu: {
-    zh: "上次加载模型时 GPU 驱动导致程序崩溃，本次已改用 CPU 运行（速度较慢但稳定）。更新显卡驱动后可尝试恢复 GPU。",
-    en: "The GPU driver crashed the app during the last model load — running on CPU this time (slower but stable). Update your GPU driver to try GPU again.", pt: "O driver da GPU travou a aplicação durante o carregamento do modelo — caindo para CPU desta vez (mais lento, mas estável). Atualize o driver da placa de vídeo para tentar GPU novamente."
+    zh: "上次加载模型时 GPU 驱动导致程序崩溃，本次已改用 CPU 运行（速度较慢但稳定）。更新显卡驱动或 Chaty 后会自动再试 GPU。",
+    en: "The GPU driver crashed the app during the last model load — running on CPU this time (slower but stable). The GPU is tried again once its driver, or Chaty, is updated.", pt: "O driver da GPU travou a aplicação durante o carregamento do modelo — caindo para CPU desta vez (mais lento, mas estável). A GPU volta a ser tentada quando o driver dela, ou o Chaty, for atualizado."
   },
   gpuCrashCapped: {
     zh: "上次加载模型时 GPU 驱动导致程序崩溃，本次已降低 GPU 层数（{a}/{b} 层）以求稳妥，速度会慢一些。下一次成功加载后会自动恢复满配；若反复崩溃请更新显卡驱动。",

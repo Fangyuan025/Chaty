@@ -39,8 +39,9 @@ pub fn clear_cancel(key: &str) {
     }
 }
 
-/// Ask an in-flight download to stop. `key` is the filename passed to
-/// `download_model`, or `"rag-embed"` for the knowledge-base model.
+/// Ask an in-flight download to stop. `key` is the one passed to
+/// `download_model` or `download_mlx_repo` — the file's or folder's name where
+/// none was — or `"rag-embed"` for the knowledge-base model.
 #[tauri::command]
 pub fn cancel_download(key: String) {
     if let Some(map) = CANCELS.lock().unwrap().as_ref() {
@@ -81,15 +82,7 @@ pub(crate) async fn download_mlx_repo_into(
     endpoint: Option<String>,
     on_progress: Channel<DownloadProgress>,
 ) -> Result<String, String> {
-    download_mlx_repo_inner(&crate::errlog::chaty_data_dir(), models, repo, endpoint, on_progress).await
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct HfFile {
-    pub name: String,
-    pub size: u64,
-    pub url: String,
+    download_mlx_repo_inner(&crate::errlog::chaty_data_dir(), models, repo, endpoint, None, on_progress).await
 }
 
 #[derive(Serialize, Clone)]
@@ -353,29 +346,6 @@ async fn repo_files(repo: &str, base: &str) -> Result<Vec<(String, u64, String)>
             }
         }
     }
-    Ok(out)
-}
-
-/// List the `.gguf` files in a HuggingFace model repo (recursively), newest API.
-#[tauri::command]
-pub async fn list_hf_ggufs(repo: String, endpoint: Option<String>) -> Result<Vec<HfFile>, String> {
-    let base = hf_base(endpoint.as_deref());
-    let repo = normalize_repo(&repo);
-    if repo.is_empty() || !repo.contains('/') {
-        return Err(trf!("请输入有效的 Hugging Face 仓库(owner/name)", "enter a valid Hugging Face repo (owner/name)"));
-    }
-    let mut out = Vec::new();
-    for (path, size) in repo_tree(&repo, &base).await? {
-        if path.to_lowercase().ends_with(".gguf") {
-            let url = format!("{base}/{repo}/resolve/main/{path}?download=true");
-            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-            out.push(HfFile { name, size, url });
-        }
-    }
-    if out.is_empty() {
-        return Err(trf!("该仓库没有 .gguf 文件:{repo}", "this repo has no .gguf file: {repo}"));
-    }
-    out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 
@@ -1333,7 +1303,6 @@ fn shelf_put(path: &std::path::Path, key: &str, hits: &[HfModelHit]) {
     }
 }
 
-/// Everything the store's detail pane needs for one repo, quant-level.
 /// The family of a diffusion GGUF on Hugging Face, from its header — the
 /// first megabytes of the file, read again with more until its tensor table
 /// is in — and whether it carries its own VAE. None when it cannot be read
@@ -1383,6 +1352,7 @@ async fn remote_image_family(
     }
 }
 
+/// Everything the store's detail pane needs for one repo, quant-level.
 #[tauri::command]
 pub async fn hf_model_detail(
     repo: String,
@@ -1638,47 +1608,22 @@ fn mlx_repo_check(files: &[(String, u64)]) -> Result<(), String> {
     }
 }
 
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct MlxRepoInfo {
-    /// Suggested model folder name (the repo's name segment).
-    pub name: String,
-    pub files: u32,
-    pub total_size: u64,
-}
-
-/// Probe a HuggingFace repo as an MLX folder model (config.json +
-/// safetensors). Used by the downloader UI when a repo has no GGUFs.
-#[tauri::command]
-pub async fn list_hf_mlx(repo: String, endpoint: Option<String>) -> Result<MlxRepoInfo, String> {
-    let base = hf_base(endpoint.as_deref());
-    let repo = normalize_repo(&repo);
-    if repo.is_empty() || !repo.contains('/') {
-        return Err(trf!("请输入有效的 Hugging Face 仓库(owner/name)", "enter a valid Hugging Face repo (owner/name)"));
-    }
-    let files = mlx_files(&repo_tree(&repo, &base).await?);
-    mlx_repo_check(&files)?;
-    Ok(MlxRepoInfo {
-        name: repo.rsplit('/').next().unwrap_or(&repo).to_string(),
-        files: files.len() as u32,
-        total_size: files.iter().map(|(_, s)| *s).sum(),
-    })
-}
-
 /// Download a whole MLX repo into `models/<Name>/` with aggregate progress.
-/// Cancel key = the folder name. It comes together in a folder of its own and
-/// takes its place once whole, so a half-downloaded model never shows up in
-/// the picker, and one downloaded anew can be used until then.
+/// Cancel key = `key`, or the folder name without one. It comes together in a
+/// folder of its own and takes its place once whole, so a half-downloaded
+/// model never shows up in the picker, and one downloaded anew can be used
+/// until then.
 #[tauri::command]
 pub async fn download_mlx_repo(
     app: tauri::AppHandle,
     repo: String,
     endpoint: Option<String>,
+    key: Option<String>,
     on_progress: Channel<DownloadProgress>,
 ) -> Result<String, String> {
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let models = crate::commands::models_download_dir(&app)?;
-    download_mlx_repo_inner(&root, &models, repo, endpoint, on_progress).await
+    download_mlx_repo_inner(&root, &models, repo, endpoint, key, on_progress).await
 }
 
 /// Where model folders come together, inside the models folder.
@@ -1712,6 +1657,7 @@ async fn download_mlx_repo_inner(
     models_dir: &std::path::Path,
     repo: String,
     endpoint: Option<String>,
+    key: Option<String>,
     on_progress: Channel<DownloadProgress>,
 ) -> Result<String, String> {
     let base = hf_base(endpoint.as_deref());
@@ -1729,11 +1675,18 @@ async fn download_mlx_repo_inner(
     let name = folder_name(repo.rsplit('/').next().unwrap_or(&repo));
     let dir = models_dir.join(&name);
     let staged = models_dir.join(STAGED).join(&name);
-    std::fs::create_dir_all(&staged).map_err(crate::agent::io_said)?;
+    std::fs::create_dir_all(models_dir.join(STAGED)).map_err(crate::agent::io_said)?;
 
-    let cancel = register_cancel(&name);
+    let key = key.unwrap_or_else(|| name.clone());
+    let cancel = register_cancel(&key);
     let mut fresh = true;
+    // Two repos of one name, from two makers, come together in one folder.
+    let place = crate::fetch::hold(&staged, &cancel).await;
     let result = async {
+        if place.is_none() {
+            return Err(CANCELLED.into());
+        }
+        std::fs::create_dir_all(&staged).map_err(crate::agent::io_said)?;
         let client = crate::http::download_client(UA)?;
         let id_of: HashMap<&str, &str> = tree.iter().map(|(p, _, id)| (p.as_str(), id.as_str())).collect();
         let total: u64 = files.iter().map(|(_, s)| *s).sum();
@@ -1809,7 +1762,7 @@ async fn download_mlx_repo_inner(
         Ok::<String, String>(dir.to_string_lossy().to_string())
     }
     .await;
-    clear_cancel(&name);
+    clear_cancel(&key);
 
     match &result {
         Ok(path) => {
@@ -1817,7 +1770,7 @@ async fn download_mlx_repo_inner(
         }
         Err(e) => {
             // Stopped, it goes; failed, it stays for the next time.
-            if e == CANCELLED {
+            if e == CANCELLED && place.is_some() {
                 let _ = std::fs::remove_dir_all(&staged);
             }
             let _ = on_progress.send(DownloadProgress::Error { message: e.clone() });
@@ -1838,8 +1791,8 @@ pub fn discard_download(app: tauri::AppHandle, folder: String, files: Vec<String
         return Ok(());
     }
     let models = crate::commands::models_download_dir(&app)?;
-    let busy = |key: &str| CANCELS.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(key));
     let dir = models.join(&name);
+    let busy = |f: &String| crate::fetch::being_fetched(&dir.join(f));
     for f in files.iter().map(|f| folder_name(f)).filter(|f| !busy(f)) {
         crate::fetch::drop_part(&dir.join(f));
     }
@@ -1848,8 +1801,9 @@ pub fn discard_download(app: tauri::AppHandle, folder: String, files: Vec<String
     }
     // The folder too, if that leaves nothing in it.
     let _ = std::fs::remove_dir(&dir);
-    if !busy(&name) {
-        let _ = std::fs::remove_dir_all(models.join(STAGED).join(&name));
+    let staged = models.join(STAGED).join(&name);
+    if !crate::fetch::being_fetched(&staged) {
+        let _ = std::fs::remove_dir_all(staged);
         let _ = std::fs::remove_dir(models.join(STAGED));
     }
     Ok(())
@@ -1948,6 +1902,9 @@ pub async fn download_model(
     // encoder — and how much they are in all: room for all of them is looked
     // for before the first.
     group: Option<Group>,
+    // What `cancel_download` calls it: two models fetched at once can each have
+    // an `mmproj-F16.gguf` on the way, and stopping one stopped the other.
+    key: Option<String>,
     on_progress: Channel<DownloadProgress>,
 ) -> Result<(), String> {
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -1962,18 +1919,19 @@ pub async fn download_model(
                 .iter()
                 .any(|r| r.canonicalize().is_ok_and(|rc| canon.starts_with(&rc)));
             if !inside {
-                return Err(trf!("目标文件夹不在模型文件夹内", "folder is outside the models folder").into());
+                return Err(trf!("目标文件夹不在模型文件夹内", "folder is outside the models folder"));
             }
             // A subfolder of it — where a music package keeps its configs.
             (canon, subdir)
         }
         None => (crate::commands::models_download_dir(&app)?, subdir),
     };
-    let cancel = register_cancel(&filename);
+    let key = key.unwrap_or_else(|| filename.clone());
+    let cancel = register_cancel(&key);
     let result =
         download_inner(&root, &models, &url, &filename, subdir.as_deref(), group.as_ref(), &on_progress, &cancel)
             .await;
-    clear_cancel(&filename);
+    clear_cancel(&key);
     if let Err(ref e) = result {
         let _ = on_progress.send(DownloadProgress::Error { message: e.clone() });
     }
@@ -2011,9 +1969,10 @@ async fn download_inner(
         || lower.ends_with(".json")
         || lower.ends_with(".tiktoken"))
     {
-        return Err(trf!("只能下载模型文件和它的配置", "only model files and their configs: .gguf / .safetensors / .json / .tiktoken").into());
+        return Err(trf!("只能下载模型文件和它的配置", "only model files and their configs: .gguf / .safetensors / .json / .tiktoken"));
     }
     let dest = dir.join(&safe);
+    let Some(_place) = crate::fetch::hold(&dest, cancel).await else { return Err(CANCELLED.into()) };
     let fresh = !dest.exists();
     let done = |path: &std::path::Path| {
         let _ = on_progress.send(DownloadProgress::Done { path: path.to_string_lossy().to_string(), fresh });
@@ -2955,6 +2914,15 @@ mod tests {
                     continue;
                 }
                 let Some((name, body)) = files.iter().find(|(p, _)| path.contains(&format!("/main/{p}?"))) else { continue };
+                // Asked what the file is, as the Hub answers that.
+                if head.starts_with("HEAD ") {
+                    use sha2::Digest;
+                    let sha = sha2::Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect::<String>();
+                    let _ = s.write_all(
+                        format!("HTTP/1.1 302 Found\r\nx-linked-etag: \"{sha}\"\r\nx-linked-size: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes(),
+                    );
+                    continue;
+                }
                 seen.lock().unwrap().push(format!("{name}@{from}"));
                 let span = if from > 0 { format!("content-range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()) } else { String::new() };
                 let status = if from > 0 { "206 Partial Content" } else { "200 OK" };
@@ -2970,6 +2938,31 @@ mod tests {
             }
         });
         (base, asked)
+    }
+
+    /// Two builds of one vision model, downloaded at once: their encoder is
+    /// one file, asked for once, and whole.
+    #[tokio::test]
+    async fn two_builds_share_the_encoder_they_both_need() {
+        let root = fresh_root("one-encoder");
+        let models = root.join("models");
+        let body: Vec<u8> = (0..900_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let (base, asked) = serve_repo(vec![("mmproj-F16.gguf", body.clone())], None);
+        let url = format!("{base}/me/V-GGUF/resolve/main/mmproj-F16.gguf?download=true");
+        let ((one, _), (two, _)) = (test_channel(), test_channel());
+        let go = AtomicBool::new(false);
+        let get = |ch| {
+            let (root, models, url, go) = (&root, &models, &url, &go);
+            async move { download_inner(root, models, url, "mmproj-F16.gguf", Some("V"), None, &ch, go).await }
+        };
+        let (a, b) = tokio::join!(get(one), get(two));
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(std::fs::read(models.join("V/mmproj-F16.gguf")).unwrap(), body);
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked, ["mmproj-F16.gguf@0"]);
+        assert_eq!(std::fs::read_dir(models.join("V")).unwrap().count(), 1);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
@@ -2993,7 +2986,7 @@ mod tests {
 
         let (base, _) = serve_repo(files(), Some("model-00002-of-00002.safetensors"));
         let (ch, events) = test_channel();
-        let err = download_mlx_repo_inner(&root, &models, "me/Tiny-4bit".into(), Some(base), ch).await.unwrap_err();
+        let err = download_mlx_repo_inner(&root, &models, "me/Tiny-4bit".into(), Some(base), None, ch).await.unwrap_err();
         assert!(err.contains("还在") || err.contains("is kept"), "{err}");
         assert!(events.lock().unwrap().iter().any(|e| e.contains("waiting")));
         assert_eq!(std::fs::read_to_string(dir.join("config.json")).unwrap(), "old");
@@ -3002,7 +2995,7 @@ mod tests {
 
         let (base, asked) = serve_repo(files(), None);
         let (ch, events) = test_channel();
-        let got = download_mlx_repo_inner(&root, &models, "me/Tiny-4bit".into(), Some(base), ch).await.unwrap();
+        let got = download_mlx_repo_inner(&root, &models, "me/Tiny-4bit".into(), Some(base), None, ch).await.unwrap();
         assert_eq!(got, dir.to_string_lossy());
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 1, "only the shard it broke off in: {asked:?}");
@@ -3155,7 +3148,7 @@ mod tests {
     async fn download_e2e_mlx_repo_mixed_paths() {
         let root = fresh_root("e2e-mlx");
         let (ch, events) = test_channel();
-        let dir = download_mlx_repo_inner(&root, &root.join("models"), "mlx-community/SmolLM-135M-Instruct-4bit".into(), None, ch)
+        let dir = download_mlx_repo_inner(&root, &root.join("models"), "mlx-community/SmolLM-135M-Instruct-4bit".into(), None, None, ch)
             .await
             .unwrap();
         let dir = std::path::PathBuf::from(dir);

@@ -66,12 +66,12 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
   };
   try {
     if (d.format === "mlx") {
-      dlFile(id, name);
+      const key = dlFile(id, name);
       const folder = await downloadMlxRepo(d.id, (p) => {
         if (p.type === "progress") tick(p.downloaded);
         else if (p.type === "waiting") dlWaiting(id);
         else if (p.type === "error") onError(p.message);
-      });
+      }, key);
       dlDone(id, folder);
       return;
     }
@@ -85,7 +85,7 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
     for (const path of files) {
       stopIfAsked();
       const file = path.split("/").pop() ?? path;
-      dlFile(id, file);
+      const key = dlFile(id, file);
       let thisFile = 0;
       await downloadModel(
         hfResolveUrl(repo, path),
@@ -105,6 +105,7 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
         subdir,
         undefined,
         group,
+        key,
       );
       doneBase += thisFile;
     }
@@ -137,7 +138,7 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
       for (const c of todo) {
         stopIfAsked();
         const file = c.file.split("/").pop() ?? c.file;
-        dlFile(id, file);
+        const key = dlFile(id, file);
         let thisFile = 0;
         await downloadModel(
           hfResolveUrl(c.repo, c.file),
@@ -151,6 +152,8 @@ export async function runStoreDownload(d: HfModelDetail, qi: number): Promise<vo
           },
           undefined,
           dir,
+          undefined,
+          key,
         );
         doneBase += thisFile;
       }

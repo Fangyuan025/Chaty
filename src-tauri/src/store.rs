@@ -1206,7 +1206,7 @@ fn session_turns(data: &str, want: Option<usize>, text_cap: usize) -> (usize, Ve
                         args: step_args(step),
                         status: step["status"].as_str().unwrap_or("done").to_string(),
                         result_chars: step["result"].as_str().map(|r| r.chars().count()).unwrap_or(0),
-                        said: step["said"].as_str().filter(|s| !s.trim().is_empty()).map(|s| capped(s)),
+                        said: step["said"].as_str().filter(|s| !s.trim().is_empty()).map(&capped),
                     })
                     .collect()
             })

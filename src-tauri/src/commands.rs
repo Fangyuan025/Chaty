@@ -739,22 +739,6 @@ pub fn note_frontend_ready() {
     }
 }
 
-/// How many GPU layers the engine is currently allowed after a crash, if any.
-/// `Some(0)` means CPU-only; `None` means no cap at all.
-#[tauri::command]
-pub fn get_gpu_layer_cap() -> Option<i32> {
-    crate::inference::llama::gpu_layer_cap()
-}
-
-/// Forget that cap. Offered in Settings because the machine that crashed is not
-/// necessarily the machine you have now — a driver update, a closed game, or a
-/// smaller model all make the GPU worth another try, and before this the only
-/// way back was deleting a file by hand.
-#[tauri::command]
-pub fn reset_gpu_layer_cap() {
-    crate::inference::llama::clear_gpu_cap();
-}
-
 /// Write `content` to `path` (used by conversation export after a save dialog).
 #[tauri::command(async)]
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
@@ -1049,8 +1033,8 @@ fn prompt_models_migration(app: &tauri::AppHandle, n: usize) {
         .message(msg)
         .title(title.clone())
         .buttons(MessageDialogButtons::OkCancelCustom(
-            trf!("立即整理", "Organize").into(),
-            trf!("以后再说", "Later").into(),
+            trf!("立即整理", "Organize"),
+            trf!("以后再说", "Later"),
         ))
         .show(move |organize| {
             if !organize {
@@ -1959,7 +1943,7 @@ pub async fn delete_model_file(
     if target.is_dir() {
         if !crate::inference::mlx::is_mlx_dir(&target) && !crate::imagegen::probe::is_mlx_image_dir(&target) {
             return Err(
-                trf!("只能删除模型文件夹", "only model folders can be deleted this way").into()
+                trf!("只能删除模型文件夹", "only model folders can be deleted this way")
             );
         }
         let canon = target
@@ -1970,8 +1954,7 @@ pub async fn delete_model_file(
             .any(|d| d.canonicalize().is_ok_and(|dc| canon.starts_with(&dc)));
         if !in_models {
             return Err(
-                trf!("该文件夹不在模型文件夹内，已拒绝删除", "folder is outside the models folder; refusing to delete")
-                    .into(),
+                trf!("该文件夹不在模型文件夹内，已拒绝删除", "folder is outside the models folder; refusing to delete"),
             );
         }
         if let Some(m) = state.model.read().await.as_ref() {
@@ -1980,8 +1963,7 @@ pub async fn delete_model_file(
                 .unwrap_or_else(|_| PathBuf::from(&m.path));
             if loaded == canon {
                 return Err(
-                    trf!("无法删除正在使用的模型，请先卸载", "can't delete the model in use — eject it first")
-                        .into(),
+                    trf!("无法删除正在使用的模型，请先卸载", "can't delete the model in use — eject it first"),
                 );
             }
         }
@@ -1993,7 +1975,7 @@ pub async fn delete_model_file(
         .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
         && !crate::imagegen::probe::is_image_model(&target)
     {
-        return Err(trf!("只能删除 .gguf 模型文件", "only .gguf model files can be deleted").into());
+        return Err(trf!("只能删除 .gguf 模型文件", "only .gguf model files can be deleted"));
     }
     let canon = target
         .canonicalize()
@@ -2003,8 +1985,7 @@ pub async fn delete_model_file(
         .any(|d| d.canonicalize().is_ok_and(|dc| canon.starts_with(&dc)));
     if !in_models {
         return Err(
-            trf!("该文件不在模型文件夹内，已拒绝删除", "file is outside the models folder; refusing to delete")
-                .into(),
+            trf!("该文件不在模型文件夹内，已拒绝删除", "file is outside the models folder; refusing to delete"),
         );
     }
     if let Some(m) = state.model.read().await.as_ref() {
@@ -2013,8 +1994,7 @@ pub async fn delete_model_file(
             .unwrap_or_else(|_| PathBuf::from(&m.path));
         if loaded == canon {
             return Err(
-                trf!("无法删除正在使用的模型，请先卸载", "can't delete the model in use — eject it first")
-                    .into(),
+                trf!("无法删除正在使用的模型，请先卸载", "can't delete the model in use — eject it first"),
             );
         }
     }
@@ -2406,61 +2386,6 @@ pub fn skip_thinking() {
     crate::inference::THINK_SKIP.store(true, Ordering::SeqCst);
 }
 
-/// One-shot vision analysis: run the loaded vision model on `images` + `prompt`
-/// and return the full text (no streaming). Shared by Code mode (view_image /
-/// browser screenshots), the knowledge base (image captions) and Canvas
-/// (screenshot review). Errors clearly when the active model can't see images.
-#[tauri::command]
-pub async fn vision_query(
-    state: State<'_, AppState>,
-    images: Vec<String>,
-    prompt: String,
-    max_tokens: Option<u32>,
-) -> Result<String, String> {
-    let vision_ready = state
-        .model
-        .read()
-        .await
-        .as_ref()
-        .map(|m| m.vision_ready)
-        .unwrap_or(false);
-    if !vision_ready {
-        return Err(trf!(
-            "当前模型不支持图像识别（未加载视觉编码器 mmproj）。",
-            "The active model can't see images — no vision encoder loaded."
-        ));
-    }
-    let Some(backend) = state.backend().await else {
-        return Err(trf!("尚未加载模型", "no model loaded").into());
-    };
-    for p in &images {
-        if !std::path::Path::new(p).exists() {
-            return Err(trf!("图片不存在:{p}", "image not found: {p}"));
-        }
-    }
-    state.cancel.store(false, Ordering::SeqCst);
-    let req = crate::inference::GenRequest {
-        messages: vec![crate::inference::ChatMessage {
-            role: crate::inference::Role::User,
-            content: prompt,
-            reasoning_content: None,
-            images,
-        }],
-        params: crate::inference::GenParams {
-            temperature: 0.3,
-            max_tokens: max_tokens.unwrap_or(640),
-            think: Some(false),
-            ..Default::default()
-        },
-    };
-    let text = backend
-        .generate_collect(req, state.cancel.clone())
-        .await
-        .map_err(|e| format!("{e:#}"))?;
-    // These callers want the answer, not any stray reasoning block.
-    Ok(strip_think_blocks(&text).trim().to_string())
-}
-
 /// Remove `<think>…</think>` spans (and a dangling opener) from model output.
 pub fn strip_think_blocks(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -2825,15 +2750,6 @@ mod tests {
             .expect("a send to a page that is gone must not end the turn");
     }
 
-    /// One reply, one generation — however many times the request arrives.
-    ///
-    /// The regression, caught on a live run: a page reload replays the request
-    /// that was in flight when the page went away. The interface had issued a
-    /// single call; the command ran twice for the same message. Two
-    /// generations then ran at once on one model, and the second — with
-    /// nothing in it yet — took the slot, so the page that came back attached
-    /// to the empty one and watched a reply start over from the beginning
-    /// while the real one carried on unseen.
     #[test]
     fn a_thought_with_no_word_in_it_is_not_written_down() {
         for empty in ["", " \n", "<think>", "<think>\n", "<think>\n\n</think>\n\n"] {
@@ -2844,6 +2760,15 @@ mod tests {
         }
     }
 
+    /// One reply, one generation — however many times the request arrives.
+    ///
+    /// The regression, caught on a live run: a page reload replays the request
+    /// that was in flight when the page went away. The interface had issued a
+    /// single call; the command ran twice for the same message. Two
+    /// generations then ran at once on one model, and the second — with
+    /// nothing in it yet — took the slot, so the page that came back attached
+    /// to the empty one and watched a reply start over from the beginning
+    /// while the real one carried on unseen.
     #[test]
     fn the_same_turn_arriving_twice_starts_one_generation() {
         use super::{AppState, Channel, SaveTarget, StreamEvent};
@@ -3070,7 +2995,7 @@ mod tests {
     }
 
     use super::{loose_main_ggufs, migrate_models_dir};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("chaty-migrate-{name}-{}", std::process::id()));
@@ -3078,7 +3003,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         d
     }
-    fn mk(dir: &PathBuf, name: &str) {
+    fn mk(dir: &Path, name: &str) {
         std::fs::write(dir.join(name), b"x").unwrap();
     }
 

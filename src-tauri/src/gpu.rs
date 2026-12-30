@@ -630,6 +630,35 @@ fn dxgi_budget_left_mb() -> Option<u64> {
     }
 }
 
+/// The version of each graphics card's driver, in one line, for telling
+/// whether one has been updated since. Empty where it cannot be read.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn driver_versions() -> String {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return String::new() };
+        let mut seen = Vec::new();
+        let mut i = 0u32;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            i += 1;
+            let Ok(desc) = adapter.GetDesc1() else { continue };
+            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+                continue;
+            }
+            let version = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or(0);
+            seen.push(format!("{:x}:{:x}={version:x}", desc.VendorId, desc.DeviceId));
+        }
+        // Their order changes with the screen in use.
+        seen.sort();
+        seen.dedup();
+        seen.join(" ")
+    }
+    #[cfg(not(windows))]
+    String::new()
+}
+
 /// Bytes of dedicated memory in use on each GPU, by every process, keyed by
 /// the adapter's LUID (high, low): the `GPU Adapter Memory` performance
 /// counter. `None` where the counter cannot be read.

@@ -284,7 +284,7 @@ jobs:
                      "size": $SIZE, "sha256": "$SHA"}, open("out/${ZIP%.zip}.json", "w"), indent=2)
           PY
           ls -la out
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: pack-${{ matrix.engine }}-${{ matrix.platform }}
           path: out/*
@@ -302,7 +302,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.99.1
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with: { merge-multiple: true, path: packs }
       - name: Index, sign and publish
         env:

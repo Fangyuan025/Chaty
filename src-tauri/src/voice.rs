@@ -287,6 +287,15 @@ fn host_of(url: &str) -> &str {
     rest.split(['/', ':']).next().unwrap_or(rest)
 }
 
+/// What was wrong with the connection, in the window's language.
+fn line_said(have: u64, timed_out: bool) -> String {
+    match (have, timed_out) {
+        (0, false) => trf!("连接不上", "could not connect"),
+        (0, true) => trf!("连接超时", "timed out"),
+        _ => trf!("连接中途断开", "the connection broke off"),
+    }
+}
+
 /// One short line for a source that failed: which host, and what went wrong
 /// in words a person can act on — not the nested request error, which named
 /// only huggingface.co and "operation timed out" (issue #14).
@@ -296,9 +305,9 @@ fn failure_reason(url: &str, e: &anyhow::Error) -> String {
     };
     let host = re.url().and_then(|u| u.host_str()).unwrap_or_else(|| host_of(url));
     let what = if re.is_timeout() {
-        "timed out".to_string()
+        line_said(0, true)
     } else if re.is_connect() {
-        "could not connect".to_string()
+        line_said(0, false)
     } else if let Some(s) = re.status() {
         format!("HTTP {}", s.as_u16())
     } else {
@@ -343,11 +352,7 @@ async fn fetch_file(
             bail!(trf!("{name} 下载不完整:收到 {got} 字节,应为 {size}", "{name} came back as {got} bytes, expected {size}"));
         }
         Err(Halt::Status(s)) => bail!("HTTP {}", s.as_u16()),
-        Err(Halt::Line { have, timed_out }) => bail!(match (have, timed_out) {
-            (0, false) => "could not connect",
-            (0, true) => "timed out",
-            _ => "the connection broke off",
-        }),
+        Err(Halt::Line { have, timed_out }) => bail!(line_said(have, timed_out)),
         Err(Halt::Failed(m)) => bail!(m),
         Err(Halt::Cancelled) => bail!(DOWNLOAD_CANCELLED),
     }
@@ -380,9 +385,6 @@ async fn fetch_snapshot(dir: &Path, hf: &HfSnapshot, base: &str, meter: &mut Met
     Ok(())
 }
 
-/// A ready model's folder, downloading it first if need be: the Hugging Face
-/// snapshot through `base` (the user's HF endpoint), then the release archive.
-/// A download reports its progress to `report`, and always its end.
 /// Wakes a voice model download to stop it (the × on its progress bar). A
 /// stalled connection never returns another chunk, so the download is raced
 /// against this rather than checking a flag between chunks.
@@ -397,6 +399,9 @@ pub fn cancel_download() {
     CANCEL.notify_waiters();
 }
 
+/// A ready model's folder, downloading it first if need be: the Hugging Face
+/// snapshot through `base` (the user's HF endpoint), then the release archive.
+/// A download reports its progress to `report`, and always its end.
 async fn ensure_model(models_dir: &Path, m: &VoiceModel, base: &str, report: Progress<'_>) -> Result<PathBuf> {
     let dir = models_dir.join(m.dir);
     if (m.ready)(&dir) {
@@ -417,7 +422,7 @@ async fn download_model(models_dir: &Path, m: &VoiceModel, base: &str, meter: &m
     if let Some(hf) = &m.hf {
         match fetch_snapshot(&dir, hf, base, meter).await {
             Ok(()) if (m.ready)(&dir) => return Ok(dir),
-            Ok(()) => reasons.push(format!("{}: the files arrived but the model is incomplete", host_of(base))),
+            Ok(()) => reasons.push(trf!("{}: 文件都到了，但模型不完整", "{}: the files arrived but the model is incomplete", host_of(base))),
             Err(e) => reasons.push(failure_reason(base, &e)),
         }
     }
@@ -1024,7 +1029,7 @@ mod tests {
         assert_eq!(v["files"], serde_json::json!(["a.onnx", "sub/b.txt"]));
         assert_eq!(v["archive"], DEAD.archive);
         let reasons: Vec<&str> = v["reasons"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
-        assert_eq!(reasons, vec!["127.0.0.1: could not connect"; 2]);
+        assert_eq!(reasons, vec![format!("127.0.0.1: {}", line_said(0, false)); 2]);
         let _ = std::fs::remove_dir_all(root);
     }
 
