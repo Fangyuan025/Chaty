@@ -28,6 +28,13 @@ tests_only() {
   done
   GIT_EDITOR=true git -C "$SUB" -c user.name=chaty -c user.email=chaty@localhost cherry-pick --continue >/dev/null
 }
+# Upstream made this change itself, by scripts/llama-upstreamed.txt, and $BASE
+# has it.
+upstreamed() {
+  local u
+  u=$(sed -n "s/^$1 \([0-9a-f]*\).*/\1/p" "$ROOT/scripts/llama-upstreamed.txt")
+  [[ -n "$u" ]] && git -C "$SUB" merge-base --is-ancestor "$u" "$BASE" 2>/dev/null
+}
 # Carry the pin's commits onto $BASE, leaving out the ones named in $1. Each is
 # cherry-picked with -x, so a carried commit names the one it came from.
 carry() {
@@ -37,7 +44,7 @@ carry() {
     what=$(git -C "$SUB" log -1 --format='%h %s' "$C")
     if [[ "$leave" == *" $C "* ]]; then
       echo "llama.cpp: left out $what — does not compile, optional"
-    elif git -C "$SUB" diff "$C^" "$C" | git -C "$SUB" apply --reverse --check - 2>/dev/null; then
+    elif upstreamed "$C" || git -C "$SUB" diff "$C^" "$C" | git -C "$SUB" apply --reverse --check - 2>/dev/null; then
       echo "llama.cpp: $what — upstream has it"
     elif git -C "$SUB" -c user.name=chaty -c user.email=chaty@localhost cherry-pick -x "$C" >/dev/null; then
       echo "llama.cpp: carried $what"

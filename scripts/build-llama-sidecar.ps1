@@ -33,6 +33,14 @@ function Complete-TestsOnly {
   Remove-Item Env:GIT_EDITOR
   return $ok
 }
+# Upstream made this change itself, by scripts/llama-upstreamed.txt, and $base
+# has it.
+function Test-Upstreamed($c) {
+  $m = Select-String -Path (Join-Path $root "scripts\llama-upstreamed.txt") -Pattern "^$c ([0-9a-f]+)"
+  if (-not $m) { return $false }
+  git -C $script:sub merge-base --is-ancestor $m.Matches[0].Groups[1].Value $script:base 2>$null
+  return $LASTEXITCODE -eq 0
+}
 # Carry the pin's commits onto $base, leaving out the ones in $leave. Each is
 # cherry-picked with -x, so a carried commit names the one it came from.
 function Invoke-Carry($leave) {
@@ -43,6 +51,7 @@ function Invoke-Carry($leave) {
     if (-not $c) { continue }
     $what = (git -C $script:sub log -1 --format="%h %s" $c).Trim()
     if ($leave -contains $c) { Write-Host "llama.cpp: left out $what — does not compile, optional"; continue }
+    if (Test-Upstreamed $c) { Write-Host "llama.cpp: $what — upstream has it"; continue }
     $patch = Join-Path $script:tmp ("carry-" + $c.Substring(0, 12) + ".patch")
     git -C $script:sub diff --output=$patch "$c^" $c
     git -C $script:sub apply --reverse --check $patch 2>$null

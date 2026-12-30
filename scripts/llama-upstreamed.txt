@@ -1,0 +1,5 @@
+# Commits the bindings' llama.cpp carries that upstream has since made itself,
+# in words of its own, so that the patch no longer matches:
+# <the carried commit> <upstream's commit>. A runtime pack on an upstream with
+# the second goes without the first (build-llama-sidecar.sh, .ps1).
+741e0b5bb489d2beef64ad1a61964cca10db44d9 756c589e3d7ad73e9165fb89d1070f691fc6159f
