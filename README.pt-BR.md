@@ -54,7 +54,7 @@ Um chat que mostra o raciocínio. O pensamento aparece num painel que você pode
 </picture>
 
 - **Renderizado enquanto chega** — código destacado, tabelas, KaTeX, Mermaid e HTML que roda ali mesmo. Os blocos são renderizados um a um, então um modelo rápido não faz a janela travar.
-- **O que está ligado, num relance** — a própria caixa de mensagem mostra o que a próxima mensagem vai usar (raciocínio, busca na web, base de conhecimento), cada item a um clique de desligar.
+- **O que está ligado, num relance** — a própria caixa de mensagem mostra o que a próxima mensagem vai usar: o quanto o modelo pensa, escolhido ali mesmo, e a busca na web ou a base de conhecimento, cada uma a um clique de desligar.
 - **Imagens também** — qualquer modelo com visão: um GGUF com seu projetor, ou uma versão MLX.
 - **Canvas** — peça uma página e veja-a ganhar forma numa prévia ao vivo ao lado do código; as mudanças seguintes entram como patches.
 - **Busca na web sem chave**, busca em texto completo no histórico e exportação para Markdown, JSON, página web ou PDF.

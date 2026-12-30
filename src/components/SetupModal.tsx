@@ -8,6 +8,7 @@ import { fmtTime } from "../lib/eta";
 import {
   getHardwareInfo,
   hfModelDetail,
+  isCutShort,
   listModels,
   modelFolderFor,
   type HardwareInfo,
@@ -101,7 +102,7 @@ export function SetupModal({
 
   useEffect(() => {
     getHardwareInfo().then(setHw).catch(() => setHw(null));
-    const refresh = () => void listModels().then(setInstalled).catch(() => {});
+    const refresh = () => void listModels().then((m) => setInstalled(m.filter((x) => !isCutShort(x)))).catch(() => {});
     refresh();
     return onDownloadDone(refresh);
   }, []);

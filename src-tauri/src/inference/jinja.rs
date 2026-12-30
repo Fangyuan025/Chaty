@@ -108,7 +108,16 @@ pub fn effort_ladder(template: &str, levels: Vec<String>) -> (Vec<String>, Optio
 /// `<think></think>`, when the system prompt says `/no_think`). The second is
 /// why the text after the generation prompt is read too: a switch of a kind
 /// not tried here still leaves its closing tag there.
+///
+/// Two protocols have the model address its thought rather than tag it, and
+/// are told how hard to think and never whether: ATEM (Muse Glimmer), in a
+/// span to itself, and harmony (gpt-oss), in its analysis channel. Asked not
+/// to think, their prompt was the one of their default level — for Muse
+/// Glimmer the deepest.
 pub fn thinks_regardless(template: &str) -> bool {
+    if template.contains("to=self<|message|>") || template.contains("<|channel|>analysis<|message|>") {
+        return true;
+    }
     if !template.contains("<think>") {
         return false;
     }
@@ -1392,6 +1401,8 @@ mod tests {
     #[test]
     fn a_template_with_no_way_not_to_think_is_told_apart() {
         assert!(thinks_regardless(include_str!("testdata/qwen3vl-thinking.jinja")));
+        assert!(thinks_regardless(include_str!("testdata/museglimmer15.jinja")));
+        assert!(thinks_regardless("{{ '<|start|>assistant<|channel|>analysis<|message|>' + m.thinking + '<|end|>' }}"));
         for (name, src) in [
             ("nemotron", include_str!("testdata/nemotron-nano-v2.jinja")),
             ("qwen38", include_str!("testdata/qwen38.jinja")),

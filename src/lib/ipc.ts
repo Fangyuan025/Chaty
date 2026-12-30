@@ -1536,9 +1536,13 @@ export interface ModelEntry {
   /** An image or music model's family, for the badge. */
   family?: string | null;
   /** What an image model still lacks (before hand-picked ones), or a music
-   *  model's missing files. */
+   *  model's missing files; of a chat model, the files that are not there or
+   *  were cut short. */
   missing?: string[];
 }
+
+/** A chat model whose files are not all there: it does not load. */
+export const isCutShort = (m: ModelEntry): boolean => (m.kind ?? "chat") === "chat" && (m.missing?.length ?? 0) > 0;
 
 // ---- HuggingFace endpoint (Settings → Model) ----
 // The official host, or a path-compatible mirror like https://hf-mirror.com

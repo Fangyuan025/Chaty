@@ -162,6 +162,67 @@ pub(crate) fn read_st_header(path: &Path) -> Result<(usize, Value)> {
     Ok((len, json))
 }
 
+/// Whether a safetensors file is all there: the last of its tensors ends
+/// within it.
+fn st_is_whole(path: &Path) -> bool {
+    let Ok((header, json)) = read_st_header(path) else { return false };
+    let end = json
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, t)| t.get("data_offsets")?.get(1)?.as_u64())
+        .max()
+        .unwrap_or(0);
+    std::fs::metadata(path).is_ok_and(|m| (8 + header as u64).saturating_add(end) <= m.len())
+}
+
+fn json_is_whole(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|b| serde_json::from_slice::<serde::de::IgnoredAny>(&b).is_ok())
+}
+
+/// The files an MLX model's folder lacks: its config or its tokenizer, a shard
+/// of its weights, or any that was cut short. Empty for one that can be loaded.
+pub fn lacking(dir: &Path) -> Vec<String> {
+    let mut weights: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.to_lowercase().ends_with(".safetensors") && !n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default();
+    // The index names every shard. The engine reads what is in the folder,
+    // not the index, and one left over from before a conversion names none of
+    // it: then it says nothing.
+    let named: std::collections::BTreeSet<String> = std::fs::read(dir.join("model.safetensors.index.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| Some(v.get("weight_map")?.as_object()?.values().filter_map(|f| f.as_str().map(str::to_string)).collect()))
+        .unwrap_or_default();
+    if named.iter().any(|n| weights.contains(n)) {
+        weights.extend(named);
+    }
+    // Without one, the shards count themselves: model-00001-of-00003.
+    let counted: Vec<String> = weights
+        .iter()
+        .filter_map(|n| {
+            let stem = n.strip_suffix(".safetensors")?;
+            let (rest, of) = stem.rsplit_once("-of-")?;
+            let (head, i) = rest.rsplit_once('-')?;
+            let digits = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
+            let all: u32 = (digits(i) && digits(of)).then(|| of.parse().ok())??;
+            (all <= 999).then(|| (1..=all).map(|k| format!("{head}-{k:05}-of-{of}.safetensors")).collect::<Vec<_>>())
+        })
+        .flatten()
+        .collect();
+    weights.extend(counted);
+    weights.sort();
+    weights.dedup();
+    let mut out = super::whole::lacking(vec![dir.join("config.json"), dir.join("tokenizer.json")], json_is_whole);
+    out.extend(super::whole::lacking(weights.into_iter().map(|n| dir.join(n)).collect(), st_is_whole));
+    out
+}
+
 /// The folder's config.json declares a vision tower (natively-multimodal
 /// architectures like the Qwen3.5 family) — vision works once loaded.
 pub fn mlx_dir_has_vision(path: &Path) -> bool {
@@ -341,6 +402,7 @@ pub struct MlxEngine {
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     /// This model's folder in the store, as the sidecar is told it.
     keep: Option<KeepSpec>,
+    least: Option<String>,
 }
 
 /// What names a model's folder in the store of what is kept (kvkeep.rs).
@@ -562,7 +624,13 @@ impl MlxEngine {
             Some(t) => super::jinja::effort_ladder(t, effort_levels),
             None => (effort_levels, None),
         };
-        let supports_thinking = loaded["supportsThinking"].as_bool().unwrap_or(false);
+        // The sidecar goes by the architecture as well, which Qwen3's
+        // -Instruct releases share with its hybrids.
+        let supports_thinking = loaded["supportsThinking"].as_bool().unwrap_or(false)
+            && template.as_deref().is_none_or(|t| {
+                let arch = loaded["arch"].as_str().unwrap_or_default().to_lowercase();
+                super::llama::says_it_thinks(&super::llama::without_jinja_comments(t).to_lowercase(), &arch, &name.to_lowercase())
+            });
         let info = ModelInfo {
             name: name.clone(),
             path: dir.to_string(),
@@ -626,7 +694,7 @@ impl MlxEngine {
             );
             std::thread::spawn(move || actor(jobs_rx, line_rx, stdin, vision_cap));
         }
-        Ok((Self { jobs: jobs_tx, child, stdin, keep }, info))
+        Ok((Self { jobs: jobs_tx, child, stdin, keep, least: super::least_thought(&info) }, info))
     }
 
     /// Ask the sidecar to save what it keeps and go, and wait for it to — a
@@ -746,6 +814,7 @@ impl InferenceBackend for MlxEngine {
         sink: Channel<StreamEvent>,
         cancel: Arc<AtomicBool>,
     ) -> Result<()> {
+        let req = super::at_least_thought(req, &self.least);
         let (done, rx) = tokio::sync::oneshot::channel();
         self.jobs
             .send(Job::Generate { req, sink, cancel, done })
@@ -754,6 +823,7 @@ impl InferenceBackend for MlxEngine {
     }
 
     async fn generate_collect(&self, req: GenRequest, cancel: Arc<AtomicBool>) -> Result<String> {
+        let req = super::at_least_thought(req, &self.least);
         let (done, rx) = tokio::sync::oneshot::channel();
         self.jobs
             .send(Job::Collect { req, cancel, done })
@@ -1023,6 +1093,39 @@ fn run_generation(
 
 #[cfg(test)]
 mod tests {
+    /// A folder short of a shard, a tokenizer, or the end of its weights says
+    /// which; an index left from before a conversion does not count against it.
+    #[test]
+    fn a_folder_lacks_the_files_that_are_not_there_or_were_cut_short() {
+        let dir = std::env::temp_dir().join(format!("chaty-mlx-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let header = br#"{"__metadata__":{"format":"mlx"},"b":{"dtype":"F32","shape":[4],"data_offsets":[16,32]},"a":{"dtype":"F32","shape":[4],"data_offsets":[0,16]}}"#;
+        let mut st = (header.len() as u64).to_le_bytes().to_vec();
+        st.extend_from_slice(header);
+        st.resize(st.len() + 32, 0);
+        let put = |n: &str, b: &[u8]| std::fs::write(dir.join(n), b).unwrap();
+        put("config.json", b"{}");
+        put("model.safetensors", &st);
+        assert_eq!(super::lacking(&dir), ["tokenizer.json"]);
+        put("tokenizer.json", br#"{"model":{"#);
+        assert_eq!(super::lacking(&dir), ["tokenizer.json"], "cut short");
+        put("tokenizer.json", br#"{"model":{}}"#);
+        assert!(super::lacking(&dir).is_empty());
+        put("model.safetensors.index.json", br#"{"weight_map":{"a":"model-00001-of-00002.safetensors","b":"model-00002-of-00002.safetensors"}}"#);
+        assert!(super::lacking(&dir).is_empty(), "an index of files this folder never had");
+        put("model.safetensors", &st[..st.len() - 1]);
+        assert_eq!(super::lacking(&dir), ["model.safetensors"]);
+        std::fs::remove_file(dir.join("model.safetensors")).unwrap();
+        put("model-00001-of-00002.safetensors", &st);
+        assert_eq!(super::lacking(&dir), ["model-00002-of-00002.safetensors"], "by the index");
+        std::fs::remove_file(dir.join("model.safetensors.index.json")).unwrap();
+        assert_eq!(super::lacking(&dir), ["model-00002-of-00002.safetensors"], "by the shards' own count");
+        put("model-00002-of-00002.safetensors", &st);
+        assert!(super::lacking(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An architecture the MLX engine lacks is named, with somewhere to go —
     /// not passed on as the Swift error's own spelling.
     #[test]

@@ -811,7 +811,8 @@ pub struct ModelEntry {
     /// picker's badge.
     pub family: Option<String>,
     /// What an image model still lacks (role keys, before any hand-picked
-    /// ones from Settings are counted), or a music model (its files).
+    /// ones from Settings are counted), or a music model (its files); of a
+    /// chat model, the files that are not there or were cut short.
     pub missing: Vec<String>,
 }
 
@@ -1778,6 +1779,10 @@ pub(crate) fn list_models_in(roots: Vec<PathBuf>) -> Vec<ModelEntry> {
             // Honest on-disk footprint: every part of the weights + the
             // paired vision encoder.
             let size_mb = model_disk_mb(&path);
+            let mut missing = crate::inference::gguf::lacking(&path);
+            if let Some(m) = &mmproj {
+                missing.extend(crate::inference::gguf::lacking(Path::new(m)));
+            }
             out.push(ModelEntry {
                 name,
                 path: path.to_string_lossy().to_string(),
@@ -1787,7 +1792,7 @@ pub(crate) fn list_models_in(roots: Vec<PathBuf>) -> Vec<ModelEntry> {
                 format: "gguf",
                 kind: "chat",
                 family: None,
-                missing: Vec::new(),
+                missing,
             });
         }
     };
@@ -1813,7 +1818,7 @@ pub(crate) fn list_models_in(roots: Vec<PathBuf>) -> Vec<ModelEntry> {
                 vision: crate::inference::mlx::mlx_dir_has_vision(path),
                 kind: "chat",
                 family: None,
-                missing: Vec::new(),
+                missing: crate::inference::mlx::lacking(path),
             });
         }
     };

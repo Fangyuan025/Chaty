@@ -14,10 +14,18 @@
   box's foot, where they were spread over it, beside it and on a line below it.
   Reference pictures and the kind of song are inside it as well. A click
   anywhere in the box is a click on the text.
-- **How deep Code thinks is folded to the level in force**, as its permission
-  mode is. A click on it, or ⌘⇧E (Ctrl+Shift+E), opens the levels with what
-  each does, or the model's own where it has them; the pointer, a number, or
-  the arrows and Enter pick one.
+- **How deep a model thinks is folded to the level in force**, in chat beside
+  the +, where it was in the menu behind it, and in Code beside the permission
+  mode. A click on it, or ⌘⇧E (Ctrl+Shift+E), opens what there is to pick: the
+  model's own levels where it has them; for another, on or off in chat, and off,
+  normal or deep in Code. A model that only thinks says so, and one that cannot
+  has no button. The pointer, a number, or the arrows and Enter pick one.
+- **What is offered is what the model does.** Muse Glimmer has four levels and
+  no way not to think: "off" ran it at its deepest, and is not to be had now;
+  its titles and search words are written at its lowest. The Instruct and Coder
+  releases of Qwen3 were offered thinking, which they do not do.
+- **What a reply thought stays on it.** Turning thinking off took the thoughts
+  off every reply above, and left one that was thinking blank.
 - **A picture you attach is shown as a picture**, large enough to tell which it
   is, in chat and in Code. In the conversation it stands over your words, larger
   than it was, and not in a frame with them.
@@ -43,8 +51,13 @@
 
 ### Where to begin
 
-- **No model loaded: the ones on this computer are on the page**, a click each,
-  in chat and in Code. "Set up for me" stays below them, and is in ⌘K now.
+- **No model loaded: the ones you used last are on the page**, a click each,
+  with others on this computer after them, in chat and in Code. "All models"
+  opens the menu of all, and "Set up for me" stays below, and is in ⌘K now.
+- **Only a model that is all there is offered.** One that lacks a part of its
+  weights, or whose copy was cut short, is marked in the model menu with the
+  files it lacks, and the store and "Set up for me" offer it for download,
+  where they took it for installed.
 - **Code lists the folders you worked in last**, under "Open workspace…".
 - **The store opens on a model**, where the larger half of its window said to
   pick one.
@@ -96,6 +109,8 @@
   was cut down to one letter.
 - In the smallest window on Windows and Linux, Code's top row left half of the
   close button outside and no room for the model's name.
+- The loaded model's size and Code's word for its background jobs are in the top
+  row where there is room for them; they could stay away in a wide window.
 - `/think deep` picks the deepest level of a model that has levels of its own;
   on those it did nothing.
 - Screen readers and the system's fonts are told which language the app is in;

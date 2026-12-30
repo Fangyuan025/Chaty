@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { clampRung, effortLabel, intensityOf, thinkTabActive } from "./effort";
+import { clampRung, effortLabel, intensityOf, thinkChoices, thinkTabActive } from "./effort";
 import { lookup, type TKey } from "./i18n";
 
 const zh = (key: TKey) => lookup(key, "zh");
@@ -119,5 +119,31 @@ describe("clampRung", () => {
 
   test("leaves a model without a ladder alone", () => {
     expect(clampRung([], "high")).toBe("high");
+  });
+});
+
+describe("what there is to pick of a model's thinking", () => {
+  const cannot = { supportsThinking: false };
+  const orNot = { supportsThinking: true, effortLevels: [] };
+  const ladder = { supportsThinking: true, effortLevels: ["low", "high", "xhigh"] };
+  test("is on or off in chat, and Chaty's levels in Code, for a model without its own", () => {
+    expect(thinkChoices(orNot, true)).toEqual(["off", "on"]);
+    expect(thinkChoices(orNot, false)).toEqual(["off", "normal", "deep"]);
+  });
+  test("is the model's own ladder in both, where it has one", () => {
+    expect(thinkChoices(ladder, true)).toEqual(["off", "low", "high", "xhigh"]);
+    expect(thinkChoices(ladder, false)).toEqual(["off", "low", "high", "xhigh"]);
+  });
+  test("is nothing for a model that cannot think, and with none loaded", () => {
+    for (const chat of [true, false]) {
+      expect(thinkChoices(cannot, chat)).toEqual([]);
+      expect(thinkChoices({ ...cannot, effortLevels: ["low"] }, chat)).toEqual([]);
+      expect(thinkChoices(null, chat)).toEqual([]);
+    }
+  });
+  test("lights the one in force", () => {
+    const at = (tab: string, thinkMode: string) => thinkTabActive(tab, { nativeEffort: false, thinkMode, rung: "" });
+    expect(["off", "on"].filter((k) => at(k, "on"))).toEqual(["on"]);
+    expect(["off", "on"].filter((k) => at(k, "off"))).toEqual(["off"]);
   });
 });

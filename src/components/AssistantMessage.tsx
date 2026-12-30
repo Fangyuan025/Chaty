@@ -44,6 +44,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   composing?: boolean;
   /** How far a long prompt has been read (0..1) before the first token. */
   prefill?: number | null;
+  /** The reply was asked for without thinking. */
   hideThinking?: boolean;
   sources?: { title: string; url: string; snippet: string }[];
   /** The reply being written here: its thought can be cut short and the
@@ -96,8 +97,8 @@ export const AssistantMessage = memo(function AssistantMessage({
     if (!thinking) setSkipAsked(false);
   }, [thinking]);
 
-  // Thinking off: never use the reasoning panel — strip the whole <think> block
-  // and any stray tags so a buggy/empty panel can never appear.
+  // Asked for without thinking: never use the reasoning panel — strip the whole
+  // <think> block and any stray tags so a buggy/empty panel can never appear.
   if (hideThinking) {
     const answer = prepareCitations(
       dropOrphanThought(normalizeChannels(withoutToolCallSpans(content)))

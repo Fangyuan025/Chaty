@@ -5429,6 +5429,8 @@ a:focus-visible,
   min-width: 0;
 }
 .flag {
+  flex: 0 1 auto;
+  min-width: 30px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -5446,12 +5448,18 @@ a:focus-visible,
 }
 .flag-ico,
 .flag-x {
+  flex: none;
   display: inline-flex;
   width: 13px;
   height: 13px;
   align-items: center;
   justify-content: center;
   color: var(--faint);
+}
+.flag-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .flag-ico svg {
   width: 13px;
@@ -5475,17 +5483,6 @@ a:focus-visible,
   display: inline-flex;
   color: var(--text-dim);
 }
-/* On for good (thinking, on a model that only thinks): no cross to offer. */
-.flag.fixed {
-  cursor: default;
-}
-.flag.fixed:hover {
-  color: var(--text-dim);
-  background: var(--ink-faint);
-}
-.flag.fixed:hover .flag-ico {
-  display: inline-flex;
-}
 /* A narrow column keeps the icons and drops the words (each keeps its
    tooltip). */
 @container composer (max-width: 600px) {
@@ -5500,17 +5497,55 @@ a:focus-visible,
     display: none;
   }
 }
+/* Three switches on and more, in words, take the row of a box half as wide
+   again: the last of them went under the mic. */
+@container composer (max-width: 740px) {
+  .flags:has(> .flag:nth-child(3)) .flag-label {
+    display: none;
+  }
+  .flags:has(> .flag:nth-child(3)) .flag {
+    padding: 0 8px;
+  }
+}
+/* All four take it at any width, but for the short words of Chinese. */
+:root:not([lang^="zh"]) .flags:has(> .flag:nth-child(4)) .flag-label {
+  display: none;
+}
+:root:not([lang^="zh"]) .flags:has(> .flag:nth-child(4)) .flag {
+  padding: 0 8px;
+}
 .is-more {
   white-space: pre;
 }
 .stats {
-  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  /* These give way first, down to the ring; then the switches' words. */
+  flex: 0 1000 auto;
   min-width: 0;
   padding: 0 6px;
   font-size: 12px;
   color: var(--faint);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+/* Of a reply's figures, those there is room for beside the switches, whole:
+   one that does not fit goes to a second line, which does not show. */
+.stats-text {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  height: 18px;
+  line-height: 18px;
+  white-space: pre;
+  overflow: hidden;
+}
+.stats-text::before {
+  content: "";
+  flex: none;
+  width: 1px;
+  height: 18px;
 }
 
 .attach-bar {
@@ -5981,19 +6016,6 @@ textarea::-webkit-resizer {
   text-align: center;
   color: var(--text-dim);
 }
-/* Thinking on a model that only thinks: on for good, said in a word where
-   the check would be, and not a switch. */
-.ti-always {
-  font-size: 11.5px;
-  color: var(--faint);
-  white-space: nowrap;
-}
-.tool-item.fixed {
-  cursor: default;
-}
-.tool-item.fixed:not(.tool-parent):hover {
-  background: transparent;
-}
 
 /* ---- tools-menu hover submenus (groups) ---- */
 .tool-group {
@@ -6001,11 +6023,6 @@ textarea::-webkit-resizer {
 }
 .tool-parent {
   cursor: default;
-}
-/* A parent that is itself an action (thinking on/off, with the rung submenu
-   hanging off it) keeps the clickable affordance. */
-button.tool-parent {
-  cursor: pointer;
 }
 .tool-group:hover > .tool-parent {
   background: var(--surface-2);
@@ -9127,11 +9144,34 @@ html[data-motion="reduce"] .prefill-label {
   opacity: 0.5;
   cursor: default;
 }
+.pick-group + .pick-group {
+  margin-top: 12px;
+}
 .pick-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   padding: 0 12px 6px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text-faint);
+}
+/* The way to the rest, over the sizes; what can be pressed is larger than the
+   words. */
+.pick-all {
+  margin: -6px -8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-weight: 500;
+  color: var(--faint);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: color var(--t-fast);
+}
+.pick-all:hover {
+  color: var(--text);
 }
 .pick-row {
   display: flex;
@@ -9936,7 +9976,17 @@ html[data-motion="reduce"] .prefill-label {
   vertical-align: middle;
 }
 /* In chat it follows the reply's numbers on the same line. */
+.stats:has(.cm-ctx) {
+  min-width: 66px;
+}
+/* The smallest window: no room for the ring either beside three switches. */
+@container composer (max-width: 600px) {
+  .flags:has(> .flag:nth-child(3)) ~ .stats {
+    display: none;
+  }
+}
 .stats .cm-ctx {
+  flex: none;
   margin: -2px 0 -2px 10px;
 }
 .stats .cm-ctx:first-child {

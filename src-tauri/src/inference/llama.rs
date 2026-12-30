@@ -686,6 +686,7 @@ pub struct LlamaEngine {
     /// own: what its folder in the store is (`store_key`).
     path: String,
     mtp: bool,
+    least: Option<String>,
 }
 
 impl LlamaEngine {
@@ -1081,12 +1082,7 @@ impl LlamaEngine {
         // shipped, and some ship none at all.
         let engine_can_prefill_think =
             is_think_paradigm_arch(&arch_lc) || template_lc.contains("<think>");
-        let supports_thinking = is_qwen35plus
-            || template_lc.contains("think")
-            || template_lc.contains("reasoning")
-            || ["qwen3", "qwq", "deepseek-r1", "-r1", "reasoning", "thinking", "magistral", "cogito"]
-                .iter()
-                .any(|k| name_lc.contains(k) || arch_lc.contains(k));
+        let supports_thinking = says_it_thinks(&template_lc, &arch_lc, &name_lc);
         // The `/no_think` soft switch is a Qwen3-era convention. Qwen3.5+ dropped
         // it for an `enable_thinking` template flag, so the toggle must NOT inject
         // `/no_think` there (it would just leak into the prompt as noise). Detect
@@ -1144,6 +1140,7 @@ impl LlamaEngine {
         // itself (Raon-1 mini's low … max, applied as steering vectors).
         let (mut effort_levels, effort_default) =
             super::jinja::effort_ladder(template.as_deref().unwrap_or(""), effort_levels_of(template.as_deref().unwrap_or("")));
+        let template_has_levels = !effort_levels.is_empty();
         if effort_levels.is_empty() {
             effort_levels = model.reasoning_efforts().into_iter().map(|(name, _)| name).collect();
         }
@@ -1151,11 +1148,12 @@ impl LlamaEngine {
         // thought for every reply (`thinks_regardless`), or — QwQ's first
         // template, which neither opens one nor has an off branch — its past
         // turns show it closing thoughts of its own while thinking off leaves
-        // the prompt as it was. A soft switch is a way off; so is a ladder's.
+        // the prompt as it was, as it does for a template that takes levels
+        // and no "off". A soft switch is a way off.
         let think_only = supports_thinking
             && !think_switch
             && (template.as_deref().is_some_and(super::jinja::thinks_regardless)
-                || (template_lc.contains("</think>") && thinking_off_changes_nothing(&model)));
+                || ((template_lc.contains("</think>") || template_has_levels) && thinking_off_changes_nothing(&model)));
         let tool_role = probe_tool_role(&model) && !tool_turn_unknown(&arch_lc, jinja_template(&model).is_some());
         // llama.cpp's chat message carries a role and a body and nothing else,
         // so a structured reasoning field cannot reach a template it renders.
@@ -1220,6 +1218,7 @@ impl LlamaEngine {
                 worker: Mutex::new(Some(handle)),
                 path: path.to_string(),
                 mtp,
+                least: super::least_thought(&info),
             },
             info,
         ))
@@ -1357,7 +1356,7 @@ impl LlamaEngine {
     /// Stream a completion into any sink: the app's IPC channel, or the
     /// sidecar's stdout (bin/chaty-llama.rs).
     pub async fn generate_to(&self, req: GenRequest, sink: Box<dyn EventSink + Send>, cancel: Arc<AtomicBool>) -> Result<()> {
-        let req = without_nul(req);
+        let req = super::at_least_thought(without_nul(req), &self.least);
         let tx = self
             .tx
             .lock()
@@ -1375,7 +1374,7 @@ impl LlamaEngine {
 
     /// One-shot generation, the whole text at once.
     pub async fn collect(&self, req: GenRequest, cancel: Arc<AtomicBool>) -> Result<String> {
-        let req = without_nul(req);
+        let req = super::at_least_thought(without_nul(req), &self.least);
         let tx = self
             .tx
             .lock()
@@ -4683,6 +4682,25 @@ pub(crate) fn is_think_paradigm_arch(arch_lc: &str) -> bool {
     arch_lc.starts_with("qwen3") || is_qwen4_plus_arch(arch_lc)
 }
 
+/// Whether a model thinks, by what its file says: the template (without its
+/// comments), the architecture and the names, all in lower case.
+///
+/// The template and the paradigm are evidence; a name is a guess, for files
+/// whose template says nothing. An -Instruct or -Coder release with a template
+/// that has no word of thinking does not think: Qwen3's (Coder, VL, 2507) are
+/// of its hybrids' architecture, and were offered a switch that did nothing.
+pub(crate) fn says_it_thinks(template_lc: &str, arch_lc: &str, name_lc: &str) -> bool {
+    if is_qwen3_5_plus_arch(arch_lc) || template_lc.contains("think") || template_lc.contains("reasoning") {
+        return true;
+    }
+    if !template_lc.trim().is_empty() && (name_lc.contains("instruct") || name_lc.contains("coder")) {
+        return false;
+    }
+    ["qwen3", "qwq", "deepseek-r1", "-r1", "reasoning", "thinking", "magistral", "cogito"]
+        .iter()
+        .any(|k| name_lc.contains(k) || arch_lc.contains(k))
+}
+
 pub(crate) fn is_qwen3_5_plus_arch(arch_lc: &str) -> bool {
     if is_qwen4_plus_arch(arch_lc) {
         return true;
@@ -6544,6 +6562,43 @@ mod tests {
         for a in ["qwen3", "qwen3moe", "qwen2", "qwen34", "llama", "qwen"] {
             assert!(!super::is_qwen3_5_plus_arch(a), "{a} should NOT be 3.5+");
         }
+    }
+
+    /// The Qwen3 architecture is a hybrid's and an -Instruct release's alike;
+    /// the template tells them apart, and one without a template is a hybrid.
+    #[test]
+    fn an_instruct_release_whose_template_never_thinks_does_not() {
+        let plain = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}<tool_call>";
+        assert!(!super::says_it_thinks(plain, "qwen3vl", "qwen3-vl-8b-instruct qwen3-vl-8b-instruct-ud-q4_k_xl.gguf"));
+        assert!(!super::says_it_thinks(plain, "qwen3moe", "qwen3-coder-30b-a3b-instruct x.gguf"));
+        assert!(!super::says_it_thinks(plain, "qwen3next", "qwen3-coder-next x.gguf"));
+        assert!(!super::says_it_thinks(plain, "llama", "llama 3 8b x.gguf"));
+        // A finetune with a template of its own, one with none, and a hybrid.
+        assert!(super::says_it_thinks(plain, "qwen3", "my qwen3 8b x.gguf"));
+        assert!(super::says_it_thinks("", "qwen3", "qwen3 4b instruct abliterated x.gguf"));
+        assert!(super::says_it_thinks("… <think> …", "qwen3", "qwen3 8b instruct x.gguf"));
+        assert!(super::says_it_thinks(plain, "qwen35moe", "qwen3.5 35b instruct x.gguf"));
+    }
+
+    /// Asked not to think, a model that cannot but has levels is run at its
+    /// lowest: at none it fell to its default, the deepest of them.
+    #[test]
+    fn a_model_that_only_thinks_is_asked_for_the_least_of_it() {
+        let info = |only: bool, levels: &[&str]| crate::inference::ModelInfo {
+            think_only: only,
+            effort_levels: levels.iter().map(|l| l.to_string()).collect(),
+            ..Default::default()
+        };
+        let asked = |think: Option<bool>, info: &crate::inference::ModelInfo| {
+            let req = GenRequest { messages: vec![], params: GenParams { think, effort: Some("high".into()), ..Default::default() } };
+            let p = crate::inference::at_least_thought(req, &crate::inference::least_thought(info)).params;
+            (p.think, p.effort)
+        };
+        let glimmer = info(true, &["low", "medium", "high", "xhigh"]);
+        assert_eq!(asked(Some(false), &glimmer), (None, Some("low".into())));
+        assert_eq!(asked(Some(true), &glimmer), (Some(true), Some("high".into())));
+        assert_eq!(asked(Some(false), &info(true, &[])), (Some(false), Some("high".into())));
+        assert_eq!(asked(Some(false), &info(false, &["low"])), (Some(false), Some("high".into())));
     }
 
     /// The guard holds back a call only in a Qwen3-before-3.5 thought; no

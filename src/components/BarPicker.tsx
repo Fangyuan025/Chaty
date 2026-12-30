@@ -12,8 +12,8 @@ export interface BarOption<K extends string> {
   fixed?: boolean;
 }
 
-/** One setting of the next message in Code's bar, folded to the value in
- *  force; pressed, a menu of all of them, picked with the pointer, by number,
+/** One setting of the next message in the message box's bar, folded to the
+ *  value in force; pressed, a menu of all of them, picked with the pointer, by number,
  *  or with the arrows and Enter. */
 export function BarPicker<K extends string>({ title, hint, icon, options, value, onPick, warn, disabled, wide, openKey }: {
   title: string;

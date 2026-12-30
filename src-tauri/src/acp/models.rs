@@ -41,12 +41,13 @@ pub struct ChatModel {
     pub abilities: Abilities,
 }
 
-/// Every chat model in the models folders, with what each can do.
+/// Every chat model in the models folders that is all there, with what each
+/// can do.
 pub fn installed(roots: Vec<PathBuf>) -> Vec<ChatModel> {
     let kept = read(&crate::errlog::chaty_data_dir());
     crate::commands::list_models_in(roots)
         .into_iter()
-        .filter(|m| m.kind == "chat")
+        .filter(|m| m.kind == "chat" && m.missing.is_empty())
         .map(|m| {
             let known = stamp(Path::new(&m.path)).and_then(|s| kept.get(&m.path).filter(|k| k.stamp == s).map(|k| k.abilities.clone()));
             let mut abilities = known.unwrap_or_else(|| read_template(Path::new(&m.path), m.format == "mlx"));
@@ -58,20 +59,22 @@ pub fn installed(roots: Vec<PathBuf>) -> Vec<ChatModel> {
 
 /// What a model's own chat template says it can do.
 fn read_template(path: &Path, is_mlx: bool) -> Abilities {
-    let (template, arch) = if is_mlx {
-        (mlx::mlx_chat_template(path), None)
+    let (template, arch, name) = if is_mlx {
+        (mlx::mlx_chat_template(path), None, None)
     } else {
         match crate::inference::gguf::read_header_file(path, false, false) {
-            Ok(h) => (h.chat_template, h.arch),
-            Err(_) => (None, None),
+            Ok(h) => (h.chat_template, h.arch, h.name),
+            Err(_) => (None, None, None),
         }
     };
-    from_template(template.as_deref().unwrap_or(""), &arch.unwrap_or_default().to_lowercase())
+    let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let names = format!("{} {file}", name.unwrap_or_default()).to_lowercase();
+    from_template(template.as_deref().unwrap_or(""), &arch.unwrap_or_default().to_lowercase(), &names)
 }
 
-fn from_template(template: &str, arch: &str) -> Abilities {
+fn from_template(template: &str, arch: &str, names: &str) -> Abilities {
     let bare = llama::without_jinja_comments(template).to_lowercase();
-    let supports_thinking = llama::is_think_paradigm_arch(arch) || bare.contains("think") || bare.contains("reasoning");
+    let supports_thinking = llama::says_it_thinks(&bare, arch, names);
     let (effort_levels, effort_default) = jinja::effort_ladder(template, llama::effort_levels_of(template));
     Abilities {
         supports_thinking,
@@ -135,12 +138,13 @@ fn read(base: &Path) -> BTreeMap<String, Kept> {
     std::fs::read(base.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Which file this is: another put in its place is another model.
+/// Which file this is: another put in its place is another model. Led by the
+/// number of the rules it was read by: what was kept under others is read anew.
 fn stamp(path: &Path) -> Option<String> {
     let file = if path.is_dir() { path.join("config.json") } else { path.to_path_buf() };
     let m = std::fs::metadata(file).ok()?;
     let at = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some(format!("{}-{at}", m.len()))
+    Some(format!("2:{}-{at}", m.len()))
 }
 
 #[cfg(test)]
@@ -149,14 +153,17 @@ mod tests {
 
     #[test]
     fn a_template_says_whether_it_thinks_and_how_hard() {
-        let plain = from_template("{% for m in messages %}{{ m.content }}{% endfor %}", "llama");
+        let plain = from_template("{% for m in messages %}{{ m.content }}{% endfor %}", "llama", "llama 3 8b");
         assert!(!plain.supports_thinking && plain.effort_levels.is_empty());
-        let thinks = from_template("{% for m in messages %}{{ m.content }}{% endfor %}<think>", "llama");
+        let thinks = from_template("{% for m in messages %}{{ m.content }}{% endfor %}<think>", "llama", "");
         assert!(thinks.supports_thinking);
         // A comment that mentions reasoning is not a model that reasons.
-        assert!(!from_template("{# for the reasoning build #}{{ messages[0].content }}", "llama").supports_thinking);
+        assert!(!from_template("{# for the reasoning build #}{{ messages[0].content }}", "llama", "").supports_thinking);
         // Qwen3 thinks whatever template a finetune gave it.
-        assert!(from_template("", "qwen35moe").supports_thinking);
+        assert!(from_template("", "qwen35moe", "").supports_thinking);
+        // ATEM takes how hard to think, and never whether.
+        let atem = from_template(include_str!("../inference/testdata/museglimmer15.jinja"), "muse-glimmer", "");
+        assert!(atem.think_only && atem.effort_levels.len() == 4);
     }
 
     #[test]

@@ -18,6 +18,7 @@ import {
   type HfModelHit,
   type HfModelDetail,
   getHardwareInfo,
+  isCutShort,
   listModels,
   type ModelEntry,
   type HardwareInfo,
@@ -193,7 +194,7 @@ export function DownloadModal({
   const ended = tasks.filter((x) => x.state !== "running").length;
   useEffect(() => {
     let live = true;
-    void listModels().then((m) => { if (live) setInstalled(m); }).catch(() => {});
+    void listModels().then((m) => { if (live) setInstalled(m.filter((x) => !isCutShort(x))); }).catch(() => {});
     return () => { live = false; };
   }, [ended]);
 

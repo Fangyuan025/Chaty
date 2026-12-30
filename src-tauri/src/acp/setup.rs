@@ -13,7 +13,7 @@ use crate::toolserver::{arg, ok, req_s, res};
 
 /// A chat model is there to work with.
 pub fn ready() -> bool {
-    crate::commands::list_models_in(super::settings::read().roots()).iter().any(|m| m.kind == "chat")
+    crate::commands::list_models_in(super::settings::read().roots()).iter().any(|m| m.kind == "chat" && m.missing.is_empty())
 }
 
 /// What to do when there is none.

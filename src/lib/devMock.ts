@@ -587,8 +587,10 @@ void fetch("/bench/ui/probe/heavy-page.html")
 // Which model the preview has "loaded": ?model=image starts in the image
 // studio, ?model=music in the music studio.
 const START_MODEL = new URLSearchParams(window.location.search).get("model");
-/** ?models=none: nothing downloaded yet. ?load=fail: a model that won't load. */
+/** ?models=none: nothing downloaded yet; ?models=many: more than a page offers,
+ *  one of them cut short. ?load=fail: a model that won't load. */
 const NO_MODELS = new URLSearchParams(window.location.search).get("models") === "none";
+const MANY_MODELS = new URLSearchParams(window.location.search).get("models") === "many";
 const LOAD_FAILS = new URLSearchParams(window.location.search).get("load") === "fail";
 // ?ws=none starts Code mode without a workspace; ?os=windows draws the
 // Windows window controls.
@@ -717,8 +719,12 @@ const KB_SOURCES = [
 // ?model=none: nothing loaded — the chat welcome offers "Set up for me".
 // ?model=thinkonly: a model that cannot be asked not to think.
 const THINK_ONLY_MODEL = { ...MODEL, modelName: "QwQ 32B", thinkOnly: true };
+// ?model=plain: one that cannot think.
+const PLAIN_MODEL = { ...MODEL, modelName: "Spark X2.6 4B", supportsThinking: false };
 // ?model=ladder: one with thinking levels of its own, as many as there are.
 const LADDER_MODEL = { ...MODEL, modelName: "Raon-1 mini", supportsThinking: true, effortLevels: ["low", "medium", "high", "xhigh", "max"] };
+// ?model=levels: one with levels and no way not to think.
+const LEVELS_MODEL = { ...LADDER_MODEL, modelName: "Muse Glimmer 1.5 30B", thinkOnly: true, effortLevels: ["low", "medium", "high", "xhigh"], effortDefault: "xhigh" };
 let CURRENT: unknown =
   START_MODEL === "none"
     ? null
@@ -730,7 +736,11 @@ let CURRENT: unknown =
           ? THINK_ONLY_MODEL
           : START_MODEL === "ladder"
             ? LADDER_MODEL
-            : MODEL;
+            : START_MODEL === "plain"
+              ? PLAIN_MODEL
+              : START_MODEL === "levels"
+                ? LEVELS_MODEL
+                : MODEL;
 
 /** Command → canned response. Anything unlisted returns a benign default. */
 // Session dir grants (out-of-workspace access) — lets the grant pipeline be
@@ -777,7 +787,9 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
         }
         MOCK_LOAD.active = false;
         ch?.onmessage?.({ phase: "ready", frac: 1 });
-        CURRENT = next;
+        // Named as what was picked.
+        const path = String(args?.path ?? MODEL.path);
+        CURRENT = next === MODEL && path !== MODEL.path ? { ...MODEL, path, name: path.split("/").pop()!.replace(/\.gguf$/i, "") } : next;
         return CURRENT;
       })();
     }
@@ -1102,6 +1114,13 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "list_models":
       if (NO_MODELS) return [];
       return [
+        ...(MANY_MODELS
+          ? [
+              { name: "Aion-2-9B-Q4_K_M", path: "/models/aion/Aion-2-9B-Q4_K_M.gguf", sizeMb: 5600, format: "gguf" },
+              { name: "Bonsai-8B-Q4_K_M-00001-of-00002", path: "/models/bonsai/Bonsai-8B-Q4_K_M-00001-of-00002.gguf", sizeMb: 2500, format: "gguf", missing: ["Bonsai-8B-Q4_K_M-00002-of-00002.gguf"] },
+              { name: "GigaChat-4-Lite-Q4_K_M", path: "/models/giga/GigaChat-4-Lite-Q4_K_M.gguf", sizeMb: 6200, format: "gguf" },
+            ]
+          : []),
         { name: MODEL.name, path: MODEL.path, sizeMb: MODEL.sizeMb, format: "gguf" },
         { name: "chaty-qwen3.5-4b-design-v3-Q4_K_M.gguf", path: "/models/chaty-4b.gguf", sizeMb: 2600, format: "gguf" },
         { name: "Gemma-4-E4B-Q8.gguf", path: "/models/gemma4.gguf", sizeMb: 4900, mmproj: "/models/gemma4/mmproj-F16.gguf", format: "gguf", vision: true },

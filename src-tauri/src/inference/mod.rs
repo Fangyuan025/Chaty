@@ -18,6 +18,7 @@ pub use llama::llama_backend_pub;
 pub mod mlx;
 pub mod mock;
 pub mod sd;
+pub mod whole;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -1040,6 +1041,22 @@ mod tool_format_tests {
         assert_eq!(mlx_chat_template(&dir).as_deref().and_then(native_tool_format), Some("gemma"));
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// The level a model that cannot be asked not to think is run at when it is
+/// asked just that — for a title, for the words of a search: its lowest. `None`
+/// for a model that can, or has no levels.
+pub fn least_thought(info: &ModelInfo) -> Option<String> {
+    if info.think_only { info.effort_levels.first().cloned() } else { None }
+}
+
+/// `req` as that model can be given it.
+pub fn at_least_thought(mut req: GenRequest, least: &Option<String>) -> GenRequest {
+    if req.params.think == Some(false) && least.is_some() {
+        req.params.think = None;
+        req.params.effort = least.clone();
+    }
+    req
 }
 
 #[async_trait]

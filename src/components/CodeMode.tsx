@@ -1057,11 +1057,14 @@ export function CodeMode({
     const v = localStorage.getItem("chaty.code.think");
     return v === "off" || v === "low" || v === "normal" || v === "deep" ? v : "normal";
   });
-  /** Thinking as a turn runs it: a model that cannot be asked not to think
-   *  runs at the normal level when the switch was left off for the others,
-   *  which keep their setting. */
+  /** Thinking as a turn runs it. A model that cannot be asked not to think
+   *  runs at the normal level when the switch was left off for the others, and
+   *  one that cannot think is at that level whatever was picked for them: it
+   *  is shown no levels, and being told to think at length is not for it. They
+   *  keep their setting. */
   const thinkOnly = !!model?.thinkOnly;
-  const runThink: ThinkMode = thinkOnly && thinkMode === "off" ? "normal" : thinkMode;
+  const cannotThink = !!model && !model.supportsThinking;
+  const runThink: ThinkMode = cannotThink || (thinkOnly && thinkMode === "off") ? "normal" : thinkMode;
   /** The rung chosen on the model's own ladder. Kept apart from `thinkMode`
    *  because that is Chaty's intensity, which also survives models with no
    *  ladder at all. */
@@ -2269,11 +2272,18 @@ export function CodeMode({
   const slashMenu = (() => {
     const q = input.trimStart().toLowerCase();
     if (!q.startsWith("/") || q.includes("\n") || running) return [];
+    // Typed in full, it is still a command and not a message to the model.
+    if (cannotThink && q.startsWith("/think")) return [{ cmd: "/think", desc: t("thinkUnsupported") }];
+    if (thinkOnly && q === "/think off") return [{ cmd: "/think", desc: t("thinkAlways") }];
     const all = [
       { cmd: "/clear", desc: t("cmSlashClear") },
-      { cmd: "/think off", desc: `${t("cmSlashThink")} · ${t("cmThinkOff")}` },
-      { cmd: "/think normal", desc: `${t("cmSlashThink")} · ${t("cmThinkNormal")}` },
-      { cmd: "/think deep", desc: `${t("cmSlashThink")} · ${t("cmThinkDeep")}` },
+      ...(cannotThink
+        ? []
+        : [
+            ...(thinkOnly ? [] : [{ cmd: "/think off", desc: `${t("cmSlashThink")} · ${t("cmThinkOff")}` }]),
+            { cmd: "/think normal", desc: `${t("cmSlashThink")} · ${t("cmThinkNormal")}` },
+            { cmd: "/think deep", desc: `${t("cmSlashThink")} · ${t("cmThinkDeep")}` },
+          ]),
       { cmd: "/bypass", desc: t("cmSlashBypass") },
       { cmd: "/help", desc: t("cmSlashHelp") },
       ...activeBuiltins.map((b) => ({
@@ -2305,6 +2315,7 @@ export function CodeMode({
       newSession();
     } else if (cmd.startsWith("/think ")) {
       const arg = cmd.slice(7).trim();
+      if (cannotThink || (thinkOnly && arg === "off")) return;
       // On a ladder, by the rung the word stands for: the deepest is its last.
       if (arg === "off" || !nativeEffort) {
         if (arg === "off" || arg === "low" || arg === "normal" || arg === "deep") pickThink(arg);
@@ -2423,7 +2434,7 @@ export function CodeMode({
 
   async function send(textArg?: string) {
     const text = (textArg ?? input).trim();
-    if (!textArg && text.startsWith("/") && slashMenu.some((e) => e.cmd === text)) {
+    if (!textArg && text.startsWith("/") && (slashMenu.some((e) => e.cmd === text) || /^\/think (off|low|normal|deep)$/.test(text))) {
       runSlash(text);
       return;
     }
@@ -3841,7 +3852,7 @@ export function CodeMode({
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21.4 11.05l-8.5 8.5a5 5 0 01-7.07-7.07l8.49-8.49a3 3 0 014.24 4.24l-8.49 8.49a1 1 0 01-1.42-1.42l7.8-7.79" /></svg>
               </button>
-              <ThinkPicker levels={effortLevels} thinkMode={runThink} rung={rung} thinkOnly={thinkOnly} disabled={running} mac={mac} onPick={pickThink} />
+              <ThinkPicker model={model} thinkMode={runThink} rung={rung} disabled={running} mac={mac} onPick={pickThink} />
               <PermModePicker mode={mode} onPick={pickMode} />
               <span className="cbar-gap" />
               {ctxUsed > 0 && ctxTotal > 0 && <ContextRing used={ctxUsed} total={ctxTotal} />}

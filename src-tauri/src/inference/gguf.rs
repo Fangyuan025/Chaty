@@ -17,10 +17,14 @@ fn take<R: Read>(r: &mut R, n: usize) -> Option<Vec<u8>> {
     Some(b)
 }
 fn u32le<R: Read>(r: &mut R) -> Option<u32> {
-    Some(u32::from_le_bytes(take(r, 4)?.try_into().ok()?))
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b).ok()?;
+    Some(u32::from_le_bytes(b))
 }
 fn u64le<R: Read>(r: &mut R) -> Option<u64> {
-    Some(u64::from_le_bytes(take(r, 8)?.try_into().ok()?))
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b).ok()?;
+    Some(u64::from_le_bytes(b))
 }
 fn string<R: Read>(r: &mut R) -> Option<String> {
     let n = u64le(r)?;
@@ -33,6 +37,11 @@ fn string<R: Read>(r: &mut R) -> Option<String> {
 /// Read past `n` bytes without keeping them. False at the end of the input:
 /// a length no file backs is a malformed header, found without allocating it.
 fn skip_bytes<R: Read>(r: &mut R, n: u64) -> Option<()> {
+    // A vocabulary is hundreds of thousands of words of a few bytes each.
+    let mut word = [0u8; 64];
+    if n <= word.len() as u64 {
+        return r.read_exact(&mut word[..n as usize]).ok();
+    }
     let skipped = std::io::copy(&mut r.by_ref().take(n), &mut std::io::sink()).ok()?;
     (skipped == n).then_some(())
 }
@@ -266,6 +275,14 @@ pub fn read_header<R: Read>(
 /// split one (`…-00001-of-00003.gguf`, named by any of its shards) —
 /// llama.cpp opens the first and reads the rest with it.
 pub fn model_files(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    match shards(path) {
+        Some(all) => all.into_iter().filter(|p| p.is_file()).collect(),
+        None => vec![path.to_path_buf()],
+    }
+}
+
+/// The files a split model is made of, there or not, as its name counts them.
+fn shards(path: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let stem = name.strip_suffix(".gguf").unwrap_or(name);
     // -DDDDD-of-DDDDD: ASCII, so a cut off a character boundary is not one.
@@ -276,13 +293,8 @@ pub fn model_files(path: &std::path::Path) -> Vec<std::path::PathBuf> {
             b[0] == b'-' && b[1..6].iter().all(u8::is_ascii_digit) && &t[6..10] == "-of-" && b[10..].iter().all(u8::is_ascii_digit)
         })
         .and_then(|(head, t)| Some((head, t[11..].parse::<u32>().ok()?)));
-    match split {
-        Some((head, n)) if n > 0 && n <= 999 => (1..=n)
-            .map(|i| path.with_file_name(format!("{head}-{i:05}-of-{n:05}.gguf")))
-            .filter(|p| p.is_file())
-            .collect(),
-        _ => vec![path.to_path_buf()],
-    }
+    let (head, n) = split.filter(|(_, n)| (1..=999).contains(n))?;
+    Some((1..=n).map(|i| path.with_file_name(format!("{head}-{i:05}-of-{n:05}.gguf"))).collect())
 }
 
 /// A reader that counts what is read through it.
@@ -298,11 +310,15 @@ impl<R: Read> Read for Counted<R> {
     }
 }
 
-/// The bytes each tensor's data takes in one GGUF file, from its tensor table:
-/// a tensor runs from its offset to the next one's, the last to the end of the
-/// file — so no table of ggml types is needed, and a type newer than this code
-/// is measured all the same. Alignment padding counts with the tensor before it.
-fn tensor_spans(path: &std::path::Path) -> Option<Vec<(String, u64)>> {
+/// Where a GGUF file's tensors lie.
+struct Table {
+    /// Each tensor's name, elements, ggml type, and offset in the data.
+    tensors: Vec<(String, u64, u32, u64)>,
+    /// The bytes of data the file holds; `None` when it ends before them.
+    data_len: Option<u64>,
+}
+
+fn read_table(path: &std::path::Path) -> Option<Table> {
     let f = std::fs::File::open(path).ok()?;
     let file_len = f.metadata().ok()?.len();
     let mut r = Counted { inner: std::io::BufReader::with_capacity(1 << 16, f), n: 0 };
@@ -332,18 +348,89 @@ fn tensor_spans(path: &std::path::Path) -> Option<Vec<(String, u64)>> {
         if n_dims > 8 {
             return None;
         }
-        skip_bytes(&mut r, 8 * u64::from(n_dims))?;
-        let _ggml_type = u32le(&mut r)?;
+        let mut elements = 1u64;
+        for _ in 0..n_dims {
+            elements = elements.saturating_mul(u64le(&mut r)?);
+        }
+        let ggml_type = u32le(&mut r)?;
         let offset = u64le(&mut r)?;
-        table.push((name, offset));
+        table.push((name, elements, ggml_type, offset));
     }
-    let data_len = file_len.checked_sub(r.n.div_ceil(alignment) * alignment)?;
-    let mut starts: Vec<u64> = table.iter().map(|(_, o)| *o).collect();
+    Some(Table { tensors: table, data_len: file_len.checked_sub(r.n.div_ceil(alignment) * alignment) })
+}
+
+/// The elements in a block of a ggml type, and the bytes it takes. `None` for
+/// a type newer than this table.
+fn type_block(ggml_type: u32) -> Option<(u64, u64)> {
+    Some(match ggml_type {
+        24 | 43 => (1, 1),
+        1 | 25 | 30 => (1, 2),
+        0 | 26 => (1, 4),
+        27 | 28 => (1, 8),
+        2 | 20 => (32, 18),
+        3 => (32, 20),
+        6 => (32, 22),
+        7 => (32, 24),
+        8 => (32, 34),
+        9 => (32, 36),
+        39 => (32, 17),
+        10 => (256, 84),
+        11 | 21 => (256, 110),
+        12 => (256, 144),
+        13 => (256, 176),
+        14 => (256, 210),
+        15 => (256, 292),
+        16 => (256, 66),
+        17 => (256, 74),
+        18 => (256, 98),
+        19 => (256, 50),
+        22 => (256, 82),
+        23 => (256, 136),
+        29 => (256, 56),
+        34 => (256, 54),
+        35 => (256, 66),
+        40 => (64, 36),
+        41 => (128, 18),
+        42 => (64, 18),
+        143 => (128, 28),
+        _ => return None,
+    })
+}
+
+/// Whether a GGUF file is all there: every tensor its table names ends within
+/// it. One whose copy or download was cut short has the table, which comes
+/// first, and not the end of the weights.
+fn is_whole(path: &std::path::Path) -> bool {
+    let Some(table) = read_table(path) else { return false };
+    let Some(last) = table.tensors.iter().max_by_key(|t| t.3) else { return true };
+    let (_, elements, ggml_type, at) = last;
+    let bytes = match type_block(*ggml_type) {
+        Some((n, size)) => (elements / n).saturating_mul(size),
+        // Of an unknown type, that it begins is all that can be asked.
+        None => 1,
+    };
+    table.data_len.is_some_and(|have| at.saturating_add(bytes) <= have)
+}
+
+/// The files a GGUF model lacks: a shard that is not there, or any that is not
+/// whole. Empty for one that can be loaded.
+pub fn lacking(path: &std::path::Path) -> Vec<String> {
+    super::whole::lacking(shards(path).unwrap_or_else(|| vec![path.to_path_buf()]), is_whole)
+}
+
+/// The bytes each tensor's data takes in one GGUF file, from its tensor table:
+/// a tensor runs from its offset to the next one's, the last to the end of the
+/// file — so no table of ggml types is needed, and a type newer than this code
+/// is measured all the same. Alignment padding counts with the tensor before it.
+fn tensor_spans(path: &std::path::Path) -> Option<Vec<(String, u64)>> {
+    let Table { tensors: table, data_len } = read_table(path)?;
+    let data_len = data_len?;
+    let mut starts: Vec<u64> = table.iter().map(|t| t.3).collect();
     starts.sort_unstable();
     Some(
         table
             .into_iter()
-            .map(|(name, at)| {
+            .map(|(name, _, _, at)| {
                 let end = starts.get(starts.partition_point(|&s| s <= at)).copied().unwrap_or(data_len);
                 (name, end.saturating_sub(at))
             })
@@ -553,6 +640,50 @@ pub(crate) mod tests {
         }
         b.resize(b.len().div_ceil(32) * 32 + data as usize, 0);
         b
+    }
+
+    /// The sizes of the types are the engine's own.
+    #[test]
+    fn a_types_block_is_the_engines() {
+        for t in 0..llama_cpp_sys_2::GGML_TYPE_COUNT as u32 {
+            let (n, size) = unsafe { (llama_cpp_sys_2::ggml_blck_size(t as _), llama_cpp_sys_2::ggml_type_size(t as _)) };
+            // Those it no longer reads have no size.
+            if n > 0 {
+                assert_eq!(type_block(t), Some((n as u64, size as u64)), "type {t}");
+            }
+        }
+    }
+
+    /// A file cut anywhere in its weights is not whole, one cut in its header
+    /// is not, and a split model is short of the shards that are not there.
+    #[test]
+    fn a_model_cut_short_or_short_of_a_shard_lacks_what_it_lacks() {
+        let dir = std::env::temp_dir().join(format!("chaty-gguf-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Three F32 tensors of one element each: 4 bytes from their offsets.
+        let full = gguf_with_data(&[("a", 0), ("c", 64), ("b", 32)], 68);
+        let one = dir.join("m.gguf");
+        let lacks = |bytes: &[u8]| {
+            std::fs::write(&one, bytes).unwrap();
+            lacking(&one)
+        };
+        assert_eq!(lacks(&full), Vec::<String>::new(), "no padding after the last tensor is needed");
+        assert_eq!(lacks(&full[..full.len() - 1]), ["m.gguf"], "a byte short, in the last tensor");
+        assert_eq!(lacks(&full[..full.len() - 40]), ["m.gguf"]);
+        assert_eq!(lacks(&full[..60]), ["m.gguf"], "in the header");
+        assert_eq!(lacks(b""), ["m.gguf"]);
+        assert_eq!(lacks(&gguf_with_data(&[], 0)), Vec::<String>::new(), "a first shard may hold no tensors");
+        std::fs::remove_file(&one).unwrap();
+        assert_eq!(lacking(&one), ["m.gguf"], "gone since it was listed");
+        let shard = |i: u32| dir.join(format!("s-{i:05}-of-00003.gguf"));
+        std::fs::write(shard(1), &full).unwrap();
+        std::fs::write(shard(3), &full[..full.len() - 8]).unwrap();
+        assert_eq!(lacking(&shard(1)), ["s-00002-of-00003.gguf", "s-00003-of-00003.gguf"]);
+        std::fs::write(shard(2), &full).unwrap();
+        std::fs::write(shard(3), &full).unwrap();
+        assert!(lacking(&shard(1)).is_empty(), "and whole once they came");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A model's count leaves out its per-layer tables and its MTP layers,

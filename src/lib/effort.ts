@@ -21,6 +21,20 @@ export function effortLabel(rung: string, t: (key: TKey) => string): string {
   return key ? t(key) : rung;
 }
 
+/** What there is to pick of a model's thinking: nothing for one that cannot
+ *  think; its own ladder's rungs, whatever their number; for one that thinks
+ *  or doesn't, just that in chat, and Chaty's own levels in Code. "off" is
+ *  among them for a model that cannot be asked not to think as well — shown,
+ *  and not to be had. */
+export function thinkChoices(
+  model: { supportsThinking: boolean; effortLevels?: string[] } | null | undefined,
+  chat: boolean,
+): string[] {
+  if (!model?.supportsThinking) return [];
+  if (model.effortLevels?.length) return ["off", ...model.effortLevels];
+  return chat ? ["off", "on"] : ["off", "normal", "deep"];
+}
+
 /** Which tab of the code-mode thinking switch is lit.
  *
  *  Without a ladder the tab IS the mode. With one, every tab but `off` stands

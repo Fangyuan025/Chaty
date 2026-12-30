@@ -33,6 +33,8 @@ import { ImagePreview } from "./components/ImagePreview";
 import { keepInWindow } from "./lib/keepInWindow";
 import { ImageThumb } from "./components/ImageThumb";
 import { ModelPicks } from "./components/ModelPicks";
+import { ThinkPicker } from "./components/ThinkPicker";
+import { firstRecentModels, modelsToBeginWith, noteModelUsed, recentModels } from "./lib/recentModels";
 import { UserCopy, UserText } from "./components/UserText";
 import { withErrorNote } from "./lib/reasoning";
 import { localSave } from "./lib/localSave";
@@ -46,7 +48,7 @@ import { useI18n, type Lang, type TKey, detectLang, agentLang } from "./lib/i18n
 import { chatyFacts, chatyPrompt, earlierModels, warmChatyFacts } from "./lib/chatyPrompt";
 import { startUpdateDownload, useUpdateDownload } from "./lib/updateDownload";
 import { listen } from "@tauri-apps/api/event";
-import { clampRung, effortLabel } from "./lib/effort";
+import { clampRung } from "./lib/effort";
 import { watchContentHeight } from "./lib/autoGrow";
 /** Ceiling for the chat composer, matching `.input-row textarea` max-height. */
 const COMPOSER_MAX_H = 200;
@@ -114,6 +116,7 @@ import {
   imageModelProbe,
   musicModelProbe,
   listConversations,
+  isCutShort,
   listModels,
   keptCaches,
   codeSessionInViewNow,
@@ -409,8 +412,15 @@ export default function App() {
   /** Typed into the model menu to find a model among many. */
   const [modelFilter, setModelFilter] = useState("");
   // The menu's models as listed: those the filter keeps, by kind.
+  /** The chat models that are all there. */
+  const chatModels = useMemo(() => availableModels.filter((m) => (m.kind ?? "chat") === "chat" && !isCutShort(m)), [availableModels]);
+  /** The models loaded last, newest first. */
+  const [usedModels, setUsedModels] = useState(recentModels);
+  useEffect(() => {
+    if (model?.path) setUsedModels(noteModelUsed(model.path));
+  }, [model?.path]);
   /** The few offered on the empty page when no model is up. */
-  const chatModels = useMemo(() => availableModels.filter((m) => (m.kind ?? "chat") === "chat").slice(0, 5), [availableModels]);
+  const begin = useMemo(() => modelsToBeginWith(chatModels, usedModels), [chatModels, usedModels]);
   const menuGroups = useMemo(() => {
     const f = modelFilter.trim().toLowerCase();
     const kept = availableModels.filter((m) => !f || m.name.toLowerCase().includes(f) || (m.family ?? "").toLowerCase().includes(f));
@@ -462,6 +472,19 @@ export default function App() {
    *  while the ring stays on the last reply's count until this one is done. */
   const [liveStats, setLiveStats] = useState<{ tokens: number; tps: number } | null>(null);
   const [loadingModel, setLoadingModel] = useState(false);
+  /** Models are offered on the empty page: none is up, or coming, and the app
+   *  is not still starting. */
+  const offering = !model && !loadingModel && modelsListed;
+  // Those that are there now: one can have been deleted, or the disk it is on
+  // taken out, since they were listed — while Chaty was in the background,
+  // most of all.
+  useEffect(() => {
+    if (!offering) return;
+    const look = () => void listModels().then(setAvailableModels).catch(console.error);
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [offering]);
   /** The engine is at work — a reply, a Code turn, a load: the model stays as it is. */
   const engineBusy = busy || loadingModel || !!codeAct.run;
   /** What waits on the Code turn says, wherever it waits. */
@@ -987,6 +1010,11 @@ export default function App() {
    *  not to think, whatever the switch was left at for the others — which
    *  keeps its own setting for when one of them is loaded again. */
   const thinkOn = thinkEnabled || !!model?.thinkOnly;
+  /** The replies here that were asked for without thinking: what a model
+   *  thinks all the same is not shown on them. By the reply and not by the
+   *  switch, which took the thoughts off every reply above as it was turned
+   *  off, and left one that was thinking blank. */
+  const askedNoThought = useRef(new Set<string>());
   // The app as it starts, a conversation opened, a mode turned to, a model
   // picked: ready to be typed in.
   useEffect(() => {
@@ -1194,11 +1222,20 @@ export default function App() {
     let level = 0;
     let applied: (typeof FITS)[number] = "";
     const enteredAt = [0, 0, 0];
-    const cut = () =>
-      [...el.querySelectorAll<HTMLElement>(".cm-ws-name, .model-chip .chip-name")].some(
-        (n) => n.offsetParent && n.scrollWidth > n.clientWidth + 1,
-      );
+    const names = () => [...el.querySelectorAll<HTMLElement>(".cm-ws-name, .model-chip .chip-name")].filter((n) => n.offsetParent);
+    // By the row, that is: a name longer than any is shown is cut in every row.
+    const cut = () => names().some((n) => n.scrollWidth > n.clientWidth + 1 && !(n.clientWidth + 1 >= parseFloat(getComputedStyle(n).maxWidth)));
+    let named = "";
     const fit = () => {
+      // The chip on its way from one width to the next cuts what it shows, for
+      // as long as that takes: every load left the row stepped down.
+      if (el.querySelector<HTMLElement>(".model-chip")?.style.width) return later();
+      // Other names: how far the row stepped down for the last says nothing.
+      const shown = names().map((n) => n.textContent).join("\n");
+      if (shown !== named) {
+        named = shown;
+        level = 0;
+      }
       // What the controls have, past Windows' and Linux's window buttons.
       const w = el.clientWidth - (el.querySelector<HTMLElement>(".win-controls")?.offsetWidth ?? 0);
       const floor = w < 560 ? 2 : w < 640 ? 1 : 0;
@@ -1340,6 +1377,9 @@ export default function App() {
       try {
         const models = await listModels().catch(() => [] as ModelEntry[]);
         setAvailableModels(models);
+        if (recentModels().length === 0) {
+          setUsedModels(firstRecentModels(localStorage.getItem(LAST_MODEL_KEY), await listConversations().catch(() => [])));
+        }
         // If the backend still holds a model (e.g. after a frontend-only reload), reuse it.
         const current = await getModel();
         if (current) {
@@ -3790,6 +3830,8 @@ ${pdf ? ready : ""}
     // other, and issue #14 asked for a searched answer the model reasons over.
     const { think: thinkParam, effort: effortParam } = askThinking;
     const wantNoThink = !thinkOn;
+    if (wantNoThink) askedNoThought.current.add(asstId);
+    else askedNoThought.current.delete(asstId);
     if (modelHistory.length > 0 && model?.thinkSwitch && wantNoThink) {
       const last = modelHistory[modelHistory.length - 1];
       last.content = `${last.content}\n/no_think`;
@@ -4552,7 +4594,7 @@ ${pdf ? ready : ""}
         ]
       : []),
     ...availableModels
-      .filter((m) => m.path !== model?.path)
+      .filter((m) => m.path !== model?.path && !isCutShort(m))
       .map((m) => ({
         id: `model:${m.path}`,
         icon: "cube",
@@ -4659,10 +4701,22 @@ ${pdf ? ready : ""}
     },
   };
 
-  // Not while the app is still starting, or a model is coming.
-  const picks =
-    model || loadingModel || !modelsListed ? null : (
-      <ModelPicks models={chatModels} disabled={engineBusy} sizeOf={fmtGbFromMb} onPick={switchModel} onSetup={() => setShowSetup(true)} />
+  const picks = !offering ? null : (
+      <ModelPicks
+        {...begin}
+        disabled={engineBusy}
+        sizeOf={fmtGbFromMb}
+        onPick={switchModel}
+        onAll={
+          chatModels.length > begin.recent.length + begin.others.length
+            ? () => {
+                void refreshModels();
+                setShowModelMenu(true);
+              }
+            : undefined
+        }
+        onSetup={() => setShowSetup(true)}
+      />
     );
 
   return (
@@ -4926,7 +4980,7 @@ ${pdf ? ready : ""}
                       searching={streamingId === m.id ? searching : ""}
                       composing={streamingId === m.id && composing}
                       prefill={streamingId === m.id ? prefill : null}
-                      hideThinking={!thinkOn}
+                      hideThinking={askedNoThought.current.has(m.id)}
                       sources={m.sources}
                       onSkipThink={streamingId === m.id ? skipThought : undefined}
                     />
@@ -5088,10 +5142,9 @@ ${pdf ? ready : ""}
             </div>
             </div>
             {/* One box, as Code's and the studios' are: the message, and under
-                it what goes with it — the + menu, the switches that are on for
-                the next message (each turned off from here; thinking shows only
-                for a model that can think), how the last one ran, the mic and
-                Send. A click on the box's own ground is a click on the text. */}
+                it what goes with it — the + menu, how deep a model that can
+                think does, the switches that are on for the next message (each
+                turned off from here), how the last one ran, the mic and Send. A click on the box's own ground is a click on the text. */}
             <div className="input-row cbox" onMouseDown={focusBoxText}>
               <Exit ms={200} collapse>{(attachment || attachError || attachingHere) && (
                 <div className="attach-bar">
@@ -5279,81 +5332,6 @@ ${pdf ? ready : ""}
                           </button>
                         </div>
                       </div>
-                      {/* Thinking. Models with a native effort ladder (Qwen3.8)
-                          get a submenu of their own rungs; every other model
-                          keeps the plain on/off item, byte-for-byte as before. */}
-                      {(model?.effortLevels?.length ?? 0) > 0 ? (
-                        <div className="tool-group">
-                          <button
-                            className={`tool-item tool-parent ${thinkOn ? "on" : ""} ${model?.thinkOnly ? "fixed" : ""}`}
-                            onClick={() => {
-                              if (!model?.thinkOnly) setThinkEnabled(!thinkEnabled);
-                            }}
-                            aria-disabled={model?.thinkOnly || undefined}
-                            title={model?.thinkOnly ? t("thinkAlways") : t("effortHint")}
-                          >
-                            <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                              <path d="M9.5 18h5M10.5 21h3" strokeLinecap="round" />
-                              <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" strokeLinejoin="round" />
-                            </svg>
-                            <span className="ti-label">{t("toolThink")}</span>
-                            {model?.thinkOnly ? (
-                              <span className="ti-always">{t("thinkAlwaysShort")}</span>
-                            ) : (
-                              <span className="ti-check">
-                                {thinkEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
-                              </span>
-                            )}
-                            <span className="ti-caret">›</span>
-                          </button>
-                          <div className="tool-submenu">
-                            {(model?.effortLevels ?? []).map((lvl) => (
-                              <button
-                                key={lvl}
-                                className={`tool-item ${thinkOn && effortRung === lvl ? "on" : ""}`}
-                                onClick={() => {
-                                  setEffort(lvl);
-                                  setThinkEnabled(true);
-                                }}
-                              >
-                                <span className="ti-label">{effortLabel(lvl, t)}</span>
-                                <span className="ti-check">
-                                  {thinkOn && effortRung === lvl ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                      <button
-                        className={`tool-item ${thinkOn && model?.supportsThinking ? "on" : ""} ${model?.thinkOnly ? "fixed" : ""}`}
-                        onClick={() => {
-                          if (!model?.thinkOnly) setThinkEnabled(!thinkEnabled);
-                        }}
-                        disabled={!model?.supportsThinking}
-                        aria-disabled={model?.thinkOnly || undefined}
-                        title={
-                          model && !model.supportsThinking
-                            ? t("thinkUnsupported")
-                            : model?.thinkOnly
-                              ? t("thinkAlways")
-                              : undefined
-                        }
-                      >
-                        <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                          <path d="M9.5 18h5M10.5 21h3" strokeLinecap="round" />
-                          <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" strokeLinejoin="round" />
-                        </svg>
-                        <span className="ti-label">{t("toolThink")}</span>
-                        {model?.thinkOnly ? (
-                          <span className="ti-always">{t("thinkAlwaysShort")}</span>
-                        ) : (
-                          <span className="ti-check">
-                            {thinkEnabled && model?.supportsThinking ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
-                          </span>
-                        )}
-                      </button>
-                      )}
                       <button
                         className={`tool-item ${webDesign ? "on" : ""}`}
                         onClick={() => setWebDesign((v) => !v)}
@@ -5409,22 +5387,25 @@ ${pdf ? ready : ""}
                     </div>
                   )}</Exit>
                 </div>
+                <ThinkPicker
+                  chat
+                  model={model}
+                  thinkMode={thinkOn ? "on" : "off"}
+                  rung={effortRung}
+                  disabled={false}
+                  mac={IS_MACOS}
+                  onPick={(to) => {
+                    // Of a model that only thinks, the switch says nothing:
+                    // it stays as it was left for the others.
+                    if (!model?.thinkOnly) setThinkEnabled(to !== "off");
+                    if (to !== "off" && to !== "on") setEffort(to);
+                  }}
+                />
                 {(() => {
-                  /** `off` absent: a switch that is on for good (thinking, on a
-                   *  model that only thinks), shown but not offered to turn off. */
-                  const flags: { key: string; icon: React.ReactNode; label: string; off?: () => void }[] = [];
+                  const flags: { key: string; icon: React.ReactNode; label: string; off: () => void }[] = [];
                   const ico = (d: React.ReactNode) => (
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
                   );
-                  if (thinkOn && model?.supportsThinking) {
-                    const rung = (model.effortLevels?.length ?? 0) > 0 ? ` · ${effortLabel(effortRung, t)}` : "";
-                    flags.push({
-                      key: "think",
-                      icon: ico(<><path d="M9.5 18h5M10.5 21h3" /><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" /></>),
-                      label: t("flagThink") + rung,
-                      off: model.thinkOnly ? undefined : () => setThinkEnabled(false),
-                    });
-                  }
                   if (webEnabled)
                     flags.push({
                       key: "web",
@@ -5459,27 +5440,20 @@ ${pdf ? ready : ""}
                   if (flags.length === 0) return null;
                   return (
                     <div className="flags">
-                      {flags.map((f) =>
-                        f.off ? (
-                          <button
-                            key={f.key}
-                            type="button"
-                            className="flag"
-                            onClick={f.off}
-                            title={`${t("chipOff")} · ${f.label}`}
-                            aria-label={`${t("chipOff")} ${f.label}`}
-                          >
-                            <span className="flag-ico">{f.icon}</span>
-                            <span className="flag-x"><Icon name="x" size={10} strokeWidth={2.4} /></span>
-                            <span className="flag-label">{f.label}</span>
-                          </button>
-                        ) : (
-                          <span key={f.key} className="flag fixed" title={t("thinkAlways")}>
-                            <span className="flag-ico">{f.icon}</span>
-                            <span className="flag-label">{f.label}</span>
-                          </span>
-                        ),
-                      )}
+                      {flags.map((f) => (
+                        <button
+                          key={f.key}
+                          type="button"
+                          className="flag"
+                          onClick={f.off}
+                          title={`${t("chipOff")} · ${f.label}`}
+                          aria-label={`${t("chipOff")} ${f.label}`}
+                        >
+                          <span className="flag-ico">{f.icon}</span>
+                          <span className="flag-x"><Icon name="x" size={10} strokeWidth={2.4} /></span>
+                          <span className="flag-label">{f.label}</span>
+                        </button>
+                      ))}
                     </div>
                   );
                 })()}
@@ -5488,12 +5462,14 @@ ${pdf ? ready : ""}
                   <div className="stats">
                     {liveStats ? (
                       // The reply being written: its count and rate as they grow.
-                      <span className="stats-live">
-                        {liveStats.tokens} tokens{liveStats.tps > 0 ? ` · ${liveStats.tps.toFixed(1)} tok/s` : ""}
+                      <span className="stats-text stats-live">
+                        <span>{liveStats.tokens} tokens</span>
+                        {liveStats.tps > 0 && <span>{` · ${liveStats.tps.toFixed(1)} tok/s`}</span>}
                       </span>
                     ) : stats && !stats.restored && (
-                      <>
-                        {stats.completionTokens} tokens · {stats.tokensPerSecond.toFixed(1)} tok/s
+                      <span className="stats-text">
+                        <span>{stats.completionTokens} tokens</span>
+                        <span>{` · ${stats.tokensPerSecond.toFixed(1)} tok/s`}</span>
                         {/* Why it ended, once it has. */}
                         {stats.stopReason && !streamingId ? (
                           <span
@@ -5517,7 +5493,7 @@ ${pdf ? ready : ""}
                                       : stats.stopReason}
                           </span>
                         ) : null}
-                      </>
+                      </span>
                     )}
                     {stats && (stats.nCtx ?? model?.nCtx) ? (
                       <ContextRing
@@ -5759,7 +5735,7 @@ ${pdf ? ready : ""}
                 ) : null}
               </>
             ) : (
-              t("noModel")
+              <span className="chip-name">{t("noModel")}</span>
             )}
             </span>
             <span className={`chip-caret ${showModelMenu ? "open" : ""}`}><Icon name="chevron-down" size={11} strokeWidth={2} /></span>
@@ -5846,6 +5822,9 @@ ${pdf ? ready : ""}
                                 <span className="mm-vision" title={t("visionBadgeTip")}>
                                   {t("visionBadge")}
                                 </span>
+                              ) : null}
+                              {isCutShort(m) ? (
+                                <span className="mm-warn" title={t("cutShortBadgeTip", { files: (m.missing ?? []).join(", ") })}>{t("cutShortBadge")}</span>
                               ) : null}
                               {m.kind === "image" && menuGroups.length < 2 ? (
                                 <span className="mm-img" title={m.family ? `${t("imageBadgeTip")} · ${m.family}` : t("imageBadgeTip")}>
