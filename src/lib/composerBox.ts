@@ -43,7 +43,7 @@ export function useGlide(box: RefObject<HTMLElement | null>, fresh: boolean): ()
     const from = top.current;
     // Nothing moves in a window that is covered or hidden: it would be found
     // standing where it set out from.
-    if (!el || from === null || !el.offsetParent || document.hidden || prefersStill()) return;
+    if (!el || from === null || !el.offsetParent || prefersStill()) return;
     const by = from - el.getBoundingClientRect().top;
     if (Math.abs(by) < 8) return;
     el.animate([{ transform: `translateY(${by}px)` }, { transform: "none" }], {

@@ -1,7 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "../lib/modKey";
-import { imeEnter } from "../lib/ime";
-import { answers, dialogOpen, givesBack, toComposer, escTaken } from "../lib/focus";
+import { answers, dialogOpen, toComposer, escTaken } from "../lib/focus";
 import { createPortal, flushSync } from "react-dom";
 import { RECENCY_LABEL, recencyGroups } from "../lib/recency";
 import { keepInView, keepListInWindow } from "../lib/keepInWindow";
@@ -18,7 +17,7 @@ import { focusBoxText, useGlide } from "../lib/composerBox";
 /** Matches `.cm-input` max-height. */
 const CM_COMPOSER_MAX_H = 200;
 import { effortLabel, intensityOf, thinkTabActive } from "../lib/effort";
-import { changeCounts, diffLines } from "../lib/diff";
+import { changeCounts } from "../lib/diff";
 import {
   activityOf,
   deniedCount,
@@ -92,10 +91,6 @@ import { buildCodeTrace } from "../lib/codeTrace";
 import {
   primeCode,
   AgentSignal,
-  argContent,
-  argEdits,
-  argNew,
-  argOld,
   argPath,
   runAgentTurn,
   IS_WINDOWS,
@@ -122,6 +117,7 @@ import { DiffStat } from "./DiffStat";
 import { prefillPct } from "../lib/prefill";
 import { ContextRing } from "./ContextRing";
 import { Exit } from "./Exit";
+import { ApprovalCard, DirCard, QuestionCard, SudoCard, type Approval } from "./AskCard";
 import { BusyNote } from "./BusyNote";
 import { UserCopy } from "./UserText";
 import { prefersStill, shrinking, useHeightOnChange } from "../lib/smoothHeight";
@@ -540,6 +536,9 @@ const SUM_KEY: Record<WorkKind, TKey> = {
   browser: "sumBrowser",
   validate: "sumValidate",
   image: "sumImage",
+  asked: "sumAsked",
+  skill: "sumSkill",
+  memory: "sumMemory",
   other: "sumOther",
 };
 
@@ -1075,12 +1074,7 @@ export function CodeMode({
    *  it, otherwise whatever Chaty's current intensity maps onto, otherwise the
    *  ladder's second rung — which is where the old three-rung default sat. */
   const rung = useMemo(() => rungOf(effortLevels, codeEffort, runThink), [effortLevels, codeEffort, runThink]);
-  const [approval, setApproval] = useState<{
-    call: ToolCall;
-    resolve: (ok: boolean | "plan") => void;
-    /** Asked while the call is still being written: only its file is known. */
-    early?: boolean;
-  } | null>(null);
+  const [approval, setApproval] = useState<Approval | null>(null);
   /** The question put early for the file change being written, and its
    *  answer — handed back when the whole call comes to be approved. */
   const earlyAskRef = useRef<{ key: string; answer: Promise<boolean | "plan"> } | null>(null);
@@ -1091,8 +1085,6 @@ export function CodeMode({
   const [dirAsk, setDirAsk] = useState<{ dir: string; resolve: (ok: boolean) => void } | null>(null);
   /** High-risk sudo command awaiting explicit user permission (always asks). */
   const [sudoAsk, setSudoAsk] = useState<{ cmd: string; resolve: (r: { ok: boolean; password?: string }) => void } | null>(null);
-  /** Password typed into the sudo dialog (masked; cleared the moment it resolves). */
-  const [sudoPw, setSudoPw] = useState("");
   /** Directories granted beyond the workspace this session (header chips). */
   const [dirGrants, setDirGrants] = useState<string[]>([]);
   const [ask, setAsk] = useState<{ question: string; options: string[]; resolve: (choice: string) => void } | null>(null);
@@ -1108,7 +1100,6 @@ export function CodeMode({
   useEffect(() => {
     if (approval || ask || dirAsk || sudoAsk) askAttention();
   }, [approval, ask, dirAsk, sudoAsk]);
-  const [askText, setAskText] = useState("");
   const [slashSel, setSlashSel] = useState(0);
   const [atFiles, setAtFiles] = useState<string[]>([]);
   const [atSel, setAtSel] = useState(0);
@@ -1549,6 +1540,9 @@ export function CodeMode({
       syncJump();
     });
     obs.observe(content);
+    // Its own height as well: a question on the box, or a message of some
+    // lines, takes from it, and the end went behind them.
+    obs.observe(el);
     return () => obs.disconnect();
   }, [msgs.length > 0, syncJump, pinEnd]);
 
@@ -1569,7 +1563,7 @@ export function CodeMode({
       const digit = /^[1-9]$/.test(e.key);
       if (e.key !== "Enter" && e.key !== "Escape" && !digit) return;
       const at = e.target as HTMLElement | null;
-      const inCard = !!at?.closest?.(".cm-approve-backdrop");
+      const inCard = !!at?.closest?.(".ask-card");
       const field = at?.closest?.<HTMLInputElement>("input, textarea, select, [contenteditable]");
       const box = !!field?.matches("[data-composer]");
       // Another field's key is that field's: a session renamed, a search.
@@ -1587,7 +1581,7 @@ export function CodeMode({
     const answerKey = (e: KeyboardEvent) => {
       if (sudoAsk) {
         // High-risk: require an explicit click to allow; Esc denies.
-        if (e.key === "Escape") { e.preventDefault(); sudoAsk.resolve({ ok: false }); setSudoAsk(null); setSudoPw(""); }
+        if (e.key === "Escape") { e.preventDefault(); sudoAsk.resolve({ ok: false }); setSudoAsk(null); }
         return;
       }
       if (dirAsk) {
@@ -2179,7 +2173,7 @@ export function CodeMode({
     setApproval(null);
     sudoAsk?.resolve({ ok: false });
     setSudoAsk(null);
-    setSudoPw("");
+   
     dirAsk?.resolve(false);
     setDirAsk(null);
     ask?.resolve("");
@@ -2350,7 +2344,11 @@ export function CodeMode({
         // Documents (extracted) and non-vision images (OCR) both go here.
         // While one is read the message waits: sent, it went without it.
         const id = uid();
-        setFilesRead((cur) => [...cur, { id, name: attachmentName(path) }]);
+        const one = { id, name: attachmentName(path) };
+        setFilesRead((cur) => [...cur, one]);
+        // Now, not with the next render: a small file is read before it, and
+        // was taken for one given up on.
+        filesReadRef.current = [...filesReadRef.current, one];
         try {
           const att = await readAttachment(path);
           if (!filesReadRef.current.some((r) => r.id === id)) return;
@@ -2715,7 +2713,6 @@ export function CodeMode({
       onAskUser: (question, options) => {
         ping(t("notifyCodeQuestion", { q: question }));
         return new Promise<string>((resolve) => {
-          setAskText("");
           setAsk({ question, options, resolve });
         });
       },
@@ -3522,7 +3519,7 @@ export function CodeMode({
           {/* What the agent is doing sits inside the composer, as chat's
               status line does: above it, the transcript's fade covered it. */}
           <Exit ms={200}>
-          {runningHere && (() => {
+          {runningHere && (!asked || approval?.early) && (() => {
             // The same words the folded run uses — what is going on now, the
             // tool it is by name — whichever way the steps are shown.
             const cur = msgs[msgs.length - 1];
@@ -3543,6 +3540,53 @@ export function CodeMode({
               </div>
             );
           })()}
+          </Exit>
+          {/* What the run waits on you for, on the box: the conversation it is
+              about stays in view, to be read and scrolled. */}
+          <Exit ms={220} collapse>
+            {!here ? null : sudoAsk ? (
+              <SudoCard
+                key="sudo"
+                cmd={sudoAsk.cmd}
+                onAnswer={(ok, password) => {
+                  sudoAsk.resolve({ ok, password });
+                  setSudoAsk(null);
+                  toComposer();
+                }}
+              />
+            ) : dirAsk ? (
+              <DirCard
+                key="dir"
+                dir={dirAsk.dir}
+                onAnswer={(ok) => {
+                  dirAsk.resolve(ok);
+                  setDirAsk(null);
+                  toComposer();
+                }}
+              />
+            ) : approval ? (
+              <ApprovalCard
+                key="approval"
+                ask={approval}
+                onAnswer={(ok, always) => {
+                  if (always) sessionAllowsRef.current.add(allowKeyFor(approval.call));
+                  approval.resolve(ok);
+                  setApproval(null);
+                  toComposer();
+                }}
+              />
+            ) : ask ? (
+              <QuestionCard
+                key="question"
+                question={ask.question}
+                options={ask.options}
+                onAnswer={(choice) => {
+                  ask.resolve(choice);
+                  setAsk(null);
+                  toComposer();
+                }}
+              />
+            ) : null}
           </Exit>
           {queue.length > 0 && queueSid === sid && (
             <div className="cm-queue">
@@ -3572,6 +3616,7 @@ export function CodeMode({
               message over it, and under it how it runs — thinking, what is
               asked before it is done, the context in use — and Send. */}
           <div className="cm-input-row cbox" onMouseDown={focusBoxText}>
+            <Exit ms={200} collapse>
             {(codeAttachments.length > 0 || refSessions.length > 0 || filesRead.length > 0 || attachErr) && (
               <div className="cm-attach-row">
                 {refSessions.map((r) => (
@@ -3629,6 +3674,7 @@ export function CodeMode({
                 {attachErr && <span className="cm-attach-err">{attachErr}</span>}
               </div>
             )}
+            </Exit>
             {slashMenu.length > 0 && (
               <div className="cm-slash" ref={keepListInWindow}>
                 {slashMenu.map((entry, i) => (
@@ -3682,6 +3728,8 @@ export function CodeMode({
                   ? t("cmPlaceholderNoModel")
                   : !workspace
                     ? t("cmPlaceholderNoWs")
+                    : here && ask
+                      ? t(ask.options.length > 0 ? "cmAskHere" : "cmAskHereOnly")
                     : runningHere
                       ? t("cmQueuePlaceholder")
                       : keptPlanning && keptPlanning === msgs[msgs.length - 1]?.id && mode === "plan"
@@ -3750,7 +3798,13 @@ export function CodeMode({
                 if (sends) {
                   e.preventDefault();
                   if (running) {
-                    if (here) void sendWhileRunning();
+                    // A question is up: what is typed here is its answer —
+                    // unless it came up as the message was being finished.
+                    if (here && ask && input.trim() && performance.now() - askedAt.current > 600) {
+                      ask.resolve(input.trim());
+                      setAsk(null);
+                      setInput("");
+                    } else if (here) void sendWhileRunning();
                     return;
                   }
                   if (held) return;
@@ -3868,158 +3922,6 @@ export function CodeMode({
       </main>
 
       <Exit>{previewImg && <ImagePreview path={previewImg} among={msgs.flatMap((m) => m.images ?? [])} onPick={setPreviewImg} onClose={() => setPreviewImg(null)} />}</Exit>
-      {here && sudoAsk && (() => {
-        const deny = () => { sudoAsk.resolve({ ok: false }); setSudoAsk(null); setSudoPw(""); };
-        const allow = () => { sudoAsk.resolve({ ok: true, password: sudoPw || undefined }); setSudoAsk(null); setSudoPw(""); };
-        return (
-          <div className="cm-approve-backdrop">
-            <div className="cm-approve cm-approve-danger" onMouseDown={(e) => e.stopPropagation()}>
-              <div className="cm-approve-title">{t("cmSudoTitle")}</div>
-              <pre className="cm-approve-cmd cm-approve-cmd-danger">{sudoAsk.cmd}</pre>
-              <div className="cm-approve-detail">{t("cmSudoHint")}</div>
-              <input
-                type="password"
-                ref={givesBack}
-                className="cm-sudo-pw"
-                autoFocus
-                autoComplete="off"
-                placeholder={t("cmSudoPwPlaceholder")}
-                value={sudoPw}
-                onChange={(e) => setSudoPw(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); allow(); } }}
-              />
-              <div className="cm-approve-detail cm-sudo-pw-note">{t("cmSudoPwNote")}</div>
-              <div className="cm-approve-actions">
-                <button className="cm-allow" onClick={deny}>{t("cmDeny")}</button>
-                <button className="cm-deny" onClick={allow}>{t("cmSudoAllow")}</button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-      {here && dirAsk && (
-        <div className="cm-approve-backdrop">
-          <div className="cm-approve" onMouseDown={(e) => e.stopPropagation()}>
-            <div className="cm-approve-title">{t("cmDirAskTitle")}</div>
-            <pre className="cm-approve-cmd">{dirAsk.dir}</pre>
-            <div className="cm-approve-detail">{t("cmDirAskHint")}</div>
-            <div className="cm-approve-actions">
-              <button className="cm-deny" onClick={() => { dirAsk.resolve(false); setDirAsk(null); }}>{t("cmDeny")}</button>
-              <button className="cm-allow" onClick={() => { dirAsk.resolve(true); setDirAsk(null); }}>{t("cmDirAllow")}</button>
-            </div>
-          </div>
-        </div>
-      )}
-      {here && approval && (
-        <div className={`cm-approve-backdrop${approval.early ? " early" : ""}`}>
-          <div className="cm-approve" onMouseDown={(e) => e.stopPropagation()}>
-            <div className="cm-approve-title">
-              {approval.call.name === "bash" || approval.call.name === "bash_bg" || approval.call.name === "bg_input"
-                ? t("cmApproveBash")
-                : t("cmApproveWrite")}
-            </div>
-            {/* For a command this is the whole command ("$ …"). It used to be
-                followed by the command again, which read as an explanation
-                that said nothing (issue #18). */}
-            <pre className="cm-approve-cmd">{toolSummary(approval.call)}</pre>
-            {approval.early && <div className="cm-approve-detail">{t("cmApproveWriting")}</div>}
-            {approval.call.name === "web_download" && (
-              <div className="cm-approve-detail">{String(approval.call.args.url ?? "")}</div>
-            )}
-            {!approval.early && (approval.call.name === "edit_file" || approval.call.name === "multi_edit") && (() => {
-              const edits = argEdits(approval.call.args);
-              // Multi-spot edit → group each change; single edit → one diff.
-              const groups =
-                edits.length > 0
-                  ? edits.map((e) => ({ old: e.old_string, new: e.new_string }))
-                  : [{ old: argOld(approval.call.args), new: argNew(approval.call.args) }];
-              return (
-                <pre className="cm-diff cm-approve-diff">
-                  {groups.flatMap((g, ei) => [
-                    ...(groups.length > 1
-                      ? [
-                          <div key={`h${ei}`} className="cm-dl ctx">
-                            <span className="cm-dl-mark"> </span>
-                            {`— ${t("cmEditN").replace("{n}", String(ei + 1))} —`}
-                          </div>,
-                        ]
-                      : []),
-                    ...diffLines(g.old, g.new).rows.map((l, i) => (
-                      <div key={`${ei}-${i}`} className={`cm-dl ${l.kind}`}>
-                        <span className="cm-dl-mark">{l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}</span>
-                        {l.text}
-                      </div>
-                    )),
-                  ])}
-                </pre>
-              );
-            })()}
-            {!approval.early && approval.call.name === "write_file" && (
-              <pre className="cm-diff cm-approve-diff">
-                {argContent(approval.call.args).split("\n").slice(0, 40).map((text, i) => (
-                  <div key={i} className="cm-dl add">
-                    <span className="cm-dl-mark">+</span>
-                    {text}
-                  </div>
-                ))}
-              </pre>
-            )}
-            <div className="cm-approve-actions">
-              <button
-                className="cm-allow-session"
-                onClick={() => {
-                  sessionAllowsRef.current.add(allowKeyFor(approval.call));
-                  approval.resolve(true);
-                  setApproval(null);
-                }}
-              >
-                {approval.call.name === "bash" || approval.call.name === "bash_bg"
-                  ? t("cmAllowAlwaysCmd", { cmd: allowKeyFor(approval.call).slice(4) })
-                  : t("cmAllowAlwaysEdits")}
-              </button>
-              <button className="cm-deny" onClick={() => { approval.resolve(false); setApproval(null); }}>{t("cmDeny")}</button>
-              <button className="cm-allow" onClick={() => { approval.resolve(true); setApproval(null); }}>{t("cmAllow")}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {here && ask && (
-        <div className="cm-approve-backdrop">
-          <div className="cm-ask" onMouseDown={(e) => e.stopPropagation()}>
-            <div className="cm-ask-label">{t("cmAskUser")}</div>
-            <div className="cm-ask-question">{ask.question}</div>
-            <div className="cm-ask-options">
-              {ask.options.map((opt, i) => (
-                <button
-                  key={i}
-                  className="cm-ask-opt"
-                  onClick={() => { ask.resolve(opt); setAsk(null); }}
-                >
-                  <span className="cm-ask-opt-key">{i + 1}</span>
-                  <span className="cm-ask-opt-text">{opt}</span>
-                </button>
-              ))}
-            </div>
-            <div className="cm-ask-custom">
-              <input
-                className="cm-ask-input"
-                placeholder={t("cmAskCustom")}
-                value={askText}
-                onChange={(e) => setAskText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !imeEnter(e) && askText.trim()) { ask.resolve(askText.trim()); setAsk(null); }
-                }}
-              />
-              <button
-                className="cm-ask-go"
-                disabled={!askText.trim()}
-                onClick={() => { ask.resolve(askText.trim()); setAsk(null); }}
-              >→</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

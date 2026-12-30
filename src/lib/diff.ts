@@ -80,6 +80,10 @@ export function diffLines(
 ): DiffResult {
   const a = before.length ? before.split("\n") : [];
   const b = after.length ? after.split("\n") : [];
+  // All new, or all gone: the closing newline is not one more line, empty,
+  // under the last — the count beside it (see lineCount) says so too.
+  if (!a.length && b.length > 1 && b[b.length - 1] === "") b.pop();
+  if (!b.length && a.length > 1 && a[a.length - 1] === "") a.pop();
 
   // Common prefix / suffix — untouched regions we never need to render or count.
   let s = 0;
@@ -138,4 +142,32 @@ export function changeCounts(before: string, after: string): { added: number; re
   if (!after) return { added: 0, removed: lineCount(before) };
   const d = diffLines(before, after, 0);
   return { added: d.added, removed: d.removed };
+}
+
+/** A diff's rows with the long stretches of unchanged lines between two
+ *  changes folded: a few lines on each side of a change stay, and what is
+ *  between is a `gap` that says how many lines it holds. */
+export type FoldedRow = DiffRow | { kind: "gap"; rows: DiffRow[] };
+
+/** Unchanged lines kept next to a change. */
+const NEAR = 3;
+
+export function foldUnchanged(rows: DiffRow[], near = NEAR): FoldedRow[] {
+  const out: FoldedRow[] = [];
+  for (let i = 0; i < rows.length; ) {
+    if (rows[i].kind !== "ctx") {
+      out.push(rows[i++]);
+      continue;
+    }
+    let end = i;
+    while (end < rows.length && rows[end].kind === "ctx") end++;
+    const head = i === 0 ? 0 : near;
+    const tail = end === rows.length ? 0 : near;
+    // Two lines hidden behind one that says so are no shorter to read.
+    if (end - i - head - tail > 2) {
+      out.push(...rows.slice(i, i + head), { kind: "gap", rows: rows.slice(i + head, end - tail) }, ...rows.slice(end - tail, end));
+    } else out.push(...rows.slice(i, end));
+    i = end;
+  }
+  return out;
 }

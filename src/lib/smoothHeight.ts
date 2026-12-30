@@ -10,6 +10,9 @@ import { flushSync } from "react-dom";
  *  the stylesheet already honoured, and the motion made from here did not). */
 export function prefersStill(): boolean {
   if (typeof document !== "undefined" && document.documentElement.dataset.motion === "reduce") return true;
+  // Out of sight (the window hidden or minimized) no frame is drawn, and
+  // what was to open stayed at no height until the window was back.
+  if (typeof document !== "undefined" && document.hidden) return true;
   return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 

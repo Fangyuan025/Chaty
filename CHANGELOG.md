@@ -24,6 +24,19 @@
 - **A menu stays in the window.** In a small one, the menus of the box open to
   the side that has room for them, and scroll if neither has.
 
+### Asked where you are looking
+
+- **What Code asks stands on its message box**, not in a window over a blurred
+  conversation: whether to run a command or change a file, a folder outside the
+  workspace, a `sudo` password, a question of the model's. What led up to it can
+  be read and scrolled while it waits.
+- **Answer a question by typing**, in the box you always type in, or pick one of
+  its answers by its number.
+- **A file written anew shows what changes in it**, against the file as it is,
+  where all of it was shown as added.
+- **A long diff is what changed**, with three lines around it. The rest is
+  folded into a line that says how many, and opens with a click.
+
 ### Where to begin
 
 - **No model loaded: the ones on this computer are on the page**, a click each,
@@ -52,6 +65,21 @@
 
 ### Smaller things
 
+- Notices stand over the conversation, one under another, with a cross to close
+  them. One stays while the pointer is on it, and what went wrong can be
+  selected and copied; a click on it closed it.
+- Menus, dialogs and panels are of one make, and darken the window behind them
+  alike. In a right-click menu what deletes is red.
+- The end of a conversation stays in view as the message box grows by a line.
+- The line of a running turn, an attachment taken off and the bar of a loading
+  model go smoothly, where they were gone in one frame.
+- A small file attached in Code could be read so fast that it was dropped with
+  nothing said.
+- The line over Code's folded steps also names questions asked, skills used and
+  things remembered.
+- One Stop for a picture or a song being made: the message box's.
+- "Set up for me" shows each build's size whole, and what it says of the models
+  is in Portuguese too.
 - The knowledge base's list is a list, with what adds documents on one side and
   what is made of them on the other.
 - In the settings, the numbers of the sliders are in one column at the right,

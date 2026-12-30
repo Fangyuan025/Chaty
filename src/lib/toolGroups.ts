@@ -50,6 +50,9 @@ export type WorkKind =
   | "browser"
   | "validate"
   | "image"
+  | "asked"
+  | "skill"
+  | "memory"
   | "other";
 
 const KIND: Record<string, WorkKind> = {
@@ -76,6 +79,9 @@ const KIND: Record<string, WorkKind> = {
   web_fetch: "fetch",
   validate_change: "validate",
   view_image: "image",
+  ask_user: "asked",
+  use_skill: "skill",
+  remember: "memory",
 };
 
 export function kindOf(name: string): WorkKind {

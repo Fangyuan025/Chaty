@@ -48,7 +48,7 @@ export const SUGGESTIONS: Suggestion[] = [
   { kind: "plan", zh: "给我三个适合周末的短途旅行点子", en: "Give me three ideas for a weekend getaway", pt: "Me dê três ideias para uma viagem de fim de semana" },
   { kind: "plan", zh: "帮我排一份一周的健康晚餐计划，附采购清单", en: "Plan a week of healthy dinners, with a shopping list", pt: "Planeje uma semana de jantares saudáveis, com lista de compras" },
   { kind: "plan", zh: "我想三个月内跑完 10 公里，帮我制定训练计划", en: "Make me a training plan to run 10 km in three months", pt: "Monte um plano de treino para correr 10 km em três meses" },
-  { kind: "plan", zh: "帮我把这周的待办按轻重缓急排个序", en: "Help me sort this week's to-dos by urgency and importance", pt: "Me ajude a ordenar as tarefas da semana por urgência e importância" },
+  { kind: "plan", zh: "帮我把这周的待办按轻重缓急排个序", en: "Sort this week's tasks by urgency and importance", pt: "Me ajude a ordenar as tarefas da semana por urgência e importância" },
   // think
   { kind: "think", zh: "租房还是买房？帮我列出该考虑的因素", en: "Rent or buy a home? List what I should weigh", pt: "Alugar ou comprar um imóvel? Liste o que devo considerar" },
   { kind: "think", zh: "一个经典的逻辑题：三个开关对应三盏灯，怎么只进一次房间就判断", en: "The classic puzzle: three switches, three bulbs, one trip into the room", pt: "O enigma clássico: três interruptores, três lâmpadas, uma ida ao quarto" },

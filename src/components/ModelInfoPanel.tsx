@@ -177,12 +177,13 @@ export function ModelInfoPanel({
               {cap(model.supportsTools)}
             </div>
             <div className="hw-row">
-              <span className="hw-k">{t("miMultimodal")}</span>
-              {cap(model.multimodal)}
-            </div>
-            <div className="hw-row">
               <span className="hw-k">{t("miVision")}</span>
-              {cap(model.visionReady)}
+              {/* It has an encoder, and that did not load. */}
+              {model.multimodal && !model.visionReady ? (
+                <span className="mi-cap off word" title={t("mmprojFailed")}>{t("miVisionFailed")}</span>
+              ) : (
+                cap(model.visionReady)
+              )}
             </div>
             </>
             )}

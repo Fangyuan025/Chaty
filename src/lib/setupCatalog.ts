@@ -52,6 +52,7 @@ export interface SetupModel {
   /** One line on what it is best at, in each language. */
   bestZh: string;
   bestEn: string;
+  bestPt: string;
   caps: Cap[];
   /** Relative quality inside its kind — what the planner leads with. */
   rank: number;
@@ -73,6 +74,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Qwen · 27B",
     bestZh: "综合与编程最强的一档，思考深度可调，中文出色，还能看图",
     bestEn: "The strongest all-rounder and coder here, with adjustable thinking depth, great Chinese and vision",
+    bestPt: "O mais completo e o melhor em código aqui, com profundidade de raciocínio ajustável, ótimo chinês e visão",
     caps: ["code", "vision", "think", "zh", "multi"],
     rank: 100,
     builds: [
@@ -92,6 +94,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Qwen · 35B MoE",
     bestZh: "新一代千问：3B 的速度，多步任务和编程更稳，思考深浅三档可调，能看图，能读很长的文档",
     bestEn: "The new generation of Qwen at the speed of 3B: steadier at multi-step work and code, three depths of thinking, vision and very long documents",
+    bestPt: "A nova geração do Qwen na velocidade de 3B: mais firme em tarefas de várias etapas e código, três profundidades de raciocínio, visão e documentos muito longos",
     caps: ["code", "vision", "think", "fast", "long", "zh", "multi"],
     rank: 98,
     builds: [
@@ -112,6 +115,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Thinking Machines · MoE",
     bestZh: "编程与工具调用很稳的 MoE，每个字只算一小部分参数，速度快，还能看图",
     bestEn: "A MoE that is steady at code and tool calls, quick because each token runs a small part of it, and sees pictures",
+    bestPt: "Um MoE firme em código e chamadas de ferramentas, rápido porque cada token usa só uma pequena parte dele, e enxerga imagens",
     caps: ["code", "vision", "think", "fast", "multi"],
     rank: 96,
     builds: [
@@ -128,6 +132,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Qwen · 35B MoE",
     bestZh: "35B 的知识面、3B 的速度：长对话和多步任务都稳，能看图",
     bestEn: "35B of knowledge at the speed of 3B: steady over long chats and multi-step work, with vision",
+    bestPt: "Conhecimento de 35B na velocidade de 3B: firme em conversas longas e tarefas de várias etapas, com visão",
     caps: ["code", "vision", "think", "fast", "zh", "multi"],
     rank: 94,
     builds: [
@@ -145,6 +150,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Sber · 37B MoE",
     bestZh: "俄语与英语最强，长文档、结构化输出和编程都好，思考可开关",
     bestEn: "Best here at Russian and English, strong at long documents, structured output and code, thinking on demand",
+    bestPt: "O melhor aqui em russo e inglês, forte em documentos longos, saída estruturada e código, com raciocínio sob demanda",
     caps: ["code", "think", "long", "multi", "fast"],
     rank: 90,
     builds: [
@@ -160,6 +166,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Google · 26B MoE",
     bestZh: "写作与多语言出色的 MoE，回答自然，看图也好",
     bestEn: "A MoE with fine writing and many languages, natural answers and good vision",
+    bestPt: "Um MoE que escreve bem em muitos idiomas, com respostas naturais e boa visão",
     caps: ["vision", "think", "multi", "fast"],
     rank: 88,
     builds: [
@@ -176,6 +183,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "KRAFTON · 29B MoE",
     bestZh: "数学与难题推理突出，思考深浅五档可调，韩语和英语都好",
     bestEn: "Strong at maths and hard reasoning, with five depths of thinking to choose from, good in Korean and English",
+    bestPt: "Forte em matemática e raciocínio difícil, com cinco profundidades à escolha, bom em coreano e inglês",
     caps: ["think", "code", "multi"],
     // Its rungs are steering vectors the engine applies; 24 tokens a second
     // on an M4 Pro, below the MoE models that answer faster.
@@ -194,6 +202,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "PrismML · 27B ternary",
     bestZh: "27B 的能力压进 8 GB：16 GB 内存的电脑也能跑大模型，工具调用接近原版",
     bestEn: "27B squeezed into 8 GB: a large model for a 16 GB machine, its tool calling close to the full one",
+    bestPt: "27B comprimido em 8 GB: um modelo grande para uma máquina de 16 GB, com chamadas de ferramentas próximas às do completo",
     caps: ["code", "vision", "think", "zh", "multi"],
     // Below Qwen3.5 9B: on the 16 GB machines it is for, it decodes at half
     // the speed or less (20 tokens a second on an M4 Pro).
@@ -207,6 +216,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Qwen · 9B",
     bestZh: "日常对话和编程的均衡之选，能看图，留得出长上下文的内存",
     bestEn: "The balanced pick for everyday chat and code, with vision and memory to spare for long context",
+    bestPt: "A escolha equilibrada para conversa e código do dia a dia, com visão e memória de sobra para contexto longo",
     caps: ["code", "vision", "think", "zh", "multi"],
     rank: 72,
     builds: [
@@ -225,6 +235,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "SenseTime · 9B",
     bestZh: "看图和图文推理见长，思考可开关",
     bestEn: "At its best with pictures and reasoning over them, thinking on demand",
+    bestPt: "No seu melhor com imagens e raciocínio sobre elas, pensando sob demanda",
     caps: ["vision", "think", "zh"],
     rank: 66,
     builds: [gguf("sensenova/SenseNova-Loop-9B-GGUF", "Q4_K_M", 6.7), gguf("sensenova/SenseNova-Loop-9B-GGUF", "Q8_0", 10.7)],
@@ -236,6 +247,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Google · 8B (4B active)",
     bestZh: "轻快好用：对话流畅、多语言、能看图，编程小任务也能做",
     bestEn: "Light and handy: fluent chat in many languages, vision, and small code tasks",
+    bestPt: "Leve e prático: conversa fluente em muitos idiomas, visão e pequenas tarefas de código",
     caps: ["vision", "think", "multi", "fast", "code"],
     rank: 62,
     builds: [
@@ -253,6 +265,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Qwen · 4B",
     bestZh: "小而能打：轻薄本也跑得快，编程和看图都行",
     bestEn: "Small but capable: quick on a thin laptop, and it codes and sees pictures",
+    bestPt: "Pequeno mas capaz: rápido em um notebook fino, programa e enxerga imagens",
     caps: ["code", "vision", "think", "fast", "zh"],
     rank: 54,
     builds: [
@@ -268,6 +281,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Chaty · Qwen3.5 4B fine-tune",
     bestZh: "Chaty 自家微调：单文件网页设计更强、输出更精简，懂 Chaty 自己",
     bestEn: "Chaty's own fine-tune: stronger, leaner single-file web design, and it knows Chaty",
+    bestPt: "O ajuste fino do próprio Chaty: web design em um só arquivo, mais forte e enxuto, e conhece o Chaty",
     caps: ["design", "code", "zh", "fast"],
     rank: 50,
     builds: [gguf("stevenpr/chaty-qwen3.5-4b-design-GGUF", "Q4_K_M", 2.8)],
@@ -279,6 +293,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Google · 5B (2B active)",
     bestZh: "最省资源的看图模型，响应快",
     bestEn: "The lightest model that sees pictures, quick to answer",
+    bestPt: "O modelo mais leve que enxerga imagens, rápido para responder",
     caps: ["vision", "multi", "fast"],
     rank: 40,
     builds: [gguf("unsloth/gemma-4-E2B-it-GGUF", "Q4_K_M", 4.1), mlx("lmstudio-community/gemma-4-E2B-it-MLX-4bit", "4-bit", 4.3)],
@@ -290,6 +305,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Liquid AI · 1.7B",
     bestZh: "极小极快，旧电脑也流畅，适合简单问答和改写",
     bestEn: "Tiny and very fast, smooth on an old machine — for quick questions and rewriting",
+    bestPt: "Minúsculo e muito rápido, fluido em uma máquina antiga — para perguntas rápidas e reescrita",
     caps: ["fast", "think", "multi"],
     rank: 30,
     builds: [gguf("LiquidAI/LFM3-1.7B-GGUF", "Q4_K_M", 1.1), gguf("LiquidAI/LFM3-1.7B-GGUF", "Q8_0", 1.9), mlx("LiquidAI/LFM3-1.7B-MLX-4bit", "4-bit", 1.0)],
@@ -303,6 +319,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Qwen · image",
     bestZh: "画面里写字最准（中英文都行），几步就出图",
     bestEn: "The most accurate text inside a picture, Chinese or English, in a few steps",
+    bestPt: "O texto mais preciso dentro de uma imagem, em chinês ou inglês, em poucos passos",
     caps: ["draw", "zh"],
     rank: 90,
     builds: [gguf("unsloth/Qwen-Image-2.1-Turbo-GGUF", "Q4_K_M", 10.0), gguf("unsloth/Qwen-Image-2.1-Turbo-GGUF", "Q8_0", 13.5)],
@@ -314,6 +331,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Tongyi · image",
     bestZh: "写实照片质感好、出图快，内存要求不高",
     bestEn: "Photographic results, fast, and modest on memory",
+    bestPt: "Resultados fotográficos, rápido e modesto na memória",
     caps: ["draw", "fast"],
     rank: 84,
     builds: [gguf("unsloth/Z-Image-Turbo-GGUF", "Q4_K_M", 6.7), gguf("unsloth/Z-Image-Turbo-GGUF", "Q8_0", 10.1)],
@@ -325,6 +343,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Black Forest Labs · image",
     bestZh: "最轻的高质量出图，还能按参考图改图",
     bestEn: "The lightest high-quality drawing, and it edits from a reference picture",
+    bestPt: "O desenho de alta qualidade mais leve, e edita a partir de uma imagem de referência",
     caps: ["draw", "edit", "fast"],
     rank: 76,
     builds: [gguf("unsloth/FLUX.2-klein-4B-GGUF", "Q4_K_M", 5.4), gguf("unsloth/FLUX.2-klein-4B-GGUF", "Q8_0", 7.1)],
@@ -338,6 +357,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "ACE Studio · music",
     bestZh: "带歌词的完整歌曲，风格多、速度快，还能重写某一段",
     bestEn: "Whole songs with lyrics in many styles, quickly, and it can redo a stretch",
+    bestPt: "Músicas completas com letra em muitos estilos, rapidamente, e pode refazer um trecho",
     caps: ["sing", "instrumental", "fast"],
     rank: 90,
     builds: [gguf("audio-cpp/audio.cpp-gguf/ACE-Step1.5-GGUF", "turbo · Q8_0", 6.2, "Turbo Q8_0")],
@@ -349,6 +369,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "HeartMuLa · music",
     bestZh: "人声自然的流行歌曲，按描述和标签作曲",
     bestEn: "Pop songs with natural vocals, written to a description and tags",
+    bestPt: "Canções pop com vocais naturais, a partir de uma descrição e tags",
     caps: ["sing", "instrumental"],
     rank: 80,
     builds: [gguf("audio-cpp/audio.cpp-gguf/HeartMuLa-GGUF", "Q8_0", 7.7)],
@@ -360,6 +381,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Google · music",
     bestZh: "按一句风格描述生成纯音乐，比实时还快，体积很小",
     bestEn: "Instrumentals from a line describing the style, faster than real time, and small",
+    bestPt: "Instrumentais a partir de uma linha que descreve o estilo, mais rápido que o tempo real, e pequeno",
     caps: ["instrumental", "fast"],
     rank: 74,
     builds: [
@@ -374,6 +396,7 @@ export const SETUP_MODELS: SetupModel[] = [
     maker: "Stability AI · music",
     bestZh: "纯音乐和配乐，体积小，能在已有片段上续写或补一段",
     bestEn: "Instrumentals and scores, small, and it can vary or fill in a piece",
+    bestPt: "Instrumentais e partituras, pequeno, e pode variar ou completar uma peça",
     caps: ["instrumental", "fast"],
     rank: 70,
     builds: [gguf("audio-cpp/audio.cpp-gguf/Stable-Audio-3-Small-Music-GGUF", "Q8_0", 1.7)],

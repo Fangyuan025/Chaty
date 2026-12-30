@@ -201,7 +201,7 @@ function ParamChips({ rec }: { rec: ImageRecord }) {
 }
 
 /** The generation being drawn: percentage, phase, live preview. */
-function RunView({ run, onStop }: { run: ImageRun; onStop: (mode: "all" | "after") => void }) {
+function RunView({ run, onStopAfter }: { run: ImageRun; onStopAfter: () => void }) {
   const { t } = useI18n();
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -247,16 +247,15 @@ function RunView({ run, onStop }: { run: ImageRun; onStop: (mode: "all" | "after
         </span>
         <span className="is-run-detail">{detail.join(" · ")}</span>
       </div>
-      <div className="is-run-actions">
-        {g.count > 1 && g.index + 1 < g.count && (
-          <button className="is-btn" disabled={!!run.stopping} onClick={() => onStop("after")}>
+      {/* All of it is stopped where it was sent from, the box; here, only
+          what the box has no button for. */}
+      {g.count > 1 && g.index + 1 < g.count && (
+        <div className="is-run-actions">
+          <button className="is-btn" disabled={!!run.stopping} onClick={onStopAfter}>
             {t("imgStopAfter")}
           </button>
-        )}
-        <button className="is-btn danger" disabled={run.stopping === "all"} onClick={() => onStop("all")}>
-          {t("imgStop")}
-        </button>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -404,6 +403,8 @@ export function ImageStudio({
       if (followRef.current) toBottom(false);
     });
     ro.observe(inner);
+    // The box growing by a line takes it from here.
+    if (scrollRef.current) ro.observe(scrollRef.current);
     return () => ro.disconnect();
   }, [toBottom]);
 
@@ -586,7 +587,7 @@ export function ImageStudio({
                       onJump={shownRun.request.parentId ? () => jumpTo(shownRun.request.parentId!) : undefined}
                     />
                     <div className="msg assistant is-reply">
-                      <RunView run={shownRun} onStop={(m) => void studio.cancel(m)} />
+                      <RunView run={shownRun} onStopAfter={() => void studio.cancel("after")} />
                       {shownRun.images.length > 0 && <PictureGrid items={shownRun.images} {...pictureProps(shownRun.id)} />}
                     </div>
                   </div>

@@ -3,6 +3,8 @@ export interface MenuItem {
   label: string;
   action: () => void;
   disabled?: boolean;
+  /** It takes something away: said in the colour of that. */
+  danger?: boolean;
 }
 
 const offered = new WeakMap<Event, MenuItem[]>();

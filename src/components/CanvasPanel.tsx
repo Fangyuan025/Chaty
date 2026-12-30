@@ -9,6 +9,7 @@ import { Icon } from "./Icon";
 import { STORAGE_SHIM } from "./Markdown";
 import { IconDownload, IconSendUp, IconStop } from "./icons";
 import { BusyNote } from "./BusyNote";
+import { DiffView } from "./DiffView";
 import { Exit } from "./Exit";
 import { annotate, buildFixPayload, highlightLines, INSPECT_SHIM, instrumentHtml, precheckScripts } from "../lib/canvasSource";
 import { diffLines } from "../lib/diff";
@@ -1212,13 +1213,9 @@ export function CanvasPanel({
                 </div>
               ) : (
                 <div className="cvp-code cvp-diffview">
-                  {diff?.rows.map((r, i) => (
-                    <div key={i} className={`cm-dl ${r.kind}`}>
-                      <span className="cm-dl-mark">{r.kind === "add" ? "+" : r.kind === "del" ? "-" : " "}</span>
-                      {r.text}
-                    </div>
-                  ))}
-                  {diff?.truncated && <div className="cm-dl ctx cm-dl-more">…</div>}
+                  {diff && current && (
+                    <DiffView key={index} before={versions[index - 1].html} after={current.html} total={diff.added + diff.removed} />
+                  )}
                 </div>
               )}
             </div>

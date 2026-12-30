@@ -193,15 +193,16 @@ export const T = {
     en: "Reasoning depth: Off is fastest; Deep is more thorough but slower. Reasoning is shown.", pt: "Profundidade de raciocínio: Desligado é o mais rápido; Profundo é o mais minucioso, porém mais lento. O raciocínio é exibido.",
   },
   cmPlan: { zh: "任务计划", en: "Task plan", pt: "Plano de tarefa" },
-  cmAskUser: { zh: "需要你来决定", en: "Your call", pt: "Você decide" },
   cmContext: { zh: "上下文用量", en: "Context used", pt: "Contexto usado" },
-  cmAskCustom: { zh: "自定义回答…", en: "Custom answer…", pt: "Resposta personalizada…" },
+  cmAskHere: { zh: "选一个，或在这里写你的回答…", en: "Pick one, or write your own answer here…", pt: "Escolha uma opção ou escreva aqui a sua resposta…" },
+  cmAskHereOnly: { zh: "在这里写你的回答…", en: "Write your answer here…", pt: "Escreva aqui a sua resposta…" },
   cmSlashClear: { zh: "新建会话（清空上下文）", en: "New session (clear context)", pt: "Nova sessão (limpar contexto)" },
   cmSlashThink: { zh: "思考强度", en: "Reasoning depth", pt: "Profundidade de raciocínio" },
   cmSlashBypass: { zh: "切换绕过权限", en: "Toggle bypass permissions", pt: "Alternar ignorar permissões" },
   cmSlashHelp: { zh: "显示可用命令", en: "Show commands", pt: "Mostrar comandos" },
   cmLines: { zh: "行", en: "lines", pt: "linhas" },
   cmDiffMore: { zh: "… 共 {n} 处改动，点击展开余下部分", en: "… {n} changed lines in all — show the rest", pt: "… {n} linhas alteradas no total — mostrar o resto" },
+  cmDiffSame: { zh: "{n} 行未改动", en: "{n} unchanged line|{n} unchanged lines", pt: "{n} linha inalterada|{n} linhas inalteradas" },
   cmEditN: { zh: "修改 {n}", en: "edit {n}", pt: "editar {n}" },
   cmMaxSteps: { zh: "单轮最大步数", en: "Max steps per turn", pt: "Máx. de passos por turno" },
   cmMaxStepsHint: {
@@ -390,6 +391,9 @@ export const T = {
   sumBrowser: { zh: "操作了 {n} 次浏览器", en: "Used the browser {n} time|Used the browser {n} times", pt: "Usou o navegador {n} vez|Usou o navegador {n} vezes" },
   sumValidate: { zh: "验证了 {n} 次改动", en: "Validated changes {n} time|Validated changes {n} times", pt: "Validou as mudanças {n} vez|Validou as mudanças {n} vezes" },
   sumImage: { zh: "查看了 {n} 张图片", en: "Viewed {n} image|Viewed {n} images", pt: "Viu {n} imagem|Viu {n} imagens" },
+  sumAsked: { zh: "问了你 {n} 个问题", en: "Asked you {n} question|Asked you {n} questions", pt: "Fez {n} pergunta a você|Fez {n} perguntas a você" },
+  sumSkill: { zh: "用了 {n} 个技能", en: "Used {n} skill|Used {n} skills", pt: "Usou {n} habilidade|Usou {n} habilidades" },
+  sumMemory: { zh: "记下了 {n} 条", en: "Noted {n} thing|Noted {n} things", pt: "Anotou {n} coisa|Anotou {n} coisas" },
   sumOther: { zh: "使用了 {n} 个工具", en: "Used {n} tool|Used {n} tools", pt: "Usou {n} ferramenta|Usou {n} ferramentas" },
   sumFailed: { zh: "{n} 个失败", en: "{n} failed", pt: "{n} falharam" },
   sumDenied: { zh: "{n} 个未执行", en: "{n} not run", pt: "{n} não executadas" },
@@ -1023,7 +1027,8 @@ export const T = {
     zh: "视觉编码器加载失败，本次会话仅支持文本（图片将走 OCR）。",
     en: "The vision encoder failed to load — text only this session (images fall back to OCR).", pt: "Falha ao carregar o codificador de visão — apenas texto nesta sessão (imagens caem para OCR)."
   },
-  miVision: { zh: "视觉", en: "Vision", pt: "Visão" },
+  miVision: { zh: "看图", en: "Sees pictures", pt: "Vê imagens" },
+  miVisionFailed: { zh: "没有加载成功", en: "Not loaded", pt: "Não carregou" },
   attachCut: { zh: " · 模型读到前 {n} 字", en: " · the model reads the first {n}", pt: " · o modelo lê os primeiros {n}" },
   attachCutTip: { zh: "其余部分超出这个模型的上下文。放进知识库，可以按问题查找全文。", en: "The rest is more than this model's context holds. In the knowledge base, all of it can be searched.", pt: "O resto não cabe no contexto deste modelo. Na base de conhecimento, tudo pode ser pesquisado." },
   attachReading: { zh: "正在读取 {name}", en: "Reading {name}", pt: "Lendo {name}" },
@@ -1569,7 +1574,6 @@ export const T = {
   miTemplate: { zh: "对话模板", en: "Chat template", pt: "Template de chat" },
   miThinking: { zh: "思考推理", en: "Thinking", pt: "Raciocínio" },
   miTools: { zh: "工具调用", en: "Tool calls", pt: "Chamada de ferramentas" },
-  miMultimodal: { zh: "多模态", en: "Multimodal", pt: "Multimodal" },
   miNoModel: { zh: "未加载模型", en: "No model loaded", pt: "Nenhum modelo carregado" },
   // load notices / OOM
   oomPartial: {
@@ -1638,7 +1642,6 @@ export const T = {
     zh: "内存不足，无法加载该模型。试试更小 / 更高量化的模型，或关闭其他占用内存的程序。",
     en: "Out of memory — couldn't load this model. Try a smaller / more-quantized model, or free up RAM.", pt: "Falta de memória — não foi possível carregar o modelo. Tente um modelo menor ou mais quantizado, ou libere RAM."
   },
-  toastDismiss: { zh: "点击关闭", en: "Click to dismiss", pt: "Clique para fechar" },
   // greetings (time of day)
   greetMorning: { zh: "早上好", en: "Good morning", pt: "Bom dia" },
   greetNoon: { zh: "中午好", en: "Good afternoon", pt: "Boa tarde" },

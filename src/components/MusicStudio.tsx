@@ -421,8 +421,9 @@ function ParamChips({ rec }: { rec: MusicRecord }) {
 }
 
 /** The piece being made: the overall percentage, the stages with the one
- *  under way, and what is known so far. */
-function RunView({ run, spec, keptSeconds, onStop }: { run: MusicRun; spec: MusicFamilySpec; keptSeconds: number; onStop: () => void }) {
+ *  under way, and what is known so far. It is stopped where it was sent
+ *  from, in the box. */
+function RunView({ run, spec, keptSeconds }: { run: MusicRun; spec: MusicFamilySpec; keptSeconds: number }) {
   const { t } = useI18n();
   const [now, setNow] = useState(Date.now());
   const pctRef = useRef(0);
@@ -474,11 +475,6 @@ function RunView({ run, spec, keptSeconds, onStop }: { run: MusicRun; spec: Musi
           {run.stopping ? t("musStopping") : t(STAGE_KEY[cur] ?? "musStagePrepare")}
         </span>
         <span className="is-run-detail">{detail.join(" · ")}</span>
-      </div>
-      <div className="is-run-actions">
-        <button className="is-btn danger" disabled={run.stopping} onClick={onStop}>
-          {t("musStop")}
-        </button>
       </div>
     </div>
   );
@@ -637,6 +633,8 @@ export function MusicStudio({
       if (followRef.current) toBottom(false);
     });
     ro.observe(inner);
+    // The box growing by a line takes it from here.
+    if (scrollRef.current) ro.observe(scrollRef.current);
     return () => ro.disconnect();
   }, [toBottom]);
 
@@ -848,7 +846,7 @@ export function MusicStudio({
                       onJump={shownRun.request.edit ? () => jumpTo(shownRun.request.edit!.parentId) : undefined}
                     />
                     <div className="msg assistant is-reply">
-                      <RunView run={shownRun} spec={spec} keptSeconds={keptSeconds} onStop={() => void studio.cancel()} />
+                      <RunView run={shownRun} spec={spec} keptSeconds={keptSeconds} />
                     </div>
                   </div>
                 )}

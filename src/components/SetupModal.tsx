@@ -166,7 +166,7 @@ export function SetupModal({
         </div>
         <div className="su-best">
           <span className="su-best-label">{t("suGoodAt")}</span>
-          {lang === "zh" ? m.bestZh : m.bestEn}
+          {lang === "zh" ? m.bestZh : lang === "pt" ? m.bestPt : m.bestEn}
         </div>
         <div className="su-caps">
           {m.caps.map((c) => (
@@ -215,10 +215,10 @@ export function SetupModal({
               </button>
             </div>
           ) : (
-            <button className="su-btn" disabled={!!preparing[m.id]} onClick={() => void get(m, b)}>
+            <button className={`su-btn${lead ? " primary" : ""}`} disabled={!!preparing[m.id]} onClick={() => void get(m, b)}>
               {preparing[m.id] ? t("suPreparing") : (
                 <>
-                  <Icon name="download" size={13} />
+                  {lead && <Icon name="download" size={13} />}
                   {t("setupDownload")}
                 </>
               )}

@@ -433,6 +433,13 @@ jobs:
             and in the conversation it stands over your words, not in a frame with them. The design
             canvas has the same box for the change you ask for, with the elements you picked in it.
 
+            ## Asked where you are looking
+
+            What Code asks — to run a command, to change a file, for a folder or a password, or a
+            question of the model's — stands on its message box, and the conversation above it can be
+            read and scrolled while it waits. A question is answered by typing in the box or by the
+            number of an answer. Diffs show what changed and fold the rest away.
+
             ## Where to begin
 
             With no model loaded, the ones on your computer are on the page, a click each, in chat and

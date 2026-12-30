@@ -79,7 +79,7 @@ function offerRow<T extends Row>(e: MouseEvent, { row, selecting, draft, actions
   offerItems(e, [
     ...(a.togglePin ? [{ label: t(row.pinned ? "unpinConv" : "pinConv"), action: () => actions.current.togglePin?.(row) }] : []),
     { label: t("renameConv"), action: () => actions.current.rename(row) },
-    { label: t("deleteConv"), action: () => actions.current.remove(row) },
+    { label: t("deleteConv"), danger: true, action: () => actions.current.remove(row) },
   ]);
 }
 

@@ -1322,7 +1322,7 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "code_session_list":
       return [
         ...SAVED_CODE_SESSIONS,
-        ...CODE_SESSIONS,
+        ...CODE_SESSIONS.filter((s) => !SAVED_CODE_SESSIONS.some((x) => x.id === s.id)),
         ...Array.from({ length: EXTRA_CONVS }, (_, i) => ({ ...CODE_SESSIONS[0], id: `x${i}`, title: `Earlier session ${i}`, updatedAt: now - (4 + i / 4) * 86400e3 })),
       ];
     case "code_session_load": {
@@ -1802,12 +1802,23 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
           reply = (outsideEn ? "Let me read the manifest first.\n" : "先读一下这份清单。\n") +
             '<tool_call>{"name":"read_file","arguments":{"path":"/Users/dev/secrets/manifest.txt"}}</tool_call>';
         }
+      } else if (msgs.some((m) => m.role === "user" && /让我选|ask me/i.test(m.content))) {
+        // "ask me" / 让我选: the model puts a question, driving the question card.
+        const en = msgs.some((m) => m.role === "user" && /ask me/i.test(m.content));
+        reply = last.includes("<tool_result")
+          ? (en ? "Right, going with that." : "好，就按这个来。")
+          : call(
+              "ask_user",
+              en
+                ? { question: "The parser drops comments today. What should the new version do with them?", options: ["Keep them as tokens of their own", "Drop them, as now", "Keep them only behind a flag"] }
+                : { question: "现在的解析器会丢掉注释，新版本要怎么处理？", options: ["保留，单独作为一种 token", "照旧丢掉", "加一个开关，打开时才保留"] },
+            );
       } else if (wantsSudo) {
         reply = last.includes("<tool_result")
           ? (last.includes("denied") || last.includes("拒绝")
               ? "用户拒绝了 sudo 命令,我改用无需管理员权限的方式。"
               : "命令已执行完成。")
-          : '<tool_call>{"name":"bash","arguments":{"command":"sudo apt-get install -y cowsay"}}</tool_call>';
+          : "先装上 cowsay。\n" + call("bash", { command: "sudo apt-get install -y cowsay" });
       }
       // As both engines do with thinking on: the thought the template opened
       // goes out as a token before the prompt is read.

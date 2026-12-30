@@ -153,7 +153,7 @@ export function ContextMenu() {
       {menu.items.map((it, i) => (
         <button
           key={i}
-          className="ctx-item"
+          className={`ctx-item${it.danger ? " danger" : ""}`}
           disabled={it.disabled}
           onClick={() => {
             it.action();

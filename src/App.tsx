@@ -228,7 +228,7 @@ const MOD = IS_MACOS ? "⌘" : "Ctrl+";
 const KATEX_VERSION = "0.19.0";
 /** Whatever lies over the app and has its own Esc: a dialog, a panel, a menu. */
 const OVERLAYS =
-  ".preview-overlay, .popover-backdrop, .settings-overlay, .confirm-overlay, .cmdk-overlay, .canvas-overlay, .dl-backdrop, .live-overlay, .cm-approve-backdrop, [role=dialog]";
+  ".preview-overlay, .popover-backdrop, .settings-overlay, .confirm-overlay, .cmdk-overlay, .canvas-overlay, .dl-backdrop, .live-overlay, [role=dialog]";
 
 const uid = () => Math.random().toString(36).slice(2);
 
@@ -1781,6 +1781,9 @@ export default function App() {
       if (!sizes) return;
       sizes.disconnect();
       for (const c of Array.from(el.children)) sizes.observe(c);
+      // Its own height too: a message of some lines takes from it, and the
+      // end of the reply went behind the box.
+      sizes.observe(el);
     };
     watchAll();
     const added = new MutationObserver(watchAll);
@@ -2566,16 +2569,18 @@ export default function App() {
     void notifyDone(title, body, target);
   }
 
-  function showNotice(kind: "info" | "warn" | "error", text: string) {
+  /** The notice on screen goes in `ms`. */
+  function leaveNotice(ms: number) {
     if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(null), ms);
+  }
+
+  function showNotice(kind: "info" | "warn" | "error", text: string) {
     setNotice({ kind, text });
     // Long enough to read: a load failure that explains itself runs to a few
     // lines, and nine seconds took it away mid-sentence.
     const base = kind === "error" ? 9000 : 6000;
-    noticeTimer.current = window.setTimeout(
-      () => setNotice(null),
-      Math.min(25000, base + Math.max(0, text.length - 120) * 45),
-    );
+    leaveNotice(Math.min(25000, base + Math.max(0, text.length - 120) * 45));
   }
 
   /** Open the models folder + a hint that drop-ins appear on picker reopen —
@@ -3080,8 +3085,8 @@ ${pdf ? ready : ""}
     const conv = conversations.find((c) => c.id === conversationId);
     const title = conv?.title ?? "chat";
     const safe = title.replace(/[\\/:*?"<>|\n]+/g, "_").slice(0, 60) || "chat";
-    const userL = lang === "zh" ? "用户" : "You";
-    const asstL = lang === "zh" ? "助手" : "Assistant";
+    const userL = lang === "zh" ? "用户" : lang === "pt" ? "Você" : "You";
+    const asstL = lang === "zh" ? "助手" : lang === "pt" ? "Assistente" : "Assistant";
     let content: string;
     if (fmt === "json") {
       content = JSON.stringify(
@@ -5087,7 +5092,7 @@ ${pdf ? ready : ""}
                 for a model that can think), how the last one ran, the mic and
                 Send. A click on the box's own ground is a click on the text. */}
             <div className="input-row cbox" onMouseDown={focusBoxText}>
-              <Exit ms={200}>{(attachment || attachError || attachingHere) && (
+              <Exit ms={200} collapse>{(attachment || attachError || attachingHere) && (
                 <div className="attach-bar">
                   {attachingHere ? (
                     <div className="attach-chip" role="status">
@@ -6141,34 +6146,44 @@ ${pdf ? ready : ""}
       )}
       </Exit>
       <ContextMenu />
-      {update?.available && (
-        <div className="update-banner">
-          <span className="update-text">{t(update.rebuilt ? "updateRebuilt" : "updateAvailable", { v: update.latest })}</span>
-          <button className="update-btn primary" onClick={applyUpdate} disabled={updating}>
-            {updating
-              ? updateProgress
-                ? t("updateDownloadingAt", { x: updateProgressText(updateProgress) })
-                : t("updateDownloading")
-              : t("updateNow")}
-          </button>
-          <button
-            className="update-btn"
-            onClick={() => setUpdate(null)}
-            disabled={updating}
-          >
-            {t("updateLater")}
-          </button>
-        </div>
-      )}
-      <Exit ms={200}>{notice && (
-        <div
-          className={`toast toast-${notice.kind}`}
-          onClick={() => setNotice(null)}
-          title={t("toastDismiss")}
-        >
-          {notice.text}
-        </div>
-      )}</Exit>
+      <div className="notices" style={{ left: sideHidden ? 0 : shownSidebarW }}>
+        {update?.available && (
+          <div className="update-banner">
+            <span className="update-text">{t(update.rebuilt ? "updateRebuilt" : "updateAvailable", { v: update.latest })}</span>
+            <button className="update-btn primary" onClick={applyUpdate} disabled={updating}>
+              {updating
+                ? updateProgress
+                  ? t("updateDownloadingAt", { x: updateProgressText(updateProgress) })
+                  : t("updateDownloading")
+                : t("updateNow")}
+            </button>
+            <button
+              className="update-btn"
+              onClick={() => setUpdate(null)}
+              disabled={updating}
+            >
+              {t("updateLater")}
+            </button>
+          </div>
+        )}
+        <Exit ms={200}>
+          {notice && (
+            <div
+              className={`toast toast-${notice.kind}`}
+              role={notice.kind === "error" ? "alert" : "status"}
+              // Being read, or copied from, it stays.
+              onMouseEnter={() => noticeTimer.current && window.clearTimeout(noticeTimer.current)}
+              onMouseLeave={() => leaveNotice(4000)}
+            >
+              {notice.kind !== "info" && <Icon name="alert" size={15} className="toast-ico" />}
+              <span className="toast-text">{notice.text}</span>
+              <button className="toast-x" title={t("close")} aria-label={t("close")} onClick={() => setNotice(null)}>
+                <Icon name="x" size={11} strokeWidth={2.2} />
+              </button>
+            </div>
+          )}
+        </Exit>
+      </div>
       <Exit>{previewImg && (
         <ImagePreview
           path={previewImg}

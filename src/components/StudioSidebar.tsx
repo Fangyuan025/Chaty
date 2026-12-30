@@ -168,7 +168,7 @@ export function StudioSidebar<S extends StudioSessionItem>({
                       setRenameDraft(s.title);
                     },
                   },
-                  { label: labels.deleteTitle, action: () => void del(s) },
+                  { label: labels.deleteTitle, danger: true, action: () => void del(s) },
                 ]);
               }}
             >
