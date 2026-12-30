@@ -1,0 +1,14 @@
+/* Chaty's own code colours, light: the same six hues, inked for paper. */
+.hljs { color: #2c2a25; background: var(--code-well) }
+.hljs-comment, .hljs-quote, .hljs-formula { color: #69645a; font-style: italic }
+.hljs-keyword, .hljs-doctag, .hljs-template-tag, .hljs-selector-tag, .hljs-name, .hljs-variable.language_, .hljs-meta .hljs-keyword { color: #a4452b }
+.hljs-title, .hljs-title.function_, .hljs-title.class_, .hljs-title.class_.inherited__, .hljs-section { color: #825a0c }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string, .hljs-char.escape_ { color: #2e6e4c }
+.hljs-number, .hljs-literal, .hljs-attr, .hljs-attribute, .hljs-symbol, .hljs-link, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo { color: #1f657d }
+.hljs-type, .hljs-built_in, .hljs-template-variable { color: #6c4a96 }
+.hljs-variable, .hljs-params, .hljs-property, .hljs-subst, .hljs-code { color: #2c2a25 }
+.hljs-operator, .hljs-punctuation, .hljs-tag, .hljs-bullet { color: #5f5b53 }
+.hljs-meta { color: #69645a }
+.hljs-deletion { color: #ad3a34 }
+.hljs-emphasis { font-style: italic }
+.hljs-strong, .hljs-section { font-weight: 600 }

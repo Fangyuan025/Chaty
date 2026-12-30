@@ -92,6 +92,16 @@ export const IconPlay = ({ size = 16, style }: P) => (
   </svg>
 );
 
+/** Send: the arrow upwards of every message box. */
+export const IconSendUp = ({ size = 20, style }: P) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" style={style} aria-hidden="true">
+    <path
+      d="M11 20a1 1 0 0 0 2 0V8.4l4.3 4.3a1 1 0 0 0 1.4-1.4l-6-6a1 1 0 0 0-1.4 0l-6 6a1 1 0 0 0 1.4 1.4L11 8.4z"
+      fill="currentColor"
+    />
+  </svg>
+);
+
 /** Stop (filled square). */
 export const IconStop = ({ size = 16, style }: P) => (
   <svg

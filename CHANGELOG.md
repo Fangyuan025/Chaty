@@ -1,5 +1,70 @@
 # Changelog
 
+## v2.5.0 — Center stage (2026-12-30)
+
+### One box, in the middle of the page
+
+- **A new conversation opens on the message box.** It stands in the middle of
+  the page, under the greeting, with what to begin with below it, and goes down
+  to the foot of the window as the first message is sent. Chat, Code, the image
+  studio and the music studio all begin this way.
+- **What goes with a message is in the box.** Thinking, web search, the
+  knowledge base, how hard Code thinks and what it may do, a picture's size and
+  a song's length, the microphone, the context ring and Send are one row at the
+  box's foot, where they were spread over it, beside it and on a line below it.
+  Reference pictures and the kind of song are inside it as well. A click
+  anywhere in the box is a click on the text.
+- **A picture you attach is shown as a picture**, large enough to tell which it
+  is, in chat and in Code. In the conversation it stands over your words, larger
+  than it was, and not in a frame with them.
+- **The design canvas asks for a change in the same box**, with the elements you
+  picked in it. Code, Changes and Console are one switch, the versions and the
+  buttons above have no frames of their own, and in a small window every one of
+  them can be reached, where two were outside it.
+- **A menu stays in the window.** In a small one, the menus of the box open to
+  the side that has room for them, and scroll if neither has.
+
+### Where to begin
+
+- **No model loaded: the ones on this computer are on the page**, a click each,
+  in chat and in Code. "Set up for me" stays below them, and is in ⌘K now.
+- **Code lists the folders you worked in last**, under "Open workspace…".
+- **The store opens on a model**, where the larger half of its window said to
+  pick one.
+
+### Easier to read
+
+- **Chinese, Japanese and Korean replies are in one typeface.** Every English
+  word and number among them stood out in a serif.
+- **Code has colours of Chaty's own**, on a ground that follows the palette you
+  use, warm or cool, dark or light. It is the default; the GitHub, Atom One,
+  Monokai and Nord palettes are where they were, in Settings → Appearance.
+- **Links in replies and reports are one colour**, and one that can be read by
+  day too: the light blue of the dark theme was also used on white.
+- **Below a reply there is less to look past**: its speed and length moved into
+  the box, in a quieter grey.
+
+### Pictures, on their own
+
+- **The viewer is the picture and nothing else**, over a darkened window: the
+  frame, the title and the bar are gone. ← and → go through the pictures of the
+  conversation or the session.
+
+### Smaller things
+
+- The knowledge base's list is a list, with what adds documents on one side and
+  what is made of them on the other.
+- In the settings, the numbers of the sliders are in one column at the right,
+  and in a narrow window a row's control goes under its words where it squeezed
+  them.
+- Deep research shows how far it is in plain grey, without a red button.
+- The microphone turns red while it records and does not pulse any more.
+- A model that lacks a file says "Incomplete", where it had an orange "!".
+- In a narrow window Code's model menu keeps its name with no folder open; it
+  was cut down to one letter.
+- Screen readers and the system's fonts are told which language the app is in;
+  it said English in all three.
+
 ## v2.4.9 — Straight to it (2026-12-28)
 
 ### The first word comes sooner, and Stop stops

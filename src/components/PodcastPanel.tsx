@@ -94,7 +94,7 @@ export function PodcastPanel({
    *  work away. */
   shown?: boolean;
 }) {
-  const { t, lang } = useI18n();
+  const { t } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   useDialogFocus(box, shown);
   const [phase, setPhase] = useState<Phase>("idle");
@@ -394,7 +394,6 @@ export function PodcastPanel({
           </div>
         )}
 
-        {lang === "zh" && <div className="setup-foot">{t("podcastFootZh")}</div>}
       </div>
     </div>,
     document.body,

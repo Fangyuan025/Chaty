@@ -1,3 +1,4 @@
+import { keepInWindow } from "../lib/keepInWindow";
 import { useEffect, useRef, useState } from "react";
 import { useI18n, type TKey } from "../lib/i18n";
 import { PERM_MODES, type PermMode } from "../lib/permMode";
@@ -76,7 +77,7 @@ export function PermModePicker({ mode, onPick }: { mode: PermMode; onPick: (m: P
         <span className="cm-head-label">{t(PERM_LABEL[mode])}</span>
       </button>
       {open && (
-        <div className="cm-perm-menu" role="menu">
+        <div className="cm-perm-menu" role="menu" ref={keepInWindow}>
           <div className="cm-perm-title">{t("permTitle")}</div>
           {PERM_MODES.map((m, i) => (
             <button

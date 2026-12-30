@@ -257,6 +257,18 @@ export function DownloadModal({
     [format, t],
   );
 
+  // Something is open from the start — the model a download is running for, or
+  // the first of the list — where the larger half of the window was a line
+  // saying to pick one. Only the first list opens one: a search does not
+  // change what is being read.
+  const opened = useRef(!!initialRepo);
+  useEffect(() => {
+    if (opened.current || listLoading || hits.length === 0) return;
+    opened.current = true;
+    if (detailSeq.current > 0) return;
+    void openDetail(tasks.find((x) => x.state === "running")?.repo ?? hits[0].id);
+  }, [hits, listLoading, openDetail, tasks]);
+
   const startDownload = (d: HfModelDetail, qi: number) => void runStoreDownload(d, qi);
 
   // Deep link: open the repo directly; a named file selects + starts its quant.

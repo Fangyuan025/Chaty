@@ -301,25 +301,30 @@ export function KnowledgePanel({
                 </div>
               ) : (
                 <>
-                  {/* Icons as the two below have them — the first had a "+"
-                      typed into its label, the second none. */}
-                  <button className="setup-dl" onClick={() => void addDocuments()} disabled={loading}>
-                    <Icon name="plus" size={15} strokeWidth={1.8} style={{ marginRight: 6 }} /> {t("kbAdd")}
-                  </button>
-                  <button className="setup-dl" onClick={() => void addFolder()} disabled={loading}>
-                    <Icon name="folder" size={15} strokeWidth={1.7} style={{ marginRight: 6 }} /> {t("kbAddFolder")}
-                  </button>
+                  {/* What goes in on the left, what is made of it on the right. */}
+                  <div className="kb-acts">
+                    <button className="setup-dl" onClick={() => void addDocuments()} disabled={loading}>
+                      <Icon name="plus" size={14} strokeWidth={1.8} /> {t("kbAdd")}
+                    </button>
+                    <button className="setup-dl" onClick={() => void addFolder()} disabled={loading}>
+                      <Icon name="folder" size={14} strokeWidth={1.7} /> {t("kbAddFolder")}
+                    </button>
+                  </div>
+                  {docs.length > 0 && (onReport || onPodcast) && (
+                    <div className="kb-acts">
+                      {onReport && (
+                        <button className="setup-dl kb-report" onClick={() => onReport(docs.filter((d) => d.enabled).map((d) => d.id).join())} disabled={!!held}>
+                          <IconResearch size={14} /> {t("kbReport")}
+                        </button>
+                      )}
+                      {onPodcast && (
+                        <button className="setup-dl kb-podcast" onClick={onPodcast} disabled={!!held}>
+                          <IconMic size={14} /> {t("kbPodcast")}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </>
-              )}
-              {onReport && docs.length > 0 && !taking && (
-                <button className="setup-dl kb-report" onClick={() => onReport(docs.filter((d) => d.enabled).map((d) => d.id).join())} disabled={!!held}>
-                  <IconResearch size={15} style={{ marginRight: 6 }} /> {t("kbReport")}
-                </button>
-              )}
-              {onPodcast && docs.length > 0 && !taking && (
-                <button className="setup-dl kb-podcast" onClick={onPodcast} disabled={!!held}>
-                  <IconMic size={15} style={{ marginRight: 6 }} /> {t("kbPodcast")}
-                </button>
               )}
             </div>
           </>

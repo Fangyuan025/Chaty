@@ -154,7 +154,7 @@ export const T = {
   cmWelcomePick: { zh: "先打开一个工作区文件夹开始。", en: "Open a workspace folder to start.", pt: "Abra uma pasta de workspace para começar." },
   cmPlaceholder: { zh: "交给它一个编码任务，Enter 发送…", en: "Give it a coding task — Enter to send…", pt: "Dê uma tarefa de programação a ele — Enter para enviar…" },
   cmPlaceholderMod: { zh: "交给它一个编码任务，{mod}Enter 发送…", en: "Give it a coding task — {mod}Enter to send…", pt: "Dê uma tarefa de programação a ele — {mod}Enter para enviar…" },
-  cmPlaceholderNoWs: { zh: "先在上方打开工作区", en: "Open a workspace first (top)", pt: "Abra um workspace primeiro (topo)" },
+  cmPlaceholderNoWs: { zh: "先打开一个工作区", en: "Open a workspace first", pt: "Abra um workspace primeiro" },
   cmApproveBash: { zh: "允许执行命令？", en: "Run this command?", pt: "Executar este comando?" },
   cmApproveWrite: { zh: "允许改动文件？", en: "Apply this change?", pt: "Aplicar esta alteração?" },
   cmApproveWriting: { zh: "内容还在写入中——现在就可以决定；等它写完，这里会显示完整的改动。", en: "Still being written — decide now, or wait and the whole change shows here.", pt: "Ainda sendo escrito — decida agora, ou espere e a alteração completa aparece aqui." },
@@ -453,6 +453,11 @@ export const T = {
     en: "This session's workspace can no longer be found: {path}. Choose a workspace again.",
     pt: "O espaço de trabalho desta sessão não foi encontrado: {path}. Escolha um espaço de trabalho novamente.",
   },
+  emptyPickModel: { zh: "选一个模型开始", en: "Pick a model to start", pt: "Escolha um modelo para começar" },
+  missingBadge: { zh: "缺组件", en: "Incomplete", pt: "Incompleto" },
+  ivPrev: { zh: "上一张", en: "Previous", pt: "Anterior" },
+  ivNext: { zh: "下一张", en: "Next", pt: "Próxima" },
+  cmRecentDirs: { zh: "最近的工作区", en: "Recent workspaces", pt: "Workspaces recentes" },
   cmEg1: { zh: "解释这个项目的结构和关键流程", en: "Explain this project's structure and key flows", pt: "Explique a estrutura deste projeto e os fluxos principais" },
   cmEg2: { zh: "运行测试，修复所有失败", en: "Run the tests and fix every failure", pt: "Execute os testes e corrija todas as falhas" },
   cmEg3: { zh: "审查代码，列出潜在 bug 清单", en: "Review the code and list likely bugs", pt: "Revise o código e liste prováveis bugs" },
@@ -575,7 +580,7 @@ export const T = {
   aboutNewVersion: { zh: "发现新版本", en: "New version available", pt: "Nova versão disponível" },
   aboutNewBuild: { zh: "发现新的构建", en: "New build available", pt: "Nova compilação disponível" },
   aboutUpToDate: { zh: "已是最新版本", en: "You're up to date", pt: "Você está atualizado" },
-  cmWelcomeNoModel: { zh: "先在顶部加载一个模型，再开始编码任务。", en: "Load a model from the titlebar to start coding.", pt: "Carregue um modelo pelo topo para começar a programar." },
+  cmWelcomeNoModel: { zh: "加载一个本地模型，即可开始编程。", en: "Load a local model to start coding.", pt: "Carregue um modelo local para começar a programar." },
   cmPlaceholderNoModel: { zh: "请先加载模型…", en: "Load a model first…", pt: "Carregue um modelo primeiro…" },
   noModel: { zh: "未加载模型", en: "No model", pt: "Sem modelo" },
   loadingModel: { zh: "加载中…", en: "Loading…", pt: "Carregando…" },
@@ -612,7 +617,6 @@ export const T = {
   canvasTitle: { zh: "设计画布", en: "Design canvas", pt: "Canvas de Design" },
   canvasCode: { zh: "代码", en: "Code", pt: "Código" },
   canvasReload: { zh: "刷新页面（重新运行脚本）", en: "Reload the page (re-runs scripts)", pt: "Recarregar página (reexecuta os scripts)" },
-  canvasStop: { zh: "停止", en: "Stop", pt: "Parar" },
   canvasFollow: { zh: "↓ 跟随修改", en: "↓ Follow edits", pt: "↓ Seguir alterações" },
   canvasEditModeLabel: { zh: "画布 HTML 编辑模式", en: "Canvas HTML edit mode", pt: "Modo de edição HTML do Canvas" },
   canvasEditModeHint: {
@@ -653,6 +657,7 @@ export const T = {
     en: "When on: hover/click an element in the preview to jump to its code line; click a code line to flash its element.", pt: "Quando ativado: passe o mouse/clique em um elemento na prévia para pular para a respectiva linha do código; clique numa linha de código para destacar seu elemento.",
   },
   canvasIterate: { zh: "描述要修改的内容，回车发送…", en: "Describe a change, press Enter…", pt: "Descreva uma alteração, pressione Enter…" },
+  canvasView: { zh: "显示内容", en: "What is shown", pt: "O que é mostrado" },
   canvasSend: { zh: "发送", en: "Send", pt: "Enviar" },
   canvasExport: { zh: "导出 HTML", en: "Export HTML", pt: "Exportar HTML" },
   canvasOpenExt: { zh: "在浏览器打开", en: "Open in browser", pt: "Abrir no navegador" },
@@ -707,6 +712,10 @@ export const T = {
   skThis: { zh: "这张快捷键表", en: "This sheet", pt: "Esta folha" },
   skFind: { zh: "在对话中查找", en: "Find in the chat", pt: "Localizar na conversa" },
   skSearchSide: { zh: "搜索侧栏", en: "Search the sidebar", pt: "Pesquisar na barra lateral" },
+  imgKindPhoto: { zh: "摄影", en: "Photo", pt: "Foto" },
+  imgKindPaint: { zh: "插画", en: "Painting", pt: "Pintura" },
+  imgKindPoster: { zh: "海报", en: "Poster", pt: "Pôster" },
+  imgKind3d: { zh: "三维", en: "3D", pt: "3D" },
   sgExplain: { zh: "解释", en: "Explain", pt: "Explicar" },
   sgWrite: { zh: "写作", en: "Write", pt: "Escrever" },
   sgCode: { zh: "编程", en: "Code", pt: "Programar" },
@@ -902,7 +911,6 @@ export const T = {
   cmClickPreview: { zh: "点击预览", en: "click to preview", pt: "clique para visualizar" },
   cmSaveImage: { zh: "保存到本地", en: "Save to disk", pt: "Salvar no disco" },
   cmSaved: { zh: "已保存", en: "Saved", pt: "Salvo" },
-  cmScreenshot: { zh: "网页截图", en: "Screenshot", pt: "Captura de tela" },
   attachContextLabel: { zh: "附件", en: "Attachment", pt: "Anexo" },
   cmRefSession: { zh: "引用会话", en: "Referenced session", pt: "Sessão referenciada" },
   cmRefRemove: { zh: "取消引用", en: "Remove the reference", pt: "Remover a referência" },
@@ -1297,7 +1305,7 @@ export const T = {
   kbTookSame: { zh: "{n} 个没有变化", en: "{n} unchanged", pt: "{n} sem alterações" },
   kbTookLeft: { zh: "{n} 个没有加入", en: "{n} not added", pt: "{n} não adicionados" },
   // deep-dive podcast (NotebookLM-style)
-  kbPodcast: { zh: "生成深度播客", en: "Generate deep-dive podcast", pt: "Gerar podcast aprofundado" },
+  kbPodcast: { zh: "生成播客", en: "Generate podcast", pt: "Gerar podcast" },
   kbReport: { zh: "生成报告", en: "Generate report", pt: "Gerar relatório" },
   kbClear: { zh: "清空知识库", en: "Clear all", pt: "Limpar tudo" },
   kbClearConfirm: {
@@ -1353,10 +1361,6 @@ export const T = {
   },
   // Rendered only for zh UI users (the panel gates on lang) — the en text
   // exists to keep the "en is the universal fallback" invariant airtight.
-  podcastFootZh: {
-    zh: "提示：播客内容为英文，适合用于英语听力与学习。",
-    en: "Note: podcast output is in English.", pt: "Nota: a saída do podcast é em inglês."
-  },
   toolKb: { zh: "知识库检索", en: "Knowledge base", pt: "Base de conhecimento" },
   toolKbManage: { zh: "管理知识库…", en: "Manage knowledge base…", pt: "Gerenciar base de conhecimento…" },
   kbNeedSetup: { zh: "请先在知识库面板下载嵌入模型并添加文档", en: "Download the embedding model and add documents first", pt: "Baixe o modelo de embeddings e adicione documentos primeiro" },
@@ -1876,6 +1880,8 @@ export const T = {
   musHeroSubLyrics: { zh: "{model} · 描述曲风，写下歌词", en: "{model} · describe the style and write the lyrics", pt: "{model} · descreva o estilo e escreva a letra" },
   musHeroSubMusic: { zh: "{model} · 描述你想要的音乐", en: "{model} · describe the music you want", pt: "{model} · descreva a música que você quer" },
   musHeroSubEdits: { zh: "{base}，生成后可以继续{edits}", en: "{base}, then {edits} what it makes", pt: "{base} e depois: {edits}" },
+  musKindSong: { zh: "歌曲", en: "Song", pt: "Canção" },
+  musKindTune: { zh: "纯音乐", en: "Instrumental", pt: "Instrumental" },
   musModeSong: { zh: "歌曲（自定义歌词）", en: "Song (your lyrics)", pt: "Canção (sua letra)" },
   musModeInstrumental: { zh: "纯音乐", en: "Instrumental", pt: "Instrumental" },
   musModeScore: { zh: "按乐谱", en: "From a score", pt: "De uma partitura" },
@@ -2069,6 +2075,9 @@ export function LangProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     localSave(LANG_KEY, lang);
+    // Which letters a font draws, where lines break and how a screen reader
+    // speaks go by the page's language; it said English whatever was shown.
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : lang === "pt" ? "pt-BR" : "en";
     void syncBackendLang(lang);
   }, [lang]);
 

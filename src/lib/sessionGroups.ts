@@ -29,3 +29,21 @@ export function groupSessionsByWorkspace(sessions: CodeSessionMeta[]): SessionGr
   }
   return [...groups.values()];
 }
+
+/** The folders sessions were worked in, the latest first, each once. */
+export function recentWorkspaces(sessions: CodeSessionMeta[], most: number): string[] {
+  const seen = new Set<string>();
+  for (const s of [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    if (s.workspace) seen.add(s.workspace);
+    if (seen.size >= most) break;
+  }
+  return [...seen];
+}
+
+/** Where a folder is: the path over it, the home folder as `~`. */
+export function dirAbove(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const above = cut > 0 ? trimmed.slice(0, cut) : trimmed.slice(0, cut + 1);
+  return above.replace(/^(?:\/(?:Users|home)\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)(?=[\\/]|$)/, "~");
+}

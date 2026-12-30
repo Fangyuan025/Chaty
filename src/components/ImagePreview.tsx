@@ -5,30 +5,34 @@ import { useI18n } from "../lib/i18n";
 import { imageDataUrl, saveImageAs } from "../lib/ipc";
 import { Icon } from "./Icon";
 
-/** Full-size image preview modal with a "save to local" action. Shared by the
- *  code agent's screenshots and the pictures attached to chat messages. */
+/** A picture on its own, over the window: whole at first, a click between
+ *  that and its own size, the ones beside it in the conversation a key or a
+ *  press away, and saved from the corner. Shared by the code agent's
+ *  screenshots, the pictures attached to messages and the image studio's. */
 export function ImagePreview({
   path,
-  title,
+  among = [],
+  onPick,
   onClose,
 }: {
   path: string;
-  /** Heading of the preview; the code agent's default is "Screenshot". */
-  title?: string;
+  /** The pictures of the conversation it is in, in order. */
+  among?: string[];
+  onPick?: (path: string) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  // The picture, decoded, with its size — or "failed". The window opens once
-  // it is ready, at its size: it opened as a spinner and then grew to the
-  // picture's height, both ways from the middle, which read as a jolt.
-  const [img, setImg] = useState<{ src: string; w: number; h: number } | "failed" | null>(null);
+  // The picture, decoded, with its size — or "failed". It is shown once it
+  // is ready: drawn as it decoded, it came in a strip at a time.
+  const [img, setImg] = useState<{ path: string; src: string; w: number; h: number } | "failed" | null>(null);
   const box = useRef<HTMLDivElement>(null);
   useDialogFocus(box);
-  const [saved, setSaved] = useState(false);
-  /** Across the viewer's width, as the user last clicked it. */
-  const [across, setAcross] = useState<boolean | null>(null);
+  const [saved, setSaved] = useState("");
+  /** At its own size, as the user last clicked it. */
+  const [zoom, setZoom] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
+    setZoom(null);
     // Full-resolution (crisp) — not a downscaled thumbnail.
     imageDataUrl(path)
       .then(async (src) => {
@@ -39,7 +43,7 @@ export function ImagePreview({
         } catch {
           /* drawn as it comes, then */
         }
-        if (live) setImg(el.naturalWidth ? { src, w: el.naturalWidth, h: el.naturalHeight } : "failed");
+        if (live) setImg(el.naturalWidth ? { path, src, w: el.naturalWidth, h: el.naturalHeight } : "failed");
       })
       .catch(() => live && setImg("failed"));
     return () => {
@@ -47,56 +51,94 @@ export function ImagePreview({
     };
   }, [path]);
   useEsc(onClose);
+
+  const list = [...new Set(among)];
+  const at = list.indexOf(path);
+  const go = (by: number) => {
+    const to = list[at + by];
+    if (at >= 0 && to && onPick) onPick(to);
+  };
+  const goRef = useRef(go);
+  goRef.current = go;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      goRef.current(e.key === "ArrowLeft" ? -1 : 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const save = async () => {
     try {
       const name = path.split(/[/\\]/).pop() || "screenshot.png";
       const dest = await saveImageAs(path, name);
-      if (dest) setSaved(true);
+      if (dest) setSaved(path);
     } catch (e) {
       console.error(e);
     }
   };
-  // Shown whole; a click shows it across the viewer's width, to scroll. One as
-  // long as a page's screenshot starts that way: whole, nothing in it reads.
+
+  // Shown whole; a click shows it at its own size, to scroll. One as long as
+  // a page's screenshot starts across the window: whole, nothing in it reads.
   const shown = img && img !== "failed" ? img : null;
-  const acrossHeight = shown ? shown.h * Math.min(1, (Math.min(1100, 0.92 * window.innerWidth) - 30) / shown.w) : 0;
-  const tooTall = acrossHeight > Math.min(0.9 * window.innerHeight, window.innerHeight - 104) - 81;
-  const wide = across ?? (!!shown && shown.h > 2.4 * shown.w);
-  if (img === null) {
-    return createPortal(
-      <div className="preview-overlay" onMouseDown={onClose}>
-        <span className="cm-spin" />
-      </div>,
-      document.body,
-    );
-  }
+  const tall = !!shown && shown.h > 2.4 * shown.w;
+  const fit = shown ? Math.min(1, (window.innerWidth - 152) / shown.w, (window.innerHeight - 100) / shown.h) : 1;
+  const canZoom = fit < 0.95;
+  const zoomed = canZoom && (zoom ?? tall);
+
   return createPortal(
-    <div className="preview-overlay" onMouseDown={onClose}>
-      <div className="cm-preview" ref={box} tabIndex={-1} onMouseDown={(e) => e.stopPropagation()}>
-        <div className="cm-preview-bar">
-          <span className="cm-preview-title">{title ?? t("cmScreenshot")}</span>
-          <button className="cm-preview-btn" onClick={() => void save()}>
-            <Icon name="download" size={13} strokeWidth={2} />
-            {saved ? t("cmSaved") : t("cmSaveImage")}
-          </button>
-          <button className="cm-preview-close" onClick={onClose} title={t("closePreview")}>
-            <Icon name="x" size={14} strokeWidth={2.2} />
-          </button>
-        </div>
-        <div className="cm-preview-stage">
+    <div className="preview-overlay iv">
+      <div className="iv-box" ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("imagePreview")}>
+        <div
+          className="iv-stage"
+          // Anywhere but on the picture closes it — its scrollbar aside.
+          onMouseDown={(e) => {
+            const el = e.currentTarget;
+            const { left, top } = el.getBoundingClientRect();
+            if (e.target === el && e.clientX - left < el.clientWidth && e.clientY - top < el.clientHeight) onClose();
+          }}
+        >
           {img === "failed" ? (
-            <span className="muted">{t("imagePreviewFailed")}</span>
-          ) : (
+            <span className="iv-failed">{t("imagePreviewFailed")}</span>
+          ) : shown ? (
             <img
-              src={img.src}
-              width={img.w}
-              height={img.h}
+              key={shown.path}
+              src={shown.src}
+              width={shown.w}
+              height={shown.h}
               alt=""
-              className={tooTall ? (wide ? "is-wide" : "is-whole") : undefined}
-              onClick={tooTall ? () => setAcross(!wide) : undefined}
+              draggable={false}
+              className={`${canZoom ? "can-zoom" : ""}${zoomed ? " zoomed" : ""}${tall ? " tall" : ""}`}
+              onClick={canZoom ? () => setZoom(!zoomed) : undefined}
             />
-          )}
+          ) : null}
         </div>
+        <div className="iv-bar">
+          {list.length > 1 && at >= 0 && (
+            <span className="iv-count">
+              {at + 1} / {list.length}
+            </span>
+          )}
+          <button className="iv-btn" onClick={() => void save()}>
+            <Icon name="download" size={14} strokeWidth={1.9} />
+            {saved === path ? t("cmSaved") : t("cmSaveImage")}
+          </button>
+          <button className="iv-btn icon" onClick={onClose} title={t("closePreview")} aria-label={t("closePreview")}>
+            <Icon name="x" size={14} strokeWidth={2.1} />
+          </button>
+        </div>
+        {at > 0 && onPick && (
+          <button className="iv-nav prev" onClick={() => go(-1)} title={t("ivPrev")} aria-label={t("ivPrev")}>
+            <Icon name="chevron-left" size={17} strokeWidth={2} />
+          </button>
+        )}
+        {at >= 0 && at < list.length - 1 && onPick && (
+          <button className="iv-nav next" onClick={() => go(1)} title={t("ivNext")} aria-label={t("ivNext")}>
+            <Icon name="chevron-right" size={17} strokeWidth={2} />
+          </button>
+        )}
       </div>
     </div>,
     document.body,

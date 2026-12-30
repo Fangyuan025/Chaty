@@ -12,6 +12,7 @@ import { useMedia } from "./lib/useMedia";
 import { escTaken, keepComposer, noteTyping, toComposer, useEsc } from "./lib/focus";
 import { ConvOutline, type OutlineItem } from "./components/ConvOutline";
 import { SUGGEST_KIND_KEY, drawSuggestions } from "./lib/suggestions";
+import { focusBoxText, useGlide } from "./lib/composerBox";
 import VersionNav from "./components/VersionNav";
 import { CAT_LABEL_KEY, searchSettings, settingsCatGroups } from "./lib/settingsIndex";
 import { parseBranches, serializeBranches, setAside, switchVersion, versionAt, type Branches } from "./lib/branches";
@@ -29,11 +30,14 @@ import { EditBox } from "./components/EditBox";
 import { FindBar } from "./components/FindBar";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { ImagePreview } from "./components/ImagePreview";
+import { keepInWindow } from "./lib/keepInWindow";
 import { ImageThumb } from "./components/ImageThumb";
+import { ModelPicks } from "./components/ModelPicks";
 import { UserCopy, UserText } from "./components/UserText";
 import { withErrorNote } from "./lib/reasoning";
 import { localSave } from "./lib/localSave";
 import { DownloadModal } from "./components/DownloadModal";
+import { IconSendUp } from "./components/icons";
 import { HardwarePanel } from "./components/HardwarePanel";
 import { LiveMode } from "./components/LiveMode";
 import { ModelInfoPanel } from "./components/ModelInfoPanel";
@@ -238,6 +242,8 @@ const SETTINGS_KEY = "chaty.settings";
 /** Set once a stored dark theme has been moved to the system's (index.html
  *  reads it too, to paint the right colour before the app has loaded). */
 const THEME_FOLLOWS_SYSTEM_KEY = "chaty.themeFollowsSystem";
+/** Set once a stored GitHub code theme has been moved to Chaty's own. */
+const CODE_THEME_OWN_KEY = "chaty.codeThemeOwn";
 /** A stable "nothing picked by hand" for an image model's companions. */
 const NO_OVERRIDES: Record<string, string> = {};
 const NO_BRANCHES: Branches = {};
@@ -358,6 +364,11 @@ function loadSettings(): GenSettings {
         if (stored.theme === "dark") stored.theme = "system";
         localStorage.setItem(THEME_FOLLOWS_SYSTEM_KEY, "1");
       }
+      // Likewise GitHub's code colours, the default until Chaty had its own.
+      if (!localStorage.getItem(CODE_THEME_OWN_KEY)) {
+        if (stored.codeTheme === "github-dark") stored.codeTheme = "chaty";
+        localStorage.setItem(CODE_THEME_OWN_KEY, "1");
+      }
       // "Auto-approve file edits" became the permission mode each Code
       // session keeps for itself (under its input), so it is no setting.
       delete stored.codeAutoApproveEdits;
@@ -386,6 +397,10 @@ export default function App() {
   const confirm = useConfirm();
   const [model, setModel] = useState<ModelInfo | null>(null);
   const [availableModels, setAvailableModels] = useState<ModelEntry[]>([]);
+  /** The start is over: which models there are is known, and whether the last
+   *  one is up. Until then an empty page offers neither to pick one nor to set
+   *  one up, which would only flash by. */
+  const [modelsListed, setModelsListed] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
   /** Models that still hold the cache of the conversation in view, and when
    *  it was last used there (see `refreshModels`). */
@@ -394,6 +409,8 @@ export default function App() {
   /** Typed into the model menu to find a model among many. */
   const [modelFilter, setModelFilter] = useState("");
   // The menu's models as listed: those the filter keeps, by kind.
+  /** The few offered on the empty page when no model is up. */
+  const chatModels = useMemo(() => availableModels.filter((m) => (m.kind ?? "chat") === "chat").slice(0, 5), [availableModels]);
   const menuGroups = useMemo(() => {
     const f = modelFilter.trim().toLowerCase();
     const kept = availableModels.filter((m) => !f || m.name.toLowerCase().includes(f) || (m.family ?? "").toLowerCase().includes(f));
@@ -1135,9 +1152,14 @@ export default function App() {
     });
   }
   const commitTop = useRef<number | null>(null);
+  /** Nothing said yet: the box stands under the greeting (see composerBox). */
+  const footRef = useRef<HTMLElement>(null);
+  const fresh = messages.length === 0;
+  const noteFoot = useGlide(footRef, fresh);
   const noteCommit = useCallback(() => {
     commitTop.current = scrollRef.current ? scrollRef.current.scrollTop : null;
-  }, []);
+    noteFoot();
+  }, [noteFoot]);
   /** The running chat turn's stop state — see handleStop. */
   const turnStopRef = useRef<{ stopped: boolean; wake: () => void } | null>(null);
   const showJumpRef = useRef(false);
@@ -1352,10 +1374,12 @@ export default function App() {
           showLoadError(e);
         } finally {
           setLoadingModel(false);
-      setLoadProgress(null);
+          setLoadProgress(null);
         }
       } catch (e) {
         console.error(e);
+      } finally {
+        setModelsListed(true);
       }
     })();
     refreshConversations();
@@ -4480,6 +4504,12 @@ ${pdf ? ready : ""}
       keywords: "download model 下载 模型",
       run: () => setShowDownload(true),
     },
+    {
+      id: "setup", icon: "sparkle", group: "action" as const,
+      label: t("setupBtn"),
+      keywords: "setup recommend model 配置 推荐 模型",
+      run: () => setShowSetup(true),
+    },
     { id: "live", icon: "mic", group: "action" as const, label: t("cmdkLive"), keywords: "voice live 语音", run: () => void openLive() },
     {
       id: "kb", icon: "book", group: "action" as const,
@@ -4511,7 +4541,7 @@ ${pdf ? ready : ""}
           {
             id: "eject", icon: "eject", group: "action" as const,
             label: t("ejectModel"),
-            keywords: "eject unload 卸载",
+            keywords: "eject unload 卸载 弹出 模型",
             run: () => void handleEject(),
           },
         ]
@@ -4624,6 +4654,12 @@ ${pdf ? ready : ""}
     },
   };
 
+  // Not while the app is still starting, or a model is coming.
+  const picks =
+    model || loadingModel || !modelsListed ? null : (
+      <ModelPicks models={chatModels} disabled={engineBusy} sizeOf={fmtGbFromMb} onPick={switchModel} onSetup={() => setShowSetup(true)} />
+    );
+
   return (
     <CanvasOpenContext.Provider value={openCanvas}>
     <CodeCollapseContext.Provider value={settings.chatCollapseCode}>
@@ -4670,6 +4706,7 @@ ${pdf ? ready : ""}
       )}
       <CodeMode
         model={model}
+        picks={picks}
         active={appMode === "code" && !studioMode}
         onExportable={onCodeExportable}
         actionsRef={codeActions}
@@ -4856,63 +4893,9 @@ ${pdf ? ready : ""}
                 <div className="empty-hero">
                   <div className="empty-greeting">{t(greetingKey())}</div>
                   <div className="empty-sub">
-                    {model ? t("readyMsg") : t("loadToStart")}
+                    {loadingModel ? chipLoadingLabel : model ? t("readyMsg") : t("loadToStart")}
                   </div>
                 </div>
-                {!model && (
-                  <button className="setup-cta" onClick={() => setShowSetup(true)}>
-                    <svg
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                      aria-hidden="true"
-                      style={{ verticalAlign: "-2px", marginRight: "7px" }}
-                    >
-                      <path d="M12 2.5l2.2 6.3L20.5 11l-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z" />
-                    </svg>
-                    {t("setupBtn")}
-                  </button>
-                )}
-                {model && (
-                  <>
-                    <div className="suggestions">
-                      {ideas.map((s, i) => (
-                        <button
-                          key={`${s.en}|${i}`}
-                          className="suggestion"
-                          onClick={() => {
-                            // Into the box to be sent or changed, with the caret at its end.
-                            const text = s[lang];
-                            setInput(text);
-                            requestAnimationFrame(() => {
-                              const box = inputRef.current;
-                              if (!box) return;
-                              box.focus();
-                              box.setSelectionRange(text.length, text.length);
-                            });
-                          }}
-                        >
-                          <span className="suggestion-kind">{t(SUGGEST_KIND_KEY[s.kind])}</span>
-                          <span className="suggestion-text">{s[lang]}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <button type="button" className="suggestions-more" onClick={redrawIdeas}>
-                      <Icon name="refresh" size={12} strokeWidth={1.9} />
-                      {t("sgMore")}
-                    </button>
-                  </>
-                )}
-                <button
-                  className="cmdk-hint-chip"
-                  onClick={() => setShowCmdk(true)}
-                  title={t("cmdkHint")}
-                >
-                  <kbd>{IS_MACOS ? "⌘" : "Ctrl"}</kbd>
-                  <kbd>K</kbd>
-                  <span>{t("cmdkHint")}</span>
-                </button>
               </div>
             ) : (
               messages.map((m, i) => {
@@ -5014,14 +4997,15 @@ ${pdf ? ready : ""}
                       />
                     ) : (
                       <>
+                        {/* Pictures stand over the words, not in a frame with them. */}
+                        {m.images && m.images.length > 0 && (
+                          <span className={`msg-images over${m.images.length > 1 ? " many" : ""}`}>
+                            {m.images.map((p) => (
+                              <ImageThumb key={p} path={p} size={m.images!.length > 1 ? 168 : 280} onOpen={() => setPreviewImg(p)} />
+                            ))}
+                          </span>
+                        )}
                         <div className="bubble" data-copy={m.content}>
-                          {m.images && m.images.length > 0 && (
-                            <span className="msg-images">
-                              {m.images.map((p) => (
-                                <ImageThumb key={p} path={p} onOpen={() => setPreviewImg(p)} />
-                              ))}
-                            </span>
-                          )}
                           <UserText content={m.content} expandLabel={t("expandAll")} collapseLabel={t("collapseText")} />
                         </div>
                         {(() => {
@@ -5064,184 +5048,12 @@ ${pdf ? ready : ""}
           />
           </div>
 
-          <footer className="composer" inert={covered}>
-            {/* One quiet line over the composer: what the next message will
-                use on the left (issue #18 — before, only the + menu said),
-                how the last one ran on the right. Each switch is turned off
-                from here; thinking shows only for a model that can think. */}
-            {(() => {
-              /** `off` absent: a switch that is on for good (thinking, on a
-               *  model that only thinks), shown but not offered to turn off. */
-              const flags: { key: string; icon: React.ReactNode; label: string; off?: () => void }[] = [];
-              const ico = (d: React.ReactNode) => (
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
-              );
-              if (thinkOn && model?.supportsThinking) {
-                const rung = (model.effortLevels?.length ?? 0) > 0 ? ` · ${effortLabel(effortRung, t)}` : "";
-                flags.push({
-                  key: "think",
-                  icon: ico(<><path d="M9.5 18h5M10.5 21h3" /><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" /></>),
-                  label: t("flagThink") + rung,
-                  off: model.thinkOnly ? undefined : () => setThinkEnabled(false),
-                });
-              }
-              if (webEnabled)
-                flags.push({
-                  key: "web",
-                  icon: ico(<><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3c2.6 2.7 2.6 15.3 0 18M12 3c-2.6 2.7-2.6 15.3 0 18" /></>),
-                  label: t("toolWeb"),
-                  off: () => setWebEnabled(false),
-                });
-              if (ragEnabled)
-                flags.push({
-                  key: "kb",
-                  icon: ico(<><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></>),
-                  label: t("flagKb"),
-                  off: () => setRagEnabled(false),
-                });
-              if (webDesign)
-                flags.push({
-                  key: "design",
-                  icon: ico(<><rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="M3 9h18" /></>),
-                  label: t("flagDesign"),
-                  off: () => setWebDesign(false),
-                });
-              if (speakReplies)
-                flags.push({
-                  key: "speak",
-                  icon: ico(<><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" /><path d="M15.5 8.5a4.2 4.2 0 0 1 0 7" /></>),
-                  label: t("flagSpeak"),
-                  off: () => {
-                    stopSpeaking();
-                    setSpeakReplies(false);
-                  },
-                });
-              if (flags.length === 0 && !(stats && (!stats.restored || (stats.nCtx ?? model?.nCtx)))) return null;
-              return (
-                <div className="status-line">
-                  {flags.length > 0 && (
-                    <div className="flags">
-                      {flags.map((f) =>
-                        f.off ? (
-                          <button
-                            key={f.key}
-                            type="button"
-                            className="flag"
-                            onClick={f.off}
-                            title={`${t("chipOff")} · ${f.label}`}
-                            aria-label={`${t("chipOff")} ${f.label}`}
-                          >
-                            <span className="flag-ico">{f.icon}</span>
-                            <span className="flag-x"><Icon name="x" size={10} strokeWidth={2.4} /></span>
-                            <span className="flag-label">{f.label}</span>
-                          </button>
-                        ) : (
-                          <span key={f.key} className="flag fixed" title={t("thinkAlways")}>
-                            <span className="flag-ico">{f.icon}</span>
-                            <span className="flag-label">{f.label}</span>
-                          </span>
-                        ),
-                      )}
-                    </div>
-                  )}
-            {(liveStats || (stats && (!stats.restored || (stats.nCtx ?? model?.nCtx)))) && (
-              <div className="stats">
-                {liveStats ? (
-                  // The reply being written: its count and rate as they grow.
-                  <span className="stats-live">
-                    {liveStats.tokens} tokens{liveStats.tps > 0 ? ` · ${liveStats.tps.toFixed(1)} tok/s` : ""}
-                  </span>
-                ) : stats && !stats.restored && (
-                  <>
-                    {stats.completionTokens} tokens · {stats.tokensPerSecond.toFixed(1)} tok/s
-                    {/* Why it ended, once it has. */}
-                    {stats.stopReason && !streamingId ? (
-                      <span
-                        className={`stop-reason ${
-                          stats.stopReason === "context" || stats.stopReason === "length"
-                            ? "warn"
-                            : ""
-                        }`}
-                      >
-                        {" · "}
-                        {stats.stopReason === "eos"
-                          ? t("stopEos")
-                          : stats.stopReason === "length"
-                            ? t("stopLength")
-                            : stats.stopReason === "context"
-                              ? t("stopContext")
-                              : stats.stopReason === "stop"
-                                ? t("stopStop")
-                                : stats.stopReason === "cancelled"
-                                  ? t("stopCancelled")
-                                  : stats.stopReason}
-                      </span>
-                    ) : null}
-                  </>
-                )}
-                {stats && (stats.nCtx ?? model?.nCtx) ? (
-                  <ContextRing
-                    used={stats.promptTokens + stats.completionTokens}
-                    total={(stats.nCtx ?? model?.nCtx)!}
-                  />
-                ) : null}
-              </div>
-            )}
-                </div>
-              );
-            })()}
-            <Exit ms={200}>{(attachment || attachError || attachingHere) && (
-              <div className="attach-bar">
-                {attachingHere ? (
-                  <div className="attach-chip" role="status">
-                    <span className="attach-name attach-reading">{t("attachReading", { name: attaching!.name })}</span>
-                    <button
-                      className="attach-remove"
-                      title={t("removeAttach")}
-                      onClick={() => {
-                        attachSeq.current++;
-                        setAttaching(null);
-                      }}
-                    >
-                      <Icon name="x" size={11} strokeWidth={2.2} />
-                    </button>
-                  </div>
-                ) : null}
-                {[docBeside, attachment].map((a) => a && (
-                  <div className="attach-chip" key={a.path ?? a.name}>
-                    {a.kind === "vision" && a.path && <ImageThumb path={a.path} size={26} />}
-                    <span className="attach-name">
-                      <svg
-                        width="13"
-                        height="13"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                        style={{ verticalAlign: "-2px", marginRight: "5px" }}
-                      >
-                        <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-                        <path d="M14 3v5h5" />
-                      </svg>
-                      {a.name}
-                    </span>
-                    <span className="attach-meta" title={a === chatDoc && docShown !== null ? t("attachCutTip") : undefined}>
-                      {attachMeta(a)}
-                    </span>
-                    <button className="attach-remove" title={t("removeAttach")} onClick={() => dropAttachment(a)}>
-                      <Icon name="x" size={11} strokeWidth={2.2} />
-                    </button>
-                  </div>
-                ))}
-                {attachError && <span className="attach-error">{attachError}</span>}
-              </div>
-            )}</Exit>
+          <footer className="composer" ref={footRef} inert={covered}>
             {/* A Code turn or a load has the engine: the box takes typing,
                 sending waits — and the tab on the box's top edge says where
                 the turn is, or that a model is loading. */}
+            <div className={`cm-above${fresh ? " float" : ""}`}>
+            <div className="cm-above-in">
             <Exit ms={260} collapse>
               {codeAct.run ? (
                 <BusyNote
@@ -5267,238 +5079,70 @@ ${pdf ? ready : ""}
                 />
               ) : null}
             </Exit>
-            <div className="input-row">
-              <div className="tools-wrap">
-                <button
-                  className={`tool-toggle ${showToolsMenu ? "active" : ""}`}
-                  title={t("toolsMenu")}
-                  onClick={() => setShowToolsMenu((v) => !v)}
-                >
-                  <svg
-                    width="20"
-                    height="20"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 5v14M5 12h14" strokeLinecap="round" />
-                  </svg>
-                </button>
-                <Exit>{showToolsMenu && (
-                  <div className="tools-menu">
-                    <button
-                      className="tool-item"
-                      onClick={() => {
-                        setShowToolsMenu(false);
-                        handleAttach();
-                      }}
-                      disabled={!!attaching}
-                    >
-                      <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                        <path d="M21.5 11.5l-9 9a5.5 5.5 0 0 1-7.8-7.8l9-9a3.6 3.6 0 1 1 5.1 5.1l-9 9a1.8 1.8 0 0 1-2.5-2.5l8.3-8.3" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                      <span className="ti-label">{t("toolAttach")}</span>
-                    </button>
-                    {/* Knowledge base group — hover reveals retrieve / manage */}
-                    <div className="tool-group">
-                      <div className={`tool-item tool-parent ${ragEnabled ? "on" : ""}`}>
-                        <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" strokeLinecap="round" />
-                          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" strokeLinejoin="round" />
-                        </svg>
-                        <span className="ti-label">{t("toolKbGroup")}</span>
-                        <span className="ti-check">{ragEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
-                        <span className="ti-caret">›</span>
-                      </div>
-                      <div className="tool-submenu">
-                        <button
-                          className={`tool-item ${ragEnabled ? "on" : ""}`}
-                          onClick={toggleKb}
-                        >
-                          <span className="ti-label">{t("toolKb")}</span>
-                          <span className="ti-check">{ragEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
-                        </button>
-                        <button
-                          className="tool-item"
-                          onClick={() => {
-                            setShowToolsMenu(false);
-                            setShowKb(true);
-                          }}
-                        >
-                          <span className="ti-label">{t("toolKbManage")}</span>
-                        </button>
-                      </div>
+            </div>
+            </div>
+            {/* One box, as Code's and the studios' are: the message, and under
+                it what goes with it — the + menu, the switches that are on for
+                the next message (each turned off from here; thinking shows only
+                for a model that can think), how the last one ran, the mic and
+                Send. A click on the box's own ground is a click on the text. */}
+            <div className="input-row cbox" onMouseDown={focusBoxText}>
+              <Exit ms={200}>{(attachment || attachError || attachingHere) && (
+                <div className="attach-bar">
+                  {attachingHere ? (
+                    <div className="attach-chip" role="status">
+                      <span className="attach-name attach-reading">{t("attachReading", { name: attaching!.name })}</span>
+                      <button
+                        className="attach-remove"
+                        title={t("removeAttach")}
+                        onClick={() => {
+                          attachSeq.current++;
+                          setAttaching(null);
+                        }}
+                      >
+                        <Icon name="x" size={11} strokeWidth={2.2} />
+                      </button>
                     </div>
-                    {/* Web group — hover reveals Deep Research / web search */}
-                    <div className="tool-group">
-                      <div className={`tool-item tool-parent ${webEnabled ? "on" : ""}`}>
-                        <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                          <circle cx="12" cy="12" r="9" />
-                          <path d="M3 12h18" />
-                          <path d="M12 3c2.6 2.7 2.6 15.3 0 18M12 3c-2.6 2.7-2.6 15.3 0 18" />
+                  ) : null}
+                  {[docBeside, attachment].map((a) => a && (a.kind === "vision" && a.path ? (
+                    // The picture itself, large enough to tell which it is.
+                    <span className="attach-pic" key={a.path} title={a.name}>
+                      <ImageThumb path={a.path} size={56} onOpen={() => setPreviewImg(a.path!)} />
+                      <button className="attach-pic-x" title={t("removeAttach")} aria-label={t("removeAttach")} onClick={() => dropAttachment(a)}>
+                        <Icon name="x" size={10} strokeWidth={2.4} />
+                      </button>
+                    </span>
+                  ) : (
+                    <div className="attach-chip" key={a.path ?? a.name}>
+                      <span className="attach-name">
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                          style={{ verticalAlign: "-2px", marginRight: "5px" }}
+                        >
+                          <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+                          <path d="M14 3v5h5" />
                         </svg>
-                        <span className="ti-label">{t("toolWebGroup")}</span>
-                        <span className="ti-check">{webEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
-                        <span className="ti-caret">›</span>
-                      </div>
-                      <div className="tool-submenu">
-                        <button
-                          className="tool-item"
-                          onClick={() => {
-                            setShowToolsMenu(false);
-                            setResearched(true);
-                            setShowDeepResearch(true);
-                          }}
-                        >
-                          <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                            <circle cx="11" cy="11" r="7" />
-                            <path d="M21 21l-4.3-4.3" strokeLinecap="round" />
-                          </svg>
-                          <span className="ti-label">{t("toolDeepResearch")}</span>
-                        </button>
-                        <button
-                          className={`tool-item ${webEnabled ? "on" : ""}`}
-                          onClick={() => {
-                            setWebEnabled(!webEnabled);
-                          }}
-                        >
-                          <span className="ti-label">{t("toolWeb")}</span>
-                          <span className="ti-check">{webEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
-                        </button>
-                      </div>
+                        {a.name}
+                      </span>
+                      <span className="attach-meta" title={a === chatDoc && docShown !== null ? t("attachCutTip") : undefined}>
+                        {attachMeta(a)}
+                      </span>
+                      <button className="attach-remove" title={t("removeAttach")} onClick={() => dropAttachment(a)}>
+                        <Icon name="x" size={11} strokeWidth={2.2} />
+                      </button>
                     </div>
-                    {/* Thinking. Models with a native effort ladder (Qwen3.8)
-                        get a submenu of their own rungs; every other model
-                        keeps the plain on/off item, byte-for-byte as before. */}
-                    {(model?.effortLevels?.length ?? 0) > 0 ? (
-                      <div className="tool-group">
-                        <button
-                          className={`tool-item tool-parent ${thinkOn ? "on" : ""} ${model?.thinkOnly ? "fixed" : ""}`}
-                          onClick={() => {
-                            if (!model?.thinkOnly) setThinkEnabled(!thinkEnabled);
-                          }}
-                          aria-disabled={model?.thinkOnly || undefined}
-                          title={model?.thinkOnly ? t("thinkAlways") : t("effortHint")}
-                        >
-                          <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                            <path d="M9.5 18h5M10.5 21h3" strokeLinecap="round" />
-                            <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" strokeLinejoin="round" />
-                          </svg>
-                          <span className="ti-label">{t("toolThink")}</span>
-                          {model?.thinkOnly ? (
-                            <span className="ti-always">{t("thinkAlwaysShort")}</span>
-                          ) : (
-                            <span className="ti-check">
-                              {thinkEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
-                            </span>
-                          )}
-                          <span className="ti-caret">›</span>
-                        </button>
-                        <div className="tool-submenu">
-                          {(model?.effortLevels ?? []).map((lvl) => (
-                            <button
-                              key={lvl}
-                              className={`tool-item ${thinkOn && effortRung === lvl ? "on" : ""}`}
-                              onClick={() => {
-                                setEffort(lvl);
-                                setThinkEnabled(true);
-                              }}
-                            >
-                              <span className="ti-label">{effortLabel(lvl, t)}</span>
-                              <span className="ti-check">
-                                {thinkOn && effortRung === lvl ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    ) : (
-                    <button
-                      className={`tool-item ${thinkOn && model?.supportsThinking ? "on" : ""} ${model?.thinkOnly ? "fixed" : ""}`}
-                      onClick={() => {
-                        if (!model?.thinkOnly) setThinkEnabled(!thinkEnabled);
-                      }}
-                      disabled={!model?.supportsThinking}
-                      aria-disabled={model?.thinkOnly || undefined}
-                      title={
-                        model && !model.supportsThinking
-                          ? t("thinkUnsupported")
-                          : model?.thinkOnly
-                            ? t("thinkAlways")
-                            : undefined
-                      }
-                    >
-                      <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                        <path d="M9.5 18h5M10.5 21h3" strokeLinecap="round" />
-                        <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" strokeLinejoin="round" />
-                      </svg>
-                      <span className="ti-label">{t("toolThink")}</span>
-                      {model?.thinkOnly ? (
-                        <span className="ti-always">{t("thinkAlwaysShort")}</span>
-                      ) : (
-                        <span className="ti-check">
-                          {thinkEnabled && model?.supportsThinking ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
-                        </span>
-                      )}
-                    </button>
-                    )}
-                    <button
-                      className={`tool-item ${webDesign ? "on" : ""}`}
-                      onClick={() => setWebDesign((v) => !v)}
-                    >
-                      <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                        <rect x="3" y="4.5" width="18" height="15" rx="2" />
-                        <path d="M3 9h18" strokeLinecap="round" />
-                        <path d="M6 6.7h.01M8.4 6.7h.01" strokeLinecap="round" />
-                      </svg>
-                      <span className="ti-label">{t("toolDesign")}</span>
-                      <span className="ti-check">{webDesign ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
-                    </button>
-                    <>
-                      <div className="tools-sep" />
-                      {/* Voice group — the two ways a reply reaches your ears
-                          are one idea with two settings, not two tools. */}
-                      <div className="tool-group">
-                        <div className={`tool-item tool-parent ${speakReplies ? "on" : ""}`}>
-                          <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                            <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" strokeLinejoin="round" />
-                            <path d="M15.5 8.5a4.2 4.2 0 0 1 0 7" strokeLinecap="round" />
-                          </svg>
-                          <span className="ti-label">{t("toolVoiceGroup")}</span>
-                          <span className="ti-check">{speakReplies ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
-                          <span className="ti-caret">›</span>
-                        </div>
-                        <div className="tool-submenu">
-                          <button
-                            className={`tool-item ${speakReplies ? "on" : ""}`}
-                            onClick={() => {
-                              if (speaking) stopSpeaking();
-                              else if (speakReplies) stopSpeaking();
-                              setSpeakReplies((v) => !v);
-                            }}
-                          >
-                            <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                              <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" strokeLinejoin="round" />
-                              <path d="M15.5 8.5a4.2 4.2 0 0 1 0 7" strokeLinecap="round" />
-                            </svg>
-                            <span className="ti-label">{t("speakAloud")}</span>
-                            <span className="ti-check">{speakReplies ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
-                          </button>
-                          <button className="tool-item" onClick={openLive} disabled={!model || !!liveHeld} title={liveHeld ?? undefined}>
-                            <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                              <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none" />
-                              <path d="M7.5 7.5a6 6 0 0 0 0 9M16.5 7.5a6 6 0 0 1 0 9" strokeLinecap="round" />
-                            </svg>
-                            <span className="ti-label">{t("liveStart")}</span>
-                          </button>
-                        </div>
-                      </div>
-                    </>
-                  </div>
-                )}</Exit>
-              </div>
+                  )))}
+                  {attachError && <span className="attach-error">{attachError}</span>}
+                </div>
+              )}</Exit>
               <textarea
                 ref={inputRef}
                 data-composer
@@ -5527,56 +5171,452 @@ ${pdf ? ready : ""}
                 }
                 rows={1}
               />
-              <button
-                className={`mic-btn ${recorder ? "recording" : ""}`}
-                title={recorder ? t("micStop") : t("micStart")}
-                onClick={handleMic}
-                disabled={transcribing}
-              >
-                  {transcribing ? (
-                    <span className="mini-spinner" />
-                  ) : recorder ? (
-                    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
-                      <rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" />
-                    </svg>
-                  ) : (
+              <div className="cbar">
+                <div className="tools-wrap">
+                  <button
+                    className={`tool-toggle ${showToolsMenu ? "active" : ""}`}
+                    title={t("toolsMenu")}
+                    onClick={() => setShowToolsMenu((v) => !v)}
+                  >
                     <svg
-                      width="18"
-                      height="18"
+                      width="20"
+                      height="20"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="1.7"
+                      strokeWidth="2"
                       aria-hidden="true"
                     >
-                      <rect x="9" y="3" width="6" height="11" rx="3" />
-                      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" strokeLinecap="round" />
+                      <path d="M12 5v14M5 12h14" strokeLinecap="round" />
                     </svg>
-                  )}
-              </button>
-              {busy && chatHere ? (
-                <button className="send-btn stop" onClick={handleStop} title={t("stopTitle")}>
-                  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-                    <rect x="6" y="6" width="12" height="12" rx="3" fill="currentColor" />
-                  </svg>
-                </button>
-              ) : (
+                  </button>
+                  <Exit>{showToolsMenu && (
+                    <div className="tools-menu" ref={keepInWindow}>
+                      <button
+                        className="tool-item"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          handleAttach();
+                        }}
+                        disabled={!!attaching}
+                      >
+                        <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                          <path d="M21.5 11.5l-9 9a5.5 5.5 0 0 1-7.8-7.8l9-9a3.6 3.6 0 1 1 5.1 5.1l-9 9a1.8 1.8 0 0 1-2.5-2.5l8.3-8.3" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        <span className="ti-label">{t("toolAttach")}</span>
+                      </button>
+                      {/* Knowledge base group — hover reveals retrieve / manage */}
+                      <div className="tool-group">
+                        <div className={`tool-item tool-parent ${ragEnabled ? "on" : ""}`}>
+                          <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" strokeLinecap="round" />
+                            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" strokeLinejoin="round" />
+                          </svg>
+                          <span className="ti-label">{t("toolKbGroup")}</span>
+                          <span className="ti-check">{ragEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
+                          <span className="ti-caret">›</span>
+                        </div>
+                        <div className="tool-submenu">
+                          <button
+                            className={`tool-item ${ragEnabled ? "on" : ""}`}
+                            onClick={toggleKb}
+                          >
+                            <span className="ti-label">{t("toolKb")}</span>
+                            <span className="ti-check">{ragEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
+                          </button>
+                          <button
+                            className="tool-item"
+                            onClick={() => {
+                              setShowToolsMenu(false);
+                              setShowKb(true);
+                            }}
+                          >
+                            <span className="ti-label">{t("toolKbManage")}</span>
+                          </button>
+                        </div>
+                      </div>
+                      {/* Web group — hover reveals Deep Research / web search */}
+                      <div className="tool-group">
+                        <div className={`tool-item tool-parent ${webEnabled ? "on" : ""}`}>
+                          <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9" />
+                            <path d="M3 12h18" />
+                            <path d="M12 3c2.6 2.7 2.6 15.3 0 18M12 3c-2.6 2.7-2.6 15.3 0 18" />
+                          </svg>
+                          <span className="ti-label">{t("toolWebGroup")}</span>
+                          <span className="ti-check">{webEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
+                          <span className="ti-caret">›</span>
+                        </div>
+                        <div className="tool-submenu">
+                          <button
+                            className="tool-item"
+                            onClick={() => {
+                              setShowToolsMenu(false);
+                              setResearched(true);
+                              setShowDeepResearch(true);
+                            }}
+                          >
+                            <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                              <circle cx="11" cy="11" r="7" />
+                              <path d="M21 21l-4.3-4.3" strokeLinecap="round" />
+                            </svg>
+                            <span className="ti-label">{t("toolDeepResearch")}</span>
+                          </button>
+                          <button
+                            className={`tool-item ${webEnabled ? "on" : ""}`}
+                            onClick={() => {
+                              setWebEnabled(!webEnabled);
+                            }}
+                          >
+                            <span className="ti-label">{t("toolWeb")}</span>
+                            <span className="ti-check">{webEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
+                          </button>
+                        </div>
+                      </div>
+                      {/* Thinking. Models with a native effort ladder (Qwen3.8)
+                          get a submenu of their own rungs; every other model
+                          keeps the plain on/off item, byte-for-byte as before. */}
+                      {(model?.effortLevels?.length ?? 0) > 0 ? (
+                        <div className="tool-group">
+                          <button
+                            className={`tool-item tool-parent ${thinkOn ? "on" : ""} ${model?.thinkOnly ? "fixed" : ""}`}
+                            onClick={() => {
+                              if (!model?.thinkOnly) setThinkEnabled(!thinkEnabled);
+                            }}
+                            aria-disabled={model?.thinkOnly || undefined}
+                            title={model?.thinkOnly ? t("thinkAlways") : t("effortHint")}
+                          >
+                            <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                              <path d="M9.5 18h5M10.5 21h3" strokeLinecap="round" />
+                              <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" strokeLinejoin="round" />
+                            </svg>
+                            <span className="ti-label">{t("toolThink")}</span>
+                            {model?.thinkOnly ? (
+                              <span className="ti-always">{t("thinkAlwaysShort")}</span>
+                            ) : (
+                              <span className="ti-check">
+                                {thinkEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
+                              </span>
+                            )}
+                            <span className="ti-caret">›</span>
+                          </button>
+                          <div className="tool-submenu">
+                            {(model?.effortLevels ?? []).map((lvl) => (
+                              <button
+                                key={lvl}
+                                className={`tool-item ${thinkOn && effortRung === lvl ? "on" : ""}`}
+                                onClick={() => {
+                                  setEffort(lvl);
+                                  setThinkEnabled(true);
+                                }}
+                              >
+                                <span className="ti-label">{effortLabel(lvl, t)}</span>
+                                <span className="ti-check">
+                                  {thinkOn && effortRung === lvl ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                      <button
+                        className={`tool-item ${thinkOn && model?.supportsThinking ? "on" : ""} ${model?.thinkOnly ? "fixed" : ""}`}
+                        onClick={() => {
+                          if (!model?.thinkOnly) setThinkEnabled(!thinkEnabled);
+                        }}
+                        disabled={!model?.supportsThinking}
+                        aria-disabled={model?.thinkOnly || undefined}
+                        title={
+                          model && !model.supportsThinking
+                            ? t("thinkUnsupported")
+                            : model?.thinkOnly
+                              ? t("thinkAlways")
+                              : undefined
+                        }
+                      >
+                        <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                          <path d="M9.5 18h5M10.5 21h3" strokeLinecap="round" />
+                          <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" strokeLinejoin="round" />
+                        </svg>
+                        <span className="ti-label">{t("toolThink")}</span>
+                        {model?.thinkOnly ? (
+                          <span className="ti-always">{t("thinkAlwaysShort")}</span>
+                        ) : (
+                          <span className="ti-check">
+                            {thinkEnabled && model?.supportsThinking ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}
+                          </span>
+                        )}
+                      </button>
+                      )}
+                      <button
+                        className={`tool-item ${webDesign ? "on" : ""}`}
+                        onClick={() => setWebDesign((v) => !v)}
+                      >
+                        <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                          <rect x="3" y="4.5" width="18" height="15" rx="2" />
+                          <path d="M3 9h18" strokeLinecap="round" />
+                          <path d="M6 6.7h.01M8.4 6.7h.01" strokeLinecap="round" />
+                        </svg>
+                        <span className="ti-label">{t("toolDesign")}</span>
+                        <span className="ti-check">{webDesign ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
+                      </button>
+                      <>
+                        <div className="tools-sep" />
+                        {/* Voice group — the two ways a reply reaches your ears
+                            are one idea with two settings, not two tools. */}
+                        <div className="tool-group">
+                          <div className={`tool-item tool-parent ${speakReplies ? "on" : ""}`}>
+                            <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                              <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" strokeLinejoin="round" />
+                              <path d="M15.5 8.5a4.2 4.2 0 0 1 0 7" strokeLinecap="round" />
+                            </svg>
+                            <span className="ti-label">{t("toolVoiceGroup")}</span>
+                            <span className="ti-check">{speakReplies ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
+                            <span className="ti-caret">›</span>
+                          </div>
+                          <div className="tool-submenu">
+                            <button
+                              className={`tool-item ${speakReplies ? "on" : ""}`}
+                              onClick={() => {
+                                if (speaking) stopSpeaking();
+                                else if (speakReplies) stopSpeaking();
+                                setSpeakReplies((v) => !v);
+                              }}
+                            >
+                              <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                                <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" strokeLinejoin="round" />
+                                <path d="M15.5 8.5a4.2 4.2 0 0 1 0 7" strokeLinecap="round" />
+                              </svg>
+                              <span className="ti-label">{t("speakAloud")}</span>
+                              <span className="ti-check">{speakReplies ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
+                            </button>
+                            <button className="tool-item" onClick={openLive} disabled={!model || !!liveHeld} title={liveHeld ?? undefined}>
+                              <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                                <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none" />
+                                <path d="M7.5 7.5a6 6 0 0 0 0 9M16.5 7.5a6 6 0 0 1 0 9" strokeLinecap="round" />
+                              </svg>
+                              <span className="ti-label">{t("liveStart")}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    </div>
+                  )}</Exit>
+                </div>
+                {(() => {
+                  /** `off` absent: a switch that is on for good (thinking, on a
+                   *  model that only thinks), shown but not offered to turn off. */
+                  const flags: { key: string; icon: React.ReactNode; label: string; off?: () => void }[] = [];
+                  const ico = (d: React.ReactNode) => (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
+                  );
+                  if (thinkOn && model?.supportsThinking) {
+                    const rung = (model.effortLevels?.length ?? 0) > 0 ? ` · ${effortLabel(effortRung, t)}` : "";
+                    flags.push({
+                      key: "think",
+                      icon: ico(<><path d="M9.5 18h5M10.5 21h3" /><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8v.3h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z" /></>),
+                      label: t("flagThink") + rung,
+                      off: model.thinkOnly ? undefined : () => setThinkEnabled(false),
+                    });
+                  }
+                  if (webEnabled)
+                    flags.push({
+                      key: "web",
+                      icon: ico(<><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3c2.6 2.7 2.6 15.3 0 18M12 3c-2.6 2.7-2.6 15.3 0 18" /></>),
+                      label: t("toolWeb"),
+                      off: () => setWebEnabled(false),
+                    });
+                  if (ragEnabled)
+                    flags.push({
+                      key: "kb",
+                      icon: ico(<><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" /></>),
+                      label: t("flagKb"),
+                      off: () => setRagEnabled(false),
+                    });
+                  if (webDesign)
+                    flags.push({
+                      key: "design",
+                      icon: ico(<><rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="M3 9h18" /></>),
+                      label: t("flagDesign"),
+                      off: () => setWebDesign(false),
+                    });
+                  if (speakReplies)
+                    flags.push({
+                      key: "speak",
+                      icon: ico(<><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" /><path d="M15.5 8.5a4.2 4.2 0 0 1 0 7" /></>),
+                      label: t("flagSpeak"),
+                      off: () => {
+                        stopSpeaking();
+                        setSpeakReplies(false);
+                      },
+                    });
+                  if (flags.length === 0) return null;
+                  return (
+                    <div className="flags">
+                      {flags.map((f) =>
+                        f.off ? (
+                          <button
+                            key={f.key}
+                            type="button"
+                            className="flag"
+                            onClick={f.off}
+                            title={`${t("chipOff")} · ${f.label}`}
+                            aria-label={`${t("chipOff")} ${f.label}`}
+                          >
+                            <span className="flag-ico">{f.icon}</span>
+                            <span className="flag-x"><Icon name="x" size={10} strokeWidth={2.4} /></span>
+                            <span className="flag-label">{f.label}</span>
+                          </button>
+                        ) : (
+                          <span key={f.key} className="flag fixed" title={t("thinkAlways")}>
+                            <span className="flag-ico">{f.icon}</span>
+                            <span className="flag-label">{f.label}</span>
+                          </span>
+                        ),
+                      )}
+                    </div>
+                  );
+                })()}
+                <span className="cbar-gap" />
+                {(liveStats || (stats && (!stats.restored || (stats.nCtx ?? model?.nCtx)))) && (
+                  <div className="stats">
+                    {liveStats ? (
+                      // The reply being written: its count and rate as they grow.
+                      <span className="stats-live">
+                        {liveStats.tokens} tokens{liveStats.tps > 0 ? ` · ${liveStats.tps.toFixed(1)} tok/s` : ""}
+                      </span>
+                    ) : stats && !stats.restored && (
+                      <>
+                        {stats.completionTokens} tokens · {stats.tokensPerSecond.toFixed(1)} tok/s
+                        {/* Why it ended, once it has. */}
+                        {stats.stopReason && !streamingId ? (
+                          <span
+                            className={`stop-reason ${
+                              stats.stopReason === "context" || stats.stopReason === "length"
+                                ? "warn"
+                                : ""
+                            }`}
+                          >
+                            {" · "}
+                            {stats.stopReason === "eos"
+                              ? t("stopEos")
+                              : stats.stopReason === "length"
+                                ? t("stopLength")
+                                : stats.stopReason === "context"
+                                  ? t("stopContext")
+                                  : stats.stopReason === "stop"
+                                    ? t("stopStop")
+                                    : stats.stopReason === "cancelled"
+                                      ? t("stopCancelled")
+                                      : stats.stopReason}
+                          </span>
+                        ) : null}
+                      </>
+                    )}
+                    {stats && (stats.nCtx ?? model?.nCtx) ? (
+                      <ContextRing
+                        used={stats.promptTokens + stats.completionTokens}
+                        total={(stats.nCtx ?? model?.nCtx)!}
+                      />
+                    ) : null}
+                  </div>
+                )}
                 <button
-                  className="send-btn"
-                  onClick={() => handleSend()}
-                  disabled={!input.trim() || !!codeAct.run || busy || loadingModel || attachingHere}
-                  title={t("sendTitle")}
+                  className={`mic-btn ${recorder ? "recording" : ""}`}
+                  title={recorder ? t("micStop") : t("micStart")}
+                  onClick={handleMic}
+                  disabled={transcribing}
                 >
-                  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      d="M11 20a1 1 0 0 0 2 0V8.4l4.3 4.3a1 1 0 0 0 1.4-1.4l-6-6a1 1 0 0 0-1.4 0l-6 6a1 1 0 0 0 1.4 1.4L11 8.4z"
-                      fill="currentColor"
-                    />
-                  </svg>
+                    {transcribing ? (
+                      <span className="mini-spinner" />
+                    ) : recorder ? (
+                      <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" />
+                      </svg>
+                    ) : (
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        aria-hidden="true"
+                      >
+                        <rect x="9" y="3" width="6" height="11" rx="3" />
+                        <path d="M5 11a7 7 0 0 0 14 0M12 18v3" strokeLinecap="round" />
+                      </svg>
+                    )}
                 </button>
-              )}
+                {busy && chatHere ? (
+                  <button className="send-btn stop" onClick={handleStop} title={t("stopTitle")}>
+                    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="6" y="6" width="12" height="12" rx="3" fill="currentColor" />
+                    </svg>
+                  </button>
+                ) : (
+                  <button
+                    className="send-btn"
+                    onClick={() => handleSend()}
+                    disabled={!input.trim() || !!codeAct.run || busy || loadingModel || attachingHere}
+                    title={t("sendTitle")}
+                  >
+                    <IconSendUp size={20} />
+                  </button>
+                )}
+              </div>
             </div>
           </footer>
+          {fresh && (
+            <div className="fresh-below" inert={covered}>
+              {picks}
+              {model && (
+                <>
+                  <div className="suggestions">
+                    {ideas.map((s, i) => (
+                      <button
+                        key={`${s.en}|${i}`}
+                        className="suggestion"
+                        onClick={() => {
+                          // Into the box to be sent or changed, with the caret at its end.
+                          const text = s[lang];
+                          setInput(text);
+                          requestAnimationFrame(() => {
+                            const box = inputRef.current;
+                            if (!box) return;
+                            box.focus();
+                            box.setSelectionRange(text.length, text.length);
+                          });
+                        }}
+                      >
+                        <span className="suggestion-kind">{t(SUGGEST_KIND_KEY[s.kind])}</span>
+                        <span className="suggestion-text">{s[lang]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              <div className="fresh-foot">
+                {model && (
+                  <button type="button" className="suggestions-more" onClick={redrawIdeas}>
+                    <Icon name="refresh" size={12} strokeWidth={1.9} />
+                    {t("sgMore")}
+                  </button>
+                )}
+                {!model && !loadingModel && modelsListed && chatModels.length > 0 && (
+                  <button type="button" className="suggestions-more" onClick={() => setShowSetup(true)}>
+                    <Icon name="sparkle" size={12} strokeWidth={1.9} />
+                    {t("setupBtn")}
+                  </button>
+                )}
+                <button className="cmdk-hint-chip" onClick={() => setShowCmdk(true)}>
+                  <kbd>{IS_MACOS ? "⌘" : "Ctrl"}</kbd>
+                  <kbd>K</kbd>
+                  <span>{t("cmdkHint")}</span>
+                </button>
+              </div>
+            </div>
+          )}
           </>
           )}
         </div>
@@ -5807,7 +5847,7 @@ ${pdf ? ready : ""}
                                 </span>
                               ) : null}
                               {m.kind === "image" && (m.missing ?? []).some((role) => !settings.imgComponents[m.path]?.[role]) ? (
-                                <span className="mm-warn" title={t("imgMissingBadgeTip")}>!</span>
+                                <span className="mm-warn" title={t("imgMissingBadgeTip")}>{t("missingBadge")}</span>
                               ) : null}
                               {m.kind === "music" && menuGroups.length < 2 ? (
                                 <span className="mm-img mm-music" title={m.family ? `${t("musicBadgeTip")} · ${m.family}` : t("musicBadgeTip")}>
@@ -5815,7 +5855,7 @@ ${pdf ? ready : ""}
                                 </span>
                               ) : null}
                               {m.kind === "music" && (m.missing ?? []).length > 0 ? (
-                                <span className="mm-warn" title={t("musMissingBadgeTip")}>!</span>
+                                <span className="mm-warn" title={t("musMissingBadgeTip")}>{t("missingBadge")}</span>
                               ) : null}
                               {!active && keptHere.has(m.path) ? (
                                 <span className="mm-kept" title={t(appMode === "code" ? "keptCacheTipCode" : "keptCacheTipChat")}>
@@ -6130,7 +6170,12 @@ ${pdf ? ready : ""}
         </div>
       )}</Exit>
       <Exit>{previewImg && (
-        <ImagePreview path={previewImg} title={t("imagePreview")} onClose={() => setPreviewImg(null)} />
+        <ImagePreview
+          path={previewImg}
+          among={imageMode ? studio.rounds.flatMap((r) => r.images.map((i) => i.path)) : messages.flatMap((m) => m.images ?? [])}
+          onPick={setPreviewImg}
+          onClose={() => setPreviewImg(null)}
+        />
       )}</Exit>
       {voiceDl && (
         <div className="toast voice-dl" role="status">

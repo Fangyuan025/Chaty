@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupSessionsByWorkspace, workspaceName } from "./sessionGroups";
+import { dirAbove, groupSessionsByWorkspace, recentWorkspaces, workspaceName } from "./sessionGroups";
 
 const s = (id: string, workspace: string | null, updatedAt: number) => ({
   id,
@@ -24,5 +24,22 @@ describe("the session rail grouped by workspace", () => {
   it("names a workspace by its folder, on either platform", () => {
     expect(workspaceName("/Users/me/shop/")).toBe("shop");
     expect(workspaceName("C:\\Users\\me\\shop")).toBe("shop");
+  });
+});
+
+describe("the folders a session with none is offered", () => {
+  it("are the latest worked in, each once, and no more than asked for", () => {
+    const list = [s("a", "/w/old", 10), s("b", "/w/new", 90), s("c", null, 80), s("d", "/w/new", 70), s("e", "/w/mid", 50)];
+    expect(recentWorkspaces(list, 5)).toEqual(["/w/new", "/w/mid", "/w/old"]);
+    expect(recentWorkspaces(list, 2)).toEqual(["/w/new", "/w/mid"]);
+  });
+
+  it("say where they are, from the home folder", () => {
+    expect(dirAbove("/Users/me/code/shop")).toBe("~/code");
+    expect(dirAbove("/Users/me/shop/")).toBe("~");
+    expect(dirAbove("/home/me/a/b")).toBe("~/a");
+    expect(dirAbove("C:\\Users\\me\\code\\shop")).toBe("~\\code");
+    expect(dirAbove("/srv/app")).toBe("/srv");
+    expect(dirAbove("/app")).toBe("/");
   });
 });

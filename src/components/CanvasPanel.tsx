@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useDialogFocus, useEsc } from "../lib/focus";
 import { imeEnter } from "../lib/ime";
+import { focusBoxText } from "../lib/composerBox";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import { useConfirm } from "./ConfirmModal";
 import { Icon } from "./Icon";
 import { STORAGE_SHIM } from "./Markdown";
-import { IconDownload, IconEdit } from "./icons";
+import { IconDownload, IconSendUp, IconStop } from "./icons";
 import { BusyNote } from "./BusyNote";
 import { Exit } from "./Exit";
 import { annotate, buildFixPayload, highlightLines, INSPECT_SHIM, instrumentHtml, precheckScripts } from "../lib/canvasSource";
@@ -996,18 +997,18 @@ export function CanvasPanel({
                 <button
                   className={`cvp-inspect ${inspect ? "active" : ""}`}
                   title={t("canvasInspectHint")}
+                  aria-label={t("canvasInspect")}
                   onClick={() => setInspect(!inspect)}
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                     <path d="M3 3l8 19 2.5-7.5L21 12z" strokeLinejoin="round" />
                   </svg>
-                  {t("canvasInspect")}
+                  <span className="cvp-word">{t("canvasInspect")}</span>
                 </button>
                 <span className="cvp-spacer" />
                 {scan && (
                   <span className="cvp-scanning">
-                    <span className="canvas-spinner" />
-                    {t("canvasScanning")}
+                    <span className="going">{t("canvasScanning")}</span>
                   </span>
                 )}
                 {diff && (
@@ -1016,22 +1017,7 @@ export function CanvasPanel({
                   </span>
                 )}
                 <button
-                  className={`cvp-tab ${view === "code" && !scan ? "active" : ""}`}
-                  disabled={!!scan}
-                  onClick={() => setView("code")}
-                >
-                  {t("canvasCode")}
-                </button>
-                <button
-                  className={`cvp-tab ${view === "diff" && !scan ? "active" : ""}`}
-                  disabled={!diff || !!scan}
-                  title={diff ? "" : t("canvasNoDiff")}
-                  onClick={() => diff && setView("diff")}
-                >
-                  {t("canvasDiff")}
-                </button>
-                <button
-                  className="cvp-tab"
+                  className="cvp-inspect"
                   disabled={!!scan || busy || editing}
                   title={t("canvasEditCodeHint")}
                   onClick={() => {
@@ -1041,8 +1027,27 @@ export function CanvasPanel({
                 >
                   {t("canvasEditCode")}
                 </button>
+                <div className="cvp-tabs" role="group" aria-label={t("canvasView")}>
+                <button
+                  className={`cvp-tab ${view === "code" && !scan ? "active" : ""}`}
+                  aria-pressed={view === "code" && !scan}
+                  disabled={!!scan}
+                  onClick={() => setView("code")}
+                >
+                  {t("canvasCode")}
+                </button>
+                <button
+                  className={`cvp-tab ${view === "diff" && !scan ? "active" : ""}`}
+                  aria-pressed={view === "diff" && !scan}
+                  disabled={!diff || !!scan}
+                  title={diff ? "" : t("canvasNoDiff")}
+                  onClick={() => diff && setView("diff")}
+                >
+                  {t("canvasDiff")}
+                </button>
                 <button
                   className={`cvp-tab ${view === "console" && !scan ? "active" : ""}`}
+                  aria-pressed={view === "console" && !scan}
                   disabled={!!scan}
                   onClick={() => setView("console")}
                 >
@@ -1056,6 +1061,7 @@ export function CanvasPanel({
                     return errs > 0 ? <span className="cvp-conbadge err">{errs}</span> : null;
                   })()}
                 </button>
+                </div>
               </div>
 
               {editing ? (
@@ -1262,26 +1268,6 @@ export function CanvasPanel({
           </div>
         )}
 
-        {selected.length > 0 && annotated && (
-          <div className="canvas-selbar">
-            <span className="canvas-selhint">
-              {t("canvasSelHint").replace("{n}", String(selected.length))}
-            </span>
-            {selected.map((id) => (
-              <button
-                key={id}
-                className="canvas-selchip"
-                onClick={() => setSelected((prev) => prev.filter((x) => x !== id))}
-              >
-                {"<" + (annotated.tagOf[id] ?? "?") + ">"} · L{(annotated.lineOf[id] ?? 0) + 1}
-                <span className="canvas-selx"><Icon name="x" size={9} strokeWidth={2.4} /></span>
-              </button>
-            ))}
-            <button className="canvas-selclear" onClick={() => setSelected([])}>
-              {t("canvasSelClear")}
-            </button>
-          </div>
-        )}
         <div className="canvas-foot">
         <Exit ms={220} collapse>
           {held && !busy ? (
@@ -1290,30 +1276,53 @@ export function CanvasPanel({
             </div>
           ) : null}
         </Exit>
-        <div className="canvas-composer">
-          <IconEdit size={15} style={{ color: "var(--faint)", flex: "none" }} />
-          <input
-            className="canvas-input"
-            placeholder={editing ? t("canvasComposerEditing") : t("canvasIterate")}
-            value={instruction}
-            disabled={busy || editing}
-            onChange={(e) => setInstruction(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !imeEnter(e)) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-          />
-          {busy && onStop ? (
-            <button className="canvas-send stop" onClick={onStop} title={t("stopTitle")}>
-              {t("canvasStop")}
-            </button>
-          ) : (
-            <button className="canvas-send" disabled={busy || editing || !instruction.trim() || !!held} onClick={submit}>
-              {t("canvasSend")}
-            </button>
+        <div className="canvas-composer" onMouseDown={focusBoxText}>
+          {selected.length > 0 && annotated && (
+            <div className="canvas-selbar">
+              <span className="canvas-selhint">
+                {t("canvasSelHint").replace("{n}", String(selected.length))}
+              </span>
+              {selected.map((id) => (
+                <button
+                  key={id}
+                  className="canvas-selchip"
+                  onClick={() => setSelected((prev) => prev.filter((x) => x !== id))}
+                >
+                  {"<" + (annotated.tagOf[id] ?? "?") + ">"} · L{(annotated.lineOf[id] ?? 0) + 1}
+                  <span className="canvas-selx"><Icon name="x" size={9} strokeWidth={2.4} /></span>
+                </button>
+              ))}
+              <button className="canvas-selclear" onClick={() => setSelected([])}>
+                {t("canvasSelClear")}
+              </button>
+            </div>
           )}
+          <div className="canvas-line">
+            <input
+              className="canvas-input"
+              data-boxtext=""
+              placeholder={editing ? t("canvasComposerEditing") : t("canvasIterate")}
+              aria-label={t("canvasIterate")}
+              value={instruction}
+              disabled={busy || editing}
+              onChange={(e) => setInstruction(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !imeEnter(e)) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            {busy && onStop ? (
+              <button className="send-btn stop" onClick={onStop} title={t("stopTitle")} aria-label={t("stopTitle")}>
+                <IconStop size={20} />
+              </button>
+            ) : (
+              <button className="send-btn" disabled={busy || editing || !instruction.trim() || !!held} onClick={submit} title={t("canvasSend")} aria-label={t("canvasSend")}>
+                <IconSendUp size={20} />
+              </button>
+            )}
+          </div>
         </div>
         </div>
       </div>

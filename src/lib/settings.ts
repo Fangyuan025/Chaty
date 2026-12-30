@@ -107,7 +107,7 @@ export interface GenSettings extends ImageSettings, MusicSettings {
   /** Light palette: paper white or the softer warm cream. */
   lightScheme: "paper" | "cream";
   /** Code-block highlight palette (chat markdown). */
-  codeTheme: "github-dark" | "atom-one-dark" | "monokai" | "nord";
+  codeTheme: "chaty" | "github-dark" | "atom-one-dark" | "monokai" | "nord";
   /** Chat: collapse long code blocks to a header, focus-follow while streaming. */
   chatCollapseCode: boolean;
   /** Canvas iterations: search/replace patches (fast, needs verbatim SEARCH
@@ -191,7 +191,7 @@ export const defaultSettings: GenSettings = {
   codeAllowedCommands: [],
   darkScheme: "warm",
   lightScheme: "paper",
-  codeTheme: "github-dark",
+  codeTheme: "chaty",
   chatCollapseCode: true,
   canvasEditMode: "patch",
   uiScale: 1,

@@ -6,6 +6,7 @@ import { Icon } from "./Icon";
 import { PrefillLeft, PrefillRing, usePrefill } from "./PrefillRing";
 import { dropOrphanThought, normalizeChannels, withoutToolCallSpans } from "../lib/voiceText";
 import { parseThinking } from "../lib/reasoning";
+import { readsInCjk } from "../lib/cjk";
 
 const SOURCE_RE = /[【[（(]\s*来源\s*[\d０-９,，、\s]+[】\])）]/g;
 /** Verbose citation forms (【来源1、2】 / (source 3)) → bare 【1】【2】 anchors. */
@@ -109,7 +110,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       <div className="bubble">
         <StreamingContext.Provider value={streaming}>
         {answer && (
-          <div className="answer" data-copy={answer}>
+          <div className={`answer${readsInCjk(answer) ? " cjk" : ""}`} data-copy={answer}>
             <Markdown cites={sources} blocks={blocks}>{answer}</Markdown>
           </div>
         )}
@@ -187,7 +188,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       )}
 
       {cleanAnswer && (
-        <div className="answer" data-copy={cleanAnswer}>
+        <div className={`answer${readsInCjk(cleanAnswer) ? " cjk" : ""}`} data-copy={cleanAnswer}>
           <Markdown cites={sources} blocks={blocks}>{cleanAnswer}</Markdown>
         </div>
       )}

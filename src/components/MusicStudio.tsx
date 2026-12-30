@@ -1,9 +1,10 @@
-import { useEsc } from "../lib/focus";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { open as openDialog } from "../lib/dialog";
 
 import { useI18n, type TKey } from "../lib/i18n";
 import { watchContentHeight } from "../lib/autoGrow";
+import { focusBoxText, useGlide } from "../lib/composerBox";
+import { BeforeCommit } from "../lib/followEnd";
 import {
   musicMediaUrl,
   openExternal,
@@ -35,6 +36,7 @@ import {
 import { fmtDuration } from "../lib/imageGen";
 import type { MusicRun, MusicStudioState } from "../lib/useMusicStudio";
 import { Icon } from "./Icon";
+import { Pop } from "./Pop";
 import { MusicParamField, fill } from "./MusicParamField";
 import { UserCopy, UserText } from "./UserText";
 import { useConfirm } from "./ConfirmModal";
@@ -75,28 +77,6 @@ function basename(p: string): string {
 function dirname(p: string): string {
   const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
   return i > 0 ? p.slice(0, i) : p;
-}
-
-/** Click-outside-closing popover anchored above a composer control. */
-function Pop({ open, onClose, children, className }: { open: boolean; onClose: () => void; children: React.ReactNode; className?: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.parentElement?.contains(e.target as Node)) onClose();
-    };
-    window.addEventListener("mousedown", close);
-    return () => {
-      window.removeEventListener("mousedown", close);
-    };
-  }, [open, onClose]);
-  useEsc(onClose, open);
-  if (!open) return null;
-  return (
-    <div ref={ref} className={`is-pop ${className ?? ""}`}>
-      {children}
-    </div>
-  );
 }
 
 /** The one piece playing: starting another pauses it. */
@@ -624,10 +604,14 @@ export function MusicStudio({
     return watchContentHeight(el, el.parentElement ?? el, Math.round(window.innerHeight * 0.26));
   }, [d.lyrics, song]);
 
+  /** Nothing made yet: the box stands under the greeting (see composerBox). */
+  const footRef = useRef<HTMLElement>(null);
+  const fresh = rounds.length === 0 && !shownRun;
+  const noteFoot = useGlide(footRef, fresh);
   // An empty studio (the greeting and ideas) rests at its top: in a short
   // window following the end would hide the greeting under the composer.
   const emptyRef = useRef(false);
-  emptyRef.current = rounds.length === 0 && !shownRun;
+  emptyRef.current = fresh;
   const toBottom = useCallback((smooth: boolean) => {
     const el = scrollRef.current;
     if (!el) return;
@@ -804,35 +788,12 @@ export function MusicStudio({
       <div className="chat-wrap">
         <main className="chat is-thread ms-thread" ref={scrollRef} onScroll={onScroll}>
           <div ref={innerRef}>
-            {rounds.length === 0 && !shownRun ? (
+            <BeforeCommit onBefore={noteFoot}>
+            {fresh ? (
               <div className="empty is-empty ms-empty">
                 <div className="empty-hero">
-                  <div className="ms-hero-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                      <path d="M9 18V5l11-2v13" />
-                      <circle cx="6" cy="18" r="3" />
-                      <circle cx="17" cy="16" r="3" />
-                    </svg>
-                  </div>
                   <div className="empty-greeting">{t("musHero")}</div>
                   <div className="empty-sub">{heroSub}</div>
-                </div>
-                <div className="suggestions">
-                  {ideas
-                    .filter((i) => sings || !i.lyrics)
-                    .map((s) => (
-                      <button
-                        key={s.prompt}
-                        className="suggestion"
-                        onClick={() => {
-                          studio.patchDraft({ prompt: s.prompt, lyrics: s.lyrics, mode: s.lyrics || !spec.instrumentalLyrics ? "song" : "instrumental" });
-                          promptRef.current?.focus();
-                        }}
-                      >
-                        {s.prompt}
-                        {s.lyrics && <small className="ms-idea-lyrics">{s.lyrics.split("\n").filter((l) => !l.startsWith("[")).slice(0, 2).join(" / ")}</small>}
-                      </button>
-                    ))}
                 </div>
               </div>
             ) : (
@@ -893,6 +854,7 @@ export function MusicStudio({
                 )}
               </>
             )}
+            </BeforeCommit>
           </div>
         </main>
         <JumpBottom
@@ -905,97 +867,96 @@ export function MusicStudio({
         />
       </div>
 
-      <footer className="composer is-composer ms-composer">
-        {(d.edit || (spec.planning && d.scorePath)) && (
-          <div className="is-extras">
-            {d.edit && (
-              <div className="ms-edit-chip">
-                <span className="ms-edit-title">
-                  {t(EDIT_KEY[d.edit.kind])}
-                  {editFrom != null && <em className="is-ref-from">{t("musFromRound", { n: editFrom })}</em>}
-                  {editParent ? <small> · {fmtClock(editParent.audio.seconds)}</small> : null}
-                </span>
-                {d.edit.kind === "continue" && (
-                  <label className="ms-edit-field" title={t("musKeepHint")}>
-                    {t("musKeep")}
-                    <input
-                      type="number"
-                      min={0}
-                      max={editParent?.audio.seconds ?? 600}
-                      step={1}
-                      value={d.edit.start}
-                      onChange={(e) => studio.setEdit({ ...d.edit!, start: Math.max(0, Number(e.target.value) || 0) })}
-                    />
-                    <span>{d.edit.start > 0 ? t("musSeconds") : t("musKeepAll")}</span>
-                  </label>
-                )}
-                {RANGE_EDITS.includes(d.edit.kind) && (
-                  <label className="ms-edit-field">
-                    {t("musFrom")}
-                    <input type="number" min={0} step={0.5} value={d.edit.start} onChange={(e) => studio.setEdit({ ...d.edit!, start: Math.max(0, Number(e.target.value) || 0) })} />
-                    {t("musTo")}
-                    <input type="number" min={0} step={0.5} value={d.edit.end} onChange={(e) => studio.setEdit({ ...d.edit!, end: Math.max(0, Number(e.target.value) || 0) })} />
-                    <span>{t("musSeconds")}</span>
-                  </label>
-                )}
-                {d.edit.kind === "variation" && (
-                  <label className="ms-edit-field" title={t("musStrengthHint")}>
-                    {t("musStrength")} <b>{(d.edit.strength || 0.7).toFixed(2)}</b>
-                    <input
-                      type="range"
-                      min={0.05}
-                      max={1}
-                      step={0.05}
-                      value={d.edit.strength || 0.7}
-                      style={fill(d.edit.strength || 0.7, 0.05, 1)}
-                      onChange={(e) => studio.setEdit({ ...d.edit!, strength: Number(e.target.value) })}
-                    />
-                  </label>
-                )}
-                <button className="attach-remove" title={t("musEditRemove")} onClick={() => studio.setEdit(null)}>
-                  <Icon name="x" size={11} strokeWidth={2.2} />
-                </button>
-              </div>
-            )}
-            {spec.planning && d.scorePath && (
-              <div className="ms-edit-chip">
-                <span className="ms-edit-title">
-                  {t("musScoreFollow")} <small>· {basename(d.scorePath)}</small>
-                </span>
-                <button className="attach-remove" title={t("musScoreRemove")} onClick={() => studio.patchDraft({ scorePath: null })}>
-                  <Icon name="x" size={11} strokeWidth={2.2} />
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {sings && (
-          <div className="ms-modes" role="tablist">
-            <button className={d.mode === "song" ? "on" : ""} onClick={() => studio.patchDraft({ mode: "song" })}>
-              <Icon name="mic" size={12} strokeWidth={1.9} /> {t("musModeSong")}
-            </button>
-            {spec.instrumentalLyrics != null && (
-              <button className={d.mode === "instrumental" ? "on" : ""} onClick={() => studio.patchDraft({ mode: "instrumental" })}>
-                <Icon name="music" size={12} strokeWidth={1.9} /> {t("musModeInstrumental")}
-              </button>
-            )}
-            {spec.planning && (
-              <button className={d.scorePath ? "on" : ""} title={t("musScoreHint")} onClick={() => void pickScore()}>
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                  <path d="M2.5 5h19M2.5 12h5M17 12h4.5M2.5 19h5M17 19h4.5" />
-                  <path d="M15 17.5V8.5" />
-                  <circle cx="12" cy="17.5" r="3" fill="currentColor" stroke="none" />
-                </svg>
-                {t("musModeScore")}
-              </button>
-            )}
-          </div>
-        )}
-
+      <footer className="composer is-composer ms-composer" ref={footRef}>
         {/* One card: the style on its first line, the lyrics under a hairline
             when the piece is sung, the button at its foot. */}
-        <div className={`input-row is-input ms-input ${song ? "with-lyrics" : ""}`}>
+        <div className={`input-row is-input ms-input cbox ${song ? "with-lyrics" : ""}`} onMouseDown={focusBoxText}>
+          {(d.edit || (spec.planning && d.scorePath)) && (
+            <div className="is-extras">
+              {d.edit && (
+                <div className="ms-edit-chip">
+                  <span className="ms-edit-title">
+                    {t(EDIT_KEY[d.edit.kind])}
+                    {editFrom != null && <em className="is-ref-from">{t("musFromRound", { n: editFrom })}</em>}
+                    {editParent ? <small> · {fmtClock(editParent.audio.seconds)}</small> : null}
+                  </span>
+                  {d.edit.kind === "continue" && (
+                    <label className="ms-edit-field" title={t("musKeepHint")}>
+                      {t("musKeep")}
+                      <input
+                        type="number"
+                        min={0}
+                        max={editParent?.audio.seconds ?? 600}
+                        step={1}
+                        value={d.edit.start}
+                        onChange={(e) => studio.setEdit({ ...d.edit!, start: Math.max(0, Number(e.target.value) || 0) })}
+                      />
+                      <span>{d.edit.start > 0 ? t("musSeconds") : t("musKeepAll")}</span>
+                    </label>
+                  )}
+                  {RANGE_EDITS.includes(d.edit.kind) && (
+                    <label className="ms-edit-field">
+                      {t("musFrom")}
+                      <input type="number" min={0} step={0.5} value={d.edit.start} onChange={(e) => studio.setEdit({ ...d.edit!, start: Math.max(0, Number(e.target.value) || 0) })} />
+                      {t("musTo")}
+                      <input type="number" min={0} step={0.5} value={d.edit.end} onChange={(e) => studio.setEdit({ ...d.edit!, end: Math.max(0, Number(e.target.value) || 0) })} />
+                      <span>{t("musSeconds")}</span>
+                    </label>
+                  )}
+                  {d.edit.kind === "variation" && (
+                    <label className="ms-edit-field" title={t("musStrengthHint")}>
+                      {t("musStrength")} <b>{(d.edit.strength || 0.7).toFixed(2)}</b>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        value={d.edit.strength || 0.7}
+                        style={fill(d.edit.strength || 0.7, 0.05, 1)}
+                        onChange={(e) => studio.setEdit({ ...d.edit!, strength: Number(e.target.value) })}
+                      />
+                    </label>
+                  )}
+                  <button className="attach-remove" title={t("musEditRemove")} onClick={() => studio.setEdit(null)}>
+                    <Icon name="x" size={11} strokeWidth={2.2} />
+                  </button>
+                </div>
+              )}
+              {spec.planning && d.scorePath && (
+                <div className="ms-edit-chip">
+                  <span className="ms-edit-title">
+                    {t("musScoreFollow")} <small>· {basename(d.scorePath)}</small>
+                  </span>
+                  <button className="attach-remove" title={t("musScoreRemove")} onClick={() => studio.patchDraft({ scorePath: null })}>
+                    <Icon name="x" size={11} strokeWidth={2.2} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {sings && (
+            <div className="ms-modes" role="tablist">
+              <button className={d.mode === "song" ? "on" : ""} onClick={() => studio.patchDraft({ mode: "song" })}>
+                <Icon name="mic" size={12} strokeWidth={1.9} /> {t("musModeSong")}
+              </button>
+              {spec.instrumentalLyrics != null && (
+                <button className={d.mode === "instrumental" ? "on" : ""} onClick={() => studio.patchDraft({ mode: "instrumental" })}>
+                  <Icon name="music" size={12} strokeWidth={1.9} /> {t("musModeInstrumental")}
+                </button>
+              )}
+              {spec.planning && (
+                <button className={d.scorePath ? "on" : ""} title={t("musScoreHint")} onClick={() => void pickScore()}>
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                    <path d="M2.5 5h19M2.5 12h5M17 12h4.5M2.5 19h5M17 19h4.5" />
+                    <path d="M15 17.5V8.5" />
+                    <circle cx="12" cy="17.5" r="3" fill="currentColor" stroke="none" />
+                  </svg>
+                  {t("musModeScore")}
+                </button>
+              )}
+            </div>
+          )}
           <div className="ms-fields">
             <textarea
               ref={promptRef}
@@ -1027,175 +988,200 @@ export function MusicStudio({
               </div>
             )}
           </div>
-          {busy ? (
-            <button className="send-btn stop" onClick={() => void studio.cancel()} title={t("musStop")}>
-              <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-                <rect x="6" y="6" width="12" height="12" rx="3" fill="currentColor" />
-              </svg>
-            </button>
-          ) : (
-            <button className="send-btn is-go" onClick={go} disabled={!!missing} title={missing ?? t("musGenerate")}>
-              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                <path d="M9 18V5l11-2v13" />
-                <circle cx="6" cy="18" r="3" fill="currentColor" />
-                <circle cx="17" cy="16" r="3" fill="currentColor" />
-              </svg>
-            </button>
-          )}
-        </div>
-
-        <div className="is-bar">
-          {spec.planning && (
-            <div className="is-bar-item">
-              <button className={`is-bar-btn ${pop === "plan" ? "on" : ""}`} title={t("musPlanTip")} onClick={() => setPop(pop === "plan" ? "" : "plan")}>
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                  <path d="M4 7h16M4 12h10M4 17h6" />
-                </svg>
-                {planShown === "off" ? t("musPlanOff") : planShown === "melody" ? t("musPlanMelody") : t("musPlanFull")}
-              </button>
-              <Pop open={pop === "plan"} onClose={() => setPop("")} className="ms-pop-plan">
-                <div className="is-pop-title">{t("musPlanning")}</div>
-                {(["full", "melody", "off"] as const).map((m) => {
-                  // An instrumental is made from a score: its voice moves to an instrument.
-                  const barred = m === "off" && d.mode === "instrumental";
-                  return (
-                    <button
-                      key={m}
-                      className={`ms-pop-opt ${planShown === m ? "on" : ""}`}
-                      disabled={barred}
-                      onClick={() => onSettings({ musPlanning: m })}
-                    >
-                      <b>
-                        {m === "full" ? t("musPlanFull") : m === "melody" ? t("musPlanMelody") : t("musPlanOff")}
-                        {m === "full" && <em> · {t("musRecommended")}</em>}
-                      </b>
-                      <small>
-                        {barred ? t("musPlanOffInstrumental") : m === "full" ? t("musPlanFullTip") : m === "melody" ? t("musPlanMelodyTip") : t("musPlanOffTip")}
-                      </small>
-                    </button>
-                  );
-                })}
-              </Pop>
-            </div>
-          )}
-
-          {spec.length && (
-            <div className="is-bar-item">
-              <button className={`is-bar-btn ${pop === "length" ? "on" : ""}`} onClick={() => setPop(pop === "length" ? "" : "length")}>
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                  <circle cx="12" cy="13" r="8" />
-                  <path d="M12 9v4l2.5 2M9 2h6" />
-                </svg>
-                {len > 0 ? `${spec.length.isLimit ? "≤ " : ""}${fmtClock(len)}` : t("musLengthAuto")}
-              </button>
-              <Pop open={pop === "length"} onClose={() => setPop("")} className="ms-pop-length">
-                <div className="is-pop-title">{spec.length.isLimit ? t("musLengthLimit") : t("musLength")}</div>
-                <div className="is-bases">
-                  <button className={lengthOf(settings, spec) <= 0 ? "on" : ""} onClick={() => onSettings({ musLength: { ...settings.musLength, [spec.id]: 0 } })}>
-                    {spec.length.defaultS > 0 ? `${t("musRecommended")} · ${fmtClock(spec.length.defaultS)}` : t("musLengthAuto")}
+          <div className="cbar">
+            <div className="is-bar">
+              {spec.planning && (
+                <div className="is-bar-item">
+                  <button className={`is-bar-btn ${pop === "plan" ? "on" : ""}`} title={t("musPlanTip")} onClick={() => setPop(pop === "plan" ? "" : "plan")}>
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                      <path d="M4 7h16M4 12h10M4 17h6" />
+                    </svg>
+                    {planShown === "off" ? t("musPlanOff") : planShown === "melody" ? t("musPlanMelody") : t("musPlanFull")}
                   </button>
-                  {[30, 60, 120, 180, 240]
-                    .filter((s) => s >= spec.length!.minS && s <= spec.length!.maxS && s !== spec.length!.defaultS)
-                    .map((s) => (
-                      <button key={s} className={lengthOf(settings, spec) === s ? "on" : ""} onClick={() => onSettings({ musLength: { ...settings.musLength, [spec.id]: s } })}>
-                        {fmtClock(s)}
-                      </button>
-                    ))}
+                  <Pop open={pop === "plan"} onClose={() => setPop("")} className="ms-pop-plan">
+                    <div className="is-pop-title">{t("musPlanning")}</div>
+                    {(["full", "melody", "off"] as const).map((m) => {
+                      // An instrumental is made from a score: its voice moves to an instrument.
+                      const barred = m === "off" && d.mode === "instrumental";
+                      return (
+                        <button
+                          key={m}
+                          className={`ms-pop-opt ${planShown === m ? "on" : ""}`}
+                          disabled={barred}
+                          onClick={() => onSettings({ musPlanning: m })}
+                        >
+                          <b>
+                            {m === "full" ? t("musPlanFull") : m === "melody" ? t("musPlanMelody") : t("musPlanOff")}
+                            {m === "full" && <em> · {t("musRecommended")}</em>}
+                          </b>
+                          <small>
+                            {barred ? t("musPlanOffInstrumental") : m === "full" ? t("musPlanFullTip") : m === "melody" ? t("musPlanMelodyTip") : t("musPlanOffTip")}
+                          </small>
+                        </button>
+                      );
+                    })}
+                  </Pop>
                 </div>
-                <label className="is-field">
-                  <span>
-                    {t("musLengthCustom")} <b>{fmtClock(len || spec.length.minS)}</b>
-                  </span>
-                  <input
-                    type="range"
-                    min={spec.length.minS}
-                    max={spec.length.maxS}
-                    step={5}
-                    value={len || spec.length.minS}
-                    style={fill(len || spec.length.minS, spec.length.minS, spec.length.maxS)}
-                    onChange={(e) => onSettings({ musLength: { ...settings.musLength, [spec.id]: Number(e.target.value) } })}
-                  />
-                </label>
-                {spec.length.isLimit && <small className="ms-pop-note">{t("musLengthLimitTip")}</small>}
-              </Pop>
-            </div>
-          )}
-
-          <div className="is-bar-item">
-            <button
-              className={`is-bar-btn ${settings.musSeedLock ? "on" : ""}`}
-              title={settings.musSeedLock ? t("musSeedLocked") : t("musSeedRandomTip")}
-              onClick={() => onSettings({ musSeedLock: !settings.musSeedLock })}
-            >
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <rect x="4" y="4" width="16" height="16" rx="3" />
-                <circle cx="9" cy="9" r="1" fill="currentColor" />
-                <circle cx="15" cy="15" r="1" fill="currentColor" />
-                {!settings.musSeedLock && <circle cx="15" cy="9" r="1" fill="currentColor" />}
-                {!settings.musSeedLock && <circle cx="9" cy="15" r="1" fill="currentColor" />}
-              </svg>
-              {settings.musSeedLock ? `${t("musSeed")} ${settings.musSeed}` : t("musSeedRandom")}
-            </button>
-          </div>
-
-          <div className="is-bar-item">
-            <button className={`is-bar-btn ${pop === "params" ? "on" : ""}`} onClick={() => setPop(pop === "params" ? "" : "params")}>
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
-                <circle cx="16" cy="7" r="2" />
-                <circle cx="10" cy="17" r="2" />
-              </svg>
-              {customCount > 0 ? t("musParamsCustom", { n: customCount }) : t("musParamsRecommended")}
-            </button>
-            <Pop open={pop === "params"} onClose={() => setPop("")} className="is-pop-params ms-pop-params">
-              {mainParams.map((p) => (
-                <MusicParamField
-                  key={p.key}
-                  p={p}
-                  compact
-                  value={paramValue(settings, spec.id, p)}
-                  custom={isCustom(settings, spec.id, p.key)}
-                  onChange={(v) => onSettings(withParam(settings, spec.id, p.key, v))}
-                />
-              ))}
-              {settings.musSeedLock && (
-                <label className="is-field">
-                  <span>{t("musSeed")}</span>
-                  <span className="is-seed-row">
-                    <input type="number" min={0} value={settings.musSeed} onChange={(e) => onSettings({ musSeed: Math.max(0, Number(e.target.value) || 0) })} />
-                    <button className="is-btn" title={t("musSeedDice")} onClick={() => onSettings({ musSeed: Math.floor(Math.random() * 2147483647) })}>
-                      <Icon name="refresh" size={13} strokeWidth={1.9} />
-                    </button>
-                  </span>
-                </label>
               )}
-              <div className="is-pop-foot">
+
+              {spec.length && (
+                <div className="is-bar-item">
+                  <button className={`is-bar-btn ${pop === "length" ? "on" : ""}`} onClick={() => setPop(pop === "length" ? "" : "length")}>
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                      <circle cx="12" cy="13" r="8" />
+                      <path d="M12 9v4l2.5 2M9 2h6" />
+                    </svg>
+                    {len > 0 ? `${spec.length.isLimit ? "≤ " : ""}${fmtClock(len)}` : t("musLengthAuto")}
+                  </button>
+                  <Pop open={pop === "length"} onClose={() => setPop("")} className="ms-pop-length">
+                    <div className="is-pop-title">{spec.length.isLimit ? t("musLengthLimit") : t("musLength")}</div>
+                    <div className="is-bases">
+                      <button className={lengthOf(settings, spec) <= 0 ? "on" : ""} onClick={() => onSettings({ musLength: { ...settings.musLength, [spec.id]: 0 } })}>
+                        {spec.length.defaultS > 0 ? `${t("musRecommended")} · ${fmtClock(spec.length.defaultS)}` : t("musLengthAuto")}
+                      </button>
+                      {[30, 60, 120, 180, 240]
+                        .filter((s) => s >= spec.length!.minS && s <= spec.length!.maxS && s !== spec.length!.defaultS)
+                        .map((s) => (
+                          <button key={s} className={lengthOf(settings, spec) === s ? "on" : ""} onClick={() => onSettings({ musLength: { ...settings.musLength, [spec.id]: s } })}>
+                            {fmtClock(s)}
+                          </button>
+                        ))}
+                    </div>
+                    <label className="is-field">
+                      <span>
+                        {t("musLengthCustom")} <b>{fmtClock(len || spec.length.minS)}</b>
+                      </span>
+                      <input
+                        type="range"
+                        min={spec.length.minS}
+                        max={spec.length.maxS}
+                        step={5}
+                        value={len || spec.length.minS}
+                        style={fill(len || spec.length.minS, spec.length.minS, spec.length.maxS)}
+                        onChange={(e) => onSettings({ musLength: { ...settings.musLength, [spec.id]: Number(e.target.value) } })}
+                      />
+                    </label>
+                    {spec.length.isLimit && <small className="ms-pop-note">{t("musLengthLimitTip")}</small>}
+                  </Pop>
+                </div>
+              )}
+
+              <div className="is-bar-item">
                 <button
-                  className="is-btn"
-                  onClick={() =>
-                    onSettings({
-                      musParams: { ...settings.musParams, [spec.id]: {} },
-                      musLength: { ...settings.musLength, [spec.id]: 0 },
-                      musPlanning: "full",
-                    })
-                  }
+                  className={`is-bar-btn ${settings.musSeedLock ? "on" : ""}`}
+                  title={settings.musSeedLock ? t("musSeedLocked") : t("musSeedRandomTip")}
+                  aria-label={settings.musSeedLock ? `${t("musSeed")} ${settings.musSeed}` : t("musSeedRandom")}
+                  onClick={() => onSettings({ musSeedLock: !settings.musSeedLock })}
                 >
-                  {t("musResetRecommended")}
-                </button>
-                <button
-                  className="is-btn"
-                  onClick={() => {
-                    setPop("");
-                    onOpenSettings();
-                  }}
-                >
-                  {t("musMoreSettings")}
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <rect x="4" y="4" width="16" height="16" rx="3" />
+                    <circle cx="9" cy="9" r="1" fill="currentColor" />
+                    <circle cx="15" cy="15" r="1" fill="currentColor" />
+                    {!settings.musSeedLock && <circle cx="15" cy="9" r="1" fill="currentColor" />}
+                    {!settings.musSeedLock && <circle cx="9" cy="15" r="1" fill="currentColor" />}
+                  </svg>
+                  <span className="is-more">{settings.musSeedLock ? `${t("musSeed")} ${settings.musSeed}` : t("musSeedRandom")}</span>
                 </button>
               </div>
-            </Pop>
+
+              <div className="is-bar-item">
+                <button className={`is-bar-btn ${pop === "params" ? "on" : ""}`} onClick={() => setPop(pop === "params" ? "" : "params")}>
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                    <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
+                    <circle cx="16" cy="7" r="2" />
+                    <circle cx="10" cy="17" r="2" />
+                  </svg>
+                  {customCount > 0 ? t("musParamsCustom", { n: customCount }) : t("musParamsRecommended")}
+                </button>
+                <Pop open={pop === "params"} onClose={() => setPop("")} className="is-pop-params ms-pop-params">
+                  {mainParams.map((p) => (
+                    <MusicParamField
+                      key={p.key}
+                      p={p}
+                      compact
+                      value={paramValue(settings, spec.id, p)}
+                      custom={isCustom(settings, spec.id, p.key)}
+                      onChange={(v) => onSettings(withParam(settings, spec.id, p.key, v))}
+                    />
+                  ))}
+                  {settings.musSeedLock && (
+                    <label className="is-field">
+                      <span>{t("musSeed")}</span>
+                      <span className="is-seed-row">
+                        <input type="number" min={0} value={settings.musSeed} onChange={(e) => onSettings({ musSeed: Math.max(0, Number(e.target.value) || 0) })} />
+                        <button className="is-btn" title={t("musSeedDice")} onClick={() => onSettings({ musSeed: Math.floor(Math.random() * 2147483647) })}>
+                          <Icon name="refresh" size={13} strokeWidth={1.9} />
+                        </button>
+                      </span>
+                    </label>
+                  )}
+                  <div className="is-pop-foot">
+                    <button
+                      className="is-btn"
+                      onClick={() =>
+                        onSettings({
+                          musParams: { ...settings.musParams, [spec.id]: {} },
+                          musLength: { ...settings.musLength, [spec.id]: 0 },
+                          musPlanning: "full",
+                        })
+                      }
+                    >
+                      {t("musResetRecommended")}
+                    </button>
+                    <button
+                      className="is-btn"
+                      onClick={() => {
+                        setPop("");
+                        onOpenSettings();
+                      }}
+                    >
+                      {t("musMoreSettings")}
+                    </button>
+                  </div>
+                </Pop>
+              </div>
+            </div>
+            {busy ? (
+              <button className="send-btn stop" onClick={() => void studio.cancel()} title={t("musStop")}>
+                <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="3" fill="currentColor" />
+                </svg>
+              </button>
+            ) : (
+              <button className="send-btn is-go" onClick={go} disabled={!!missing} title={missing ?? t("musGenerate")}>
+                <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M9 18V5l11-2v13" />
+                  <circle cx="6" cy="18" r="3" fill="currentColor" />
+                  <circle cx="17" cy="16" r="3" fill="currentColor" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
+
       </footer>
+      {fresh && (
+        <div className="fresh-below">
+          <div className="suggestions">
+            {ideas
+              .filter((i) => sings || !i.lyrics)
+              .map((s) => (
+                <button
+                  key={s.prompt}
+                  className="suggestion"
+                  onClick={() => {
+                    studio.patchDraft({ prompt: s.prompt, lyrics: s.lyrics, mode: s.lyrics || !spec.instrumentalLyrics ? "song" : "instrumental" });
+                    promptRef.current?.focus();
+                  }}
+                >
+                  <span className="suggestion-kind">{t(s.lyrics ? "musKindSong" : "musKindTune")}</span>
+                  <span className="suggestion-text">{s.prompt}</span>
+                  {s.lyrics && <small className="ms-idea-lyrics">{s.lyrics.split("\n").filter((l) => !l.startsWith("[")).slice(0, 2).join(" / ")}</small>}
+                </button>
+              ))}
+          </div>
+        </div>
+      )}
     </>
   );
 }

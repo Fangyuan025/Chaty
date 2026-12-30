@@ -4,7 +4,9 @@ import { imeEnter } from "../lib/ime";
 import { answers, dialogOpen, givesBack, toComposer, escTaken } from "../lib/focus";
 import { createPortal, flushSync } from "react-dom";
 import { RECENCY_LABEL, recencyGroups } from "../lib/recency";
+import { keepInView, keepListInWindow } from "../lib/keepInWindow";
 import { ImagePreview } from "./ImagePreview";
+import { ImageThumb } from "./ImageThumb";
 import { resolveToolFormat, type CallFormat } from "../lib/callFormat";
 import { open } from "../lib/dialog";
 import { attachmentName, pastedFile } from "../lib/paste";
@@ -12,6 +14,7 @@ import { docRoom, fitPages, fitText } from "../lib/attachedDoc";
 import { askAttention, holdAwake } from "../lib/busy";
 import { agentLang, pick, useI18n, type TKey } from "../lib/i18n";
 import { watchContentHeight } from "../lib/autoGrow";
+import { focusBoxText, useGlide } from "../lib/composerBox";
 /** Matches `.cm-input` max-height. */
 const CM_COMPOSER_MAX_H = 200;
 import { effortLabel, intensityOf, thinkTabActive } from "../lib/effort";
@@ -28,7 +31,7 @@ import {
 import { liveScanOf, type LiveScan } from "../lib/liveCall";
 import { useChoice, useConfirm } from "./ConfirmModal";
 import { BgTasksPanel } from "./BgTasksPanel";
-import { groupSessionsByWorkspace, workspaceName } from "../lib/sessionGroups";
+import { dirAbove, groupSessionsByWorkspace, recentWorkspaces, workspaceName } from "../lib/sessionGroups";
 import { keptRestore, toTurnChange } from "../lib/turnChanges";
 import { TurnChangesCard } from "./TurnChangesCard";
 import { BUILTIN_SKILLS } from "../lib/skills";
@@ -62,7 +65,6 @@ import {
   agentRevokeDir,
   agentListGrants,
   agentClearGrants,
-  imageThumb,
   pickAttachmentFile,
   readAttachment,
   isVisionImagePath,
@@ -831,29 +833,6 @@ function PlanPanel({ plan, label }: { plan: PlanItem[]; label: string }) {
   );
 }
 
-/** Small self-loading thumbnail for a local image path (attach previews). */
-const cmThumbCache = new Map<string, string>();
-function ImgThumb({ path }: { path: string }) {
-  const [src, setSrc] = useState<string | null>(cmThumbCache.get(path) ?? null);
-
-  useEffect(() => {
-    let live = true;
-    if (!cmThumbCache.has(path)) {
-      imageThumb(path, 256)
-        .then((d) => {
-          cmThumbCache.set(path, d);
-          if (live) setSrc(d);
-        })
-        .catch(() => live && setSrc(""));
-    }
-    return () => {
-      live = false;
-    };
-  }, [path]);
-  if (src === "") return <span className="cm-attach-ph" />;
-  return src ? <img src={src} alt="" /> : <span className="cm-attach-ph" />;
-}
-
 /** Where a Code session stands: running, waiting on you (a question, a
  *  change to approve, a paused run), or finished while you were away. Shown
  *  in the row's own type and light — a light passing over a running title, a
@@ -890,6 +869,7 @@ interface RunBox {
 
 export function CodeMode({
   model,
+  picks,
   active,
   headSlot,
   railW,
@@ -923,6 +903,8 @@ export function CodeMode({
   onNotify,
 }: {
   model: ModelInfo | null;
+  /** With no model up, the ones to pick from (none while one is coming). */
+  picks: React.ReactNode;
   active: boolean;
   /** The window's top row, over this panel: the header renders there. */
   headSlot: HTMLElement | null;
@@ -1460,9 +1442,14 @@ export function CodeMode({
   );
   /** Where the view was as React began changing the page (see BeforeCommit). */
   const commitTop = useRef<number | null>(null);
+  /** Nothing said yet: the box stands under the greeting (see composerBox). */
+  const footRef = useRef<HTMLDivElement>(null);
+  const fresh = msgs.length === 0;
+  const noteFoot = useGlide(footRef, fresh);
   const noteCommit = useCallback(() => {
     commitTop.current = scrollRef.current ? scrollRef.current.scrollTop : null;
-  }, []);
+    noteFoot();
+  }, [noteFoot]);
   // First of the layout effects: a view the change itself moved up (see
   // movedByCommit) goes back to the end before anything reads it as the
   // user's scroll, and before it is drawn.
@@ -1839,6 +1826,12 @@ export function CodeMode({
     if (running) return;
     const dir = await open({ directory: true });
     if (!dir || Array.isArray(dir)) return;
+    await openWorkspace(dir);
+  }
+
+  /** Take `dir` for the session on screen, or for a new one (see below). */
+  async function openWorkspace(dir: string) {
+    if (running) return;
     try {
       const abs = await agentSetWorkspace(dir);
       // A session belongs to one workspace. One that already holds a
@@ -2977,6 +2970,9 @@ export function CodeMode({
   // Either separator: split on "/" alone, a Windows workspace showed its whole
   // path where its folder name belongs.
   const wsName = workspace ? workspaceName(workspace) : null;
+  /** Folders worked in before, the latest first: one press from a session
+   *  with no folder yet, where the way in was the file dialog alone. */
+  const recentDirs = useMemo(() => recentWorkspaces(sessions, 5), [sessions]);
 
   // The whole session as a JSONL trace (the top row's export button). It
   // reads the session as it is when pressed, not as it was when handed over.
@@ -3157,7 +3153,8 @@ export function CodeMode({
           headSlot &&
           createPortal(
             <div className="code-head" data-tauri-drag-region>
-              <button
+              {/* No folder and nothing said: the page itself asks for one. */}
+              {(workspace || !fresh || !model) && <button
                 className="cm-ws"
                 onClick={() => void pickWorkspace()}
                 disabled={running}
@@ -3167,7 +3164,7 @@ export function CodeMode({
                 <Icon name="folder" size={14} />
                 {wsName ? <span className="cm-ws-name">{wsName}</span> : <span className="cm-ws-pick">{t("cmOpenFolder")}</span>}
                 <Icon name="chevron-down" size={11} strokeWidth={2} className="cm-ws-caret" />
-              </button>
+              </button>}
               {((here && dirGrants.length > 0) || workspace) && (
                 <div className="cm-grants">
                   {(here ? dirGrants : []).map((d) => (
@@ -3241,21 +3238,6 @@ export function CodeMode({
               <div className="cm-welcome-sub">
                 {!model ? t("cmWelcomeNoModel") : workspace ? t("cmWelcomeReady") : t("cmWelcomePick")}
               </div>
-              {!workspace && (
-                <button className="cm-welcome-pick" onClick={() => void pickWorkspace()}>
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></svg>
-                  {t("cmOpenFolder")}
-                </button>
-              )}
-              {workspace && model && (
-                <div className="cm-welcome-egs">
-                  {[t("cmEg1"), t("cmEg2"), t("cmEg3")].map((eg) => (
-                    <button key={eg} className="cm-welcome-eg" onClick={() => setInput(eg)}>
-                      {eg}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           ) : (
             <div className="cm-thread" ref={threadRef}>
@@ -3276,16 +3258,15 @@ export function CodeMode({
               };
               return m.role === "user" ? (
                 <div key={m.id} className="cm-user-row">
+                  {/* Pictures over the words, as in chat. */}
+                  {m.images && m.images.length > 0 && (
+                    <span className={`msg-images over${m.images.length > 1 ? " many" : ""}`}>
+                      {m.images.map((p) => (
+                        <ImageThumb key={p} path={p} size={m.images!.length > 1 ? 168 : 280} onOpen={() => setPreviewImg(p)} />
+                      ))}
+                    </span>
+                  )}
                   <div className="cm-user" data-copy={m.text}>
-                    {m.images && m.images.length > 0 && (
-                      <span className="cm-user-images">
-                        {m.images.map((p) => (
-                          <span key={p} className="cm-attach-img" onClick={() => setPreviewImg(p)} style={{ cursor: "zoom-in" }}>
-                            <ImgThumb path={p} />
-                          </span>
-                        ))}
-                      </span>
-                    )}
                     {m.attachments && m.attachments.some((a) => a.kind !== "vision") && (
                       <span className="cm-user-docs">
                         {m.attachments.filter((a) => a.kind !== "vision").map((a, i) => (
@@ -3532,7 +3513,7 @@ export function CodeMode({
         />
         </div>
 
-        <div className="code-composer">
+        <div className="code-composer" ref={footRef}>
           {/* What stands over the box. In an empty session it floats there,
               taking no room: the welcome is centred in the space above, and
               a load's tab coming and going moved it up and back down. */}
@@ -3578,62 +3559,6 @@ export function CodeMode({
               ))}
             </div>
           )}
-          {(codeAttachments.length > 0 || refSessions.length > 0 || filesRead.length > 0 || attachErr) && (
-            <div className="cm-attach-row">
-              {refSessions.map((r) => (
-                <span key={r.id} className="cm-attach-doc" title={`${t("cmRefSession")}: ${r.title}`}>
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 109-9 9 9 0 00-6.4 2.7L3 8M3 4v4h4M12 7v5l3.5 2" /></svg>
-                  <span className="cm-attach-doc-name">{r.title}</span>
-                  <button
-                    className="cm-attach-del inline"
-                    title={t("cmRefRemove")}
-                    onClick={() => setRefSessions((cur) => cur.filter((x) => x.id !== r.id))}
-                  >
-                    <Icon name="x" size={10} strokeWidth={2.2} />
-                  </button>
-                </span>
-              ))}
-              {codeAttachments.map((a, i) =>
-                a.kind === "vision" && a.path ? (
-                  <span key={a.path} className="cm-attach-img">
-                    <ImgThumb path={a.path} />
-                    <button
-                      className="cm-attach-del"
-                      title={t("removeAttach")}
-                      onClick={() => setCodeAttachments((cur) => cur.filter((_, j) => j !== i))}
-                    >
-                      <Icon name="x" size={10} strokeWidth={2.2} />
-                    </button>
-                  </span>
-                ) : (
-                  <span key={a.name + i} className="cm-attach-doc" title={a.name}>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6" /></svg>
-                    <span className="cm-attach-doc-name">{a.name}</span>
-                    <button
-                      className="cm-attach-del inline"
-                      title={t("removeAttach")}
-                      onClick={() => setCodeAttachments((cur) => cur.filter((_, j) => j !== i))}
-                    >
-                      <Icon name="x" size={10} strokeWidth={2.2} />
-                    </button>
-                  </span>
-                ),
-              )}
-              {filesRead.map((r) => (
-                <span key={r.id} className="cm-attach-doc" role="status">
-                  <span className="cm-attach-doc-name attach-reading">{t("attachReading", { name: r.name })}</span>
-                  <button
-                    className="cm-attach-del inline"
-                    title={t("removeAttach")}
-                    onClick={() => setFilesRead((cur) => cur.filter((x) => x.id !== r.id))}
-                  >
-                    <Icon name="x" size={10} strokeWidth={2.2} />
-                  </button>
-                </span>
-              ))}
-              {attachErr && <span className="cm-attach-err">{attachErr}</span>}
-            </div>
-          )}
           {/* Sending waits on a run elsewhere: a tab on the box's top edge
               says where. */}
           <Exit ms={260} collapse>
@@ -3643,12 +3568,73 @@ export function CodeMode({
           </Exit>
           </div>
           </div>
-          <div className="cm-input-row">
+          {/* One box, as chat's and the studios' are: what goes with the
+              message over it, and under it how it runs — thinking, what is
+              asked before it is done, the context in use — and Send. */}
+          <div className="cm-input-row cbox" onMouseDown={focusBoxText}>
+            {(codeAttachments.length > 0 || refSessions.length > 0 || filesRead.length > 0 || attachErr) && (
+              <div className="cm-attach-row">
+                {refSessions.map((r) => (
+                  <span key={r.id} className="cm-attach-doc" title={`${t("cmRefSession")}: ${r.title}`}>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 109-9 9 9 0 00-6.4 2.7L3 8M3 4v4h4M12 7v5l3.5 2" /></svg>
+                    <span className="cm-attach-doc-name">{r.title}</span>
+                    <button
+                      className="cm-attach-del"
+                      title={t("cmRefRemove")}
+                      onClick={() => setRefSessions((cur) => cur.filter((x) => x.id !== r.id))}
+                    >
+                      <Icon name="x" size={10} strokeWidth={2.2} />
+                    </button>
+                  </span>
+                ))}
+                {codeAttachments.map((a, i) =>
+                  a.kind === "vision" && a.path ? (
+                    <span key={a.path} className="attach-pic" title={a.name}>
+                      <ImageThumb path={a.path} size={56} onOpen={() => setPreviewImg(a.path!)} />
+                      <button
+                        className="attach-pic-x"
+                        title={t("removeAttach")}
+                        aria-label={t("removeAttach")}
+                        onClick={() => setCodeAttachments((cur) => cur.filter((_, j) => j !== i))}
+                      >
+                        <Icon name="x" size={10} strokeWidth={2.2} />
+                      </button>
+                    </span>
+                  ) : (
+                    <span key={a.name + i} className="cm-attach-doc" title={a.name}>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8zM14 2v6h6" /></svg>
+                      <span className="cm-attach-doc-name">{a.name}</span>
+                      <button
+                        className="cm-attach-del"
+                        title={t("removeAttach")}
+                        onClick={() => setCodeAttachments((cur) => cur.filter((_, j) => j !== i))}
+                      >
+                        <Icon name="x" size={10} strokeWidth={2.2} />
+                      </button>
+                    </span>
+                  ),
+                )}
+                {filesRead.map((r) => (
+                  <span key={r.id} className="cm-attach-doc" role="status">
+                    <span className="cm-attach-doc-name attach-reading">{t("attachReading", { name: r.name })}</span>
+                    <button
+                      className="cm-attach-del"
+                      title={t("removeAttach")}
+                      onClick={() => setFilesRead((cur) => cur.filter((x) => x.id !== r.id))}
+                    >
+                      <Icon name="x" size={10} strokeWidth={2.2} />
+                    </button>
+                  </span>
+                ))}
+                {attachErr && <span className="cm-attach-err">{attachErr}</span>}
+              </div>
+            )}
             {slashMenu.length > 0 && (
-              <div className="cm-slash">
+              <div className="cm-slash" ref={keepListInWindow}>
                 {slashMenu.map((entry, i) => (
                   <button
                     key={entry.cmd}
+                    ref={i === slashSel ? keepInView : undefined}
                     className={`cm-slash-item ${i === slashSel ? "sel" : ""}`}
                     onMouseEnter={() => setSlashSel(i)}
                     onClick={() => runSlash(entry.cmd)}
@@ -3660,10 +3646,11 @@ export function CodeMode({
               </div>
             )}
             {slashMenu.length === 0 && atMenu.length > 0 && (
-              <div className="cm-slash">
+              <div className="cm-slash" ref={keepListInWindow}>
                 {atMenu.map((e, i) => (
                   <button
                     key={e.kind === "file" ? e.path : e.id}
+                    ref={i === atSel ? keepInView : undefined}
                     className={`cm-slash-item ${i === atSel ? "sel" : ""}`}
                     onMouseEnter={() => setAtSel(i)}
                     onClick={() => pickAt(e)}
@@ -3772,79 +3759,115 @@ export function CodeMode({
               }}
               rows={1}
             />
-            <button
-              className="cm-attach-btn"
-              title={t("cmAttachFile")}
-              disabled={!workspace || running}
-              onClick={() => void attachCodeFile()}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21.4 11.05l-8.5 8.5a5 5 0 01-7.07-7.07l8.49-8.49a3 3 0 014.24 4.24l-8.49 8.49a1 1 0 01-1.42-1.42l7.8-7.79" /></svg>
-            </button>
-            {runningHere ? (
-              <button className="cm-send stop" onClick={stop} title={t("drStop")}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5" /></svg>
+            <div className="cbar">
+              <button
+                className="cm-attach-btn"
+                title={t("cmAttachFile")}
+                disabled={!workspace || running}
+                onClick={() => void attachCodeFile()}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M21.4 11.05l-8.5 8.5a5 5 0 01-7.07-7.07l8.49-8.49a3 3 0 014.24 4.24l-8.49 8.49a1 1 0 01-1.42-1.42l7.8-7.79" /></svg>
               </button>
-            ) : (
-              <button className="cm-send" onClick={() => void send()} disabled={!input.trim() || !model || !workspace || !!held || running || filesRead.length > 0} title={t("sendTitle")}>
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
-              </button>
-            )}
-          </div>
-          {/* How the next message runs, under the input as the image
-              studio's settings are: thinking and bypass on the left, the
-              context in use on the right. They lived in a header bar that
-              is gone now. */}
-          <div className="cm-status">
-            <div className="cm-think-switch" title={t(nativeEffort ? "effortHint" : "cmThinkHint")}>
-              {/* A model with its own ladder shows that ladder, whatever its
-                  length; `off` is Chaty's, because a ladder has no rung for
-                  not thinking at all. */}
-              {(nativeEffort ? ["off", ...effortLevels] : THINK_MODES).map((tab) => {
-                const active = thinkTabActive(tab, { nativeEffort, thinkMode: runThink, rung });
-                const fixed = tab === "off" && thinkOnly;
-                return (
-                  <button
-                    key={tab}
-                    className={`cm-think-tab ${active ? "active" : ""} ${fixed ? "fixed" : ""}`}
-                    aria-disabled={fixed || undefined}
-                    title={fixed ? t("thinkAlways") : undefined}
-                    onClick={() => {
-                      if (fixed) return;
-                      if (tab === "off") {
-                        setThinkMode("off");
-                        localSave("chaty.code.think", "off");
-                        return;
-                      }
-                      if (!nativeEffort) {
-                        setThinkMode(tab as ThinkMode);
-                        localSave("chaty.code.think", tab);
-                        return;
-                      }
-                      const mode = intensityOf(effortLevels, tab);
-                      setCodeEffort(tab);
-                      setThinkMode(mode);
-                      localSave("chaty.code.effort", tab);
-                      localSave("chaty.code.think", mode);
-                    }}
-                    disabled={running}
-                  >
-                    {tab === "off"
-                      ? t("cmThinkOff")
-                      : nativeEffort
-                        ? effortLabel(tab, t)
-                        : t(tab === "normal" ? "cmThinkNormal" : "cmThinkDeep")}
-                  </button>
-                );
-              })}
+              <div className="cm-think-switch" title={t(nativeEffort ? "effortHint" : "cmThinkHint")}>
+                {/* A model with its own ladder shows that ladder, whatever its
+                    length; `off` is Chaty's, because a ladder has no rung for
+                    not thinking at all. */}
+                {(nativeEffort ? ["off", ...effortLevels] : THINK_MODES).map((tab) => {
+                  const active = thinkTabActive(tab, { nativeEffort, thinkMode: runThink, rung });
+                  const fixed = tab === "off" && thinkOnly;
+                  return (
+                    <button
+                      key={tab}
+                      className={`cm-think-tab ${active ? "active" : ""} ${fixed ? "fixed" : ""}`}
+                      aria-disabled={fixed || undefined}
+                      title={fixed ? t("thinkAlways") : undefined}
+                      onClick={() => {
+                        if (fixed) return;
+                        if (tab === "off") {
+                          setThinkMode("off");
+                          localSave("chaty.code.think", "off");
+                          return;
+                        }
+                        if (!nativeEffort) {
+                          setThinkMode(tab as ThinkMode);
+                          localSave("chaty.code.think", tab);
+                          return;
+                        }
+                        const mode = intensityOf(effortLevels, tab);
+                        setCodeEffort(tab);
+                        setThinkMode(mode);
+                        localSave("chaty.code.effort", tab);
+                        localSave("chaty.code.think", mode);
+                      }}
+                      disabled={running}
+                    >
+                      {tab === "off"
+                        ? t("cmThinkOff")
+                        : nativeEffort
+                          ? effortLabel(tab, t)
+                          : t(tab === "normal" ? "cmThinkNormal" : "cmThinkDeep")}
+                    </button>
+                  );
+                })}
+              </div>
+              <PermModePicker mode={mode} onPick={pickMode} />
+              <span className="cbar-gap" />
+              {ctxUsed > 0 && ctxTotal > 0 && <ContextRing used={ctxUsed} total={ctxTotal} />}
+              {runningHere ? (
+                <button className="cm-send stop" onClick={stop} title={t("drStop")}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5" /></svg>
+                </button>
+              ) : (
+                <button className="cm-send" onClick={() => void send()} disabled={!input.trim() || !model || !workspace || !!held || running || filesRead.length > 0} title={t("sendTitle")}>
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                </button>
+              )}
             </div>
-            <PermModePicker mode={mode} onPick={pickMode} />
-            <span className="cm-status-spacer" />
-            {ctxUsed > 0 && ctxTotal > 0 && <ContextRing used={ctxUsed} total={ctxTotal} />}
           </div>
         </div>
+        {fresh && (
+          <div className="fresh-below">
+            {/* A model first; then where to work, then what to ask. */}
+            {!model && picks}
+            {model && !workspace && (
+              <button className="cm-welcome-pick" onClick={() => void pickWorkspace()}>
+                <Icon name="folder" size={15} />
+                {t("cmOpenFolder")}
+              </button>
+            )}
+            {model && !workspace && recentDirs.length > 0 && (
+              <div className="pick-list">
+                <div className="pick-head">{t("cmRecentDirs")}</div>
+                {recentDirs.map((d) => (
+                  <button key={d} className="pick-row" title={d} onClick={() => void openWorkspace(d)}>
+                    <Icon name="folder" size={14} />
+                    <span className="pick-name">{workspaceName(d)}</span>
+                    <span className="pick-side">{dirAbove(d)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {workspace && model && (
+              <div className="suggestions one">
+                {(["cmEg1", "cmEg2", "cmEg3"] as const).map((k) => (
+                  <button
+                    key={k}
+                    className="suggestion"
+                    onClick={() => {
+                      setInput(t(k));
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    <span className="suggestion-text">{t(k)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </main>
 
-      <Exit>{previewImg && <ImagePreview path={previewImg} onClose={() => setPreviewImg(null)} />}</Exit>
+      <Exit>{previewImg && <ImagePreview path={previewImg} among={msgs.flatMap((m) => m.images ?? [])} onPick={setPreviewImg} onClose={() => setPreviewImg(null)} />}</Exit>
       {here && sudoAsk && (() => {
         const deny = () => { sudoAsk.resolve({ ok: false }); setSudoAsk(null); setSudoPw(""); };
         const allow = () => { sudoAsk.resolve({ ok: true, password: sudoPw || undefined }); setSudoAsk(null); setSudoPw(""); };

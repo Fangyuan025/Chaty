@@ -421,77 +421,40 @@ jobs:
           files: dist/*
           generate_release_notes: true
           body: |
-            ## The first word comes sooner, and Stop stops
+            ## One box, in the middle of the page
 
-            What every new conversation begins with — Code mode's instructions and tools, or the
-            system prompt in chat — is now read once, while the model has nothing else to do after it
-            loads, and each new one goes on from there. The first word of a new Code session comes
-            after 0.6 seconds instead of 6.5 on Qwen3.5 9B, and after 0.9 instead of 17.7 on
-            Qwen3.8 27B (MLX), with the same replies.
+            A new conversation opens on the message box, under the greeting, with what to begin with
+            below it. The first message sends it down to the foot of the window. Chat, Code, the image
+            studio and the music studio all begin this way.
 
-            Stop works while a prompt is still being read: under a second where it had taken 18 for
-            6,400 tokens, and what was read is kept for the next message.
+            What goes with a message is in the box: thinking, web search, the knowledge base, how hard
+            Code thinks and what it may do, a picture's size, a song's length, the microphone, the
+            context ring and Send, in one row at its foot. A picture you attach is shown as a picture,
+            and in the conversation it stands over your words, not in a frame with them. The design
+            canvas has the same box for the change you ask for, with the elements you picked in it.
 
-            ## Typing goes where you are looking
+            ## Where to begin
 
-            The message box is ready as Chaty opens and wherever you go in it, ⌘K takes what you type
-            from its first letter, and a dialog has the keyboard while it is open: what was typed over
-            the settings went into the message box behind, and Enter sent it. In Code, an Enter that
-            ended your message as a question came up no longer allows the command it asked about.
+            With no model loaded, the ones on your computer are on the page, a click each, in chat and
+            in Code. Code lists the folders you worked in last. The model store opens on a model.
 
-            ## A download survives a bad connection
+            ## Easier to read
 
-            A dropped connection used to throw a model of many gigabytes away. The download now goes on
-            from where it broke off, by itself, or with "Try again" later, even after a restart. Room on
-            the disk is looked for before it begins, and the store says what you already have. Two builds
-            of one vision model can be downloaded at once: they no longer write into one file.
+            Replies in Chinese, Japanese and Korean are in one typeface, where every English word and
+            number among them stood out in another. Code has colours of Chaty's own, on a ground that
+            follows your palette, warm or cool, dark or light; the GitHub, Atom One, Monokai and Nord
+            palettes are still in Settings → Appearance. Links can be read by day as well as by night.
 
-            ## A document in a chat is read, not skimmed
+            ## Pictures, on their own
 
-            A chat was given the first 9,000 characters of an attached file. It gets as much as the model
-            can hold now, keeps it with the conversation, and reads it while you type your question.
-            Scanned PDFs can be attached, and a link is read with its lists, tables and code.
+            The picture viewer is the picture and nothing else, over a darkened window, and ← and → go
+            through the pictures of the conversation.
 
-            ## It goes on while you are elsewhere
+            ## In a small window
 
-            With Chaty behind another window, macOS put it to sleep after some seconds, and deep research
-            and Code stood still until it was seen again. They keep going now. And a reply cut off by
-            quitting, or by a power cut, is there as far as it had come.
-
-            ## The knowledge base, while you do something else
-
-            A question with the knowledge base switched on gets its answer again: since v2.4.7 it stood at
-            "searching" for good.
-
-            Close the window while a folder is read: it goes on, shows how far it is when you look again,
-            can be stopped, and names what it could not read. A message you send meanwhile goes first.
-
-            ## Code gets to the end of a job
-
-            Small models went on after the work was done until they ran out of steps. A finished job now
-            ends with its answer, a question is answered and not fixed, and "no change needed" is kept
-            to. A page Code has made is tried out for real before it is called done: fields and buttons
-            go by the words you see on them, a button with nothing behind it is said to have nothing
-            behind it, and a server started in the background tells where it is. An edit that differs
-            from the file only in its line breaks or spaces lands at the first try, and a command that
-            fails points at the line its error comes from.
-
-            ## Easier to read, easier to reach
-
-            A picture opens whole, and a click shows it across the full width.
-            Labels, dates, hints and placeholders have more contrast in every theme. Right-click a
-            conversation to pin, rename or delete it, in chat, Code and the picture and music studios.
-            A reply stopped before its first word says so, with the button to ask again beside it.
-            Changing a message you sent opens with all of its text on show, and Esc in an input method
-            only puts its candidates away. A deep-research report or a podcast is still there when you
-            come back to it, where closing its window threw it away.
-
-            ## Smaller things
-
-            What you delete now leaves the disk: the text is cleared from Chaty's database as it is
-            deleted, and the file is trimmed when Chaty quits. On Windows, a GPU given up on after its
-            driver crashed is tried again once the driver, or Chaty, is updated. Security updates for the
-            libraries that read property lists and talk to the Linux desktop.
+            Menus open to the side that has room for them and scroll if neither has, settings put a
+            control under its words where it squeezed them, and the name of the loaded model stays
+            readable.
 
             <!-- Highlights go above this line, hand-written per release —
                  the release page is where people who found Chaty through a

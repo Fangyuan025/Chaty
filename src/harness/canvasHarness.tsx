@@ -139,7 +139,9 @@ const V2 = V1.replace(
   <footer id="visit">`,
   );
 
-const NOTE_V2 = "Edit：an evening look + what the regulars say";
+const zhShot = new URLSearchParams(location.search).get("lang") === "zh";
+const NOTE_V1 = zhShot ? "初始版本" : "Initial";
+const NOTE_V2 = zhShot ? "修改：夜间风格 + 顾客评价" : "Edit: an evening look + what the regulars say";
 
 // A patch stream like the model emits: prose → SEARCH copy → REPLACE growth.
 // The hero copy lands first, then the palette — the freeze point for the
@@ -165,13 +167,14 @@ const shotMode = params.get("shot");
 if (shotMode) {
   localStorage.setItem("chaty.lang", params.get("lang") ?? "en");
   localStorage.setItem("chaty.canvasLayout", JSON.stringify({ railW: 200, codePct: 46, full: true }));
+  document.documentElement.dataset.os = "macos";
 }
 
 function Harness() {
   const [versions, setVersions] = useState<CanvasVersion[]>(() =>
     shotMode === "hero" || shotMode === "diff"
-      ? [{ html: V1, note: "Initial" }, { html: V2, note: NOTE_V2 }]
-      : [{ html: V1, note: shotMode ? "Initial" : "初始" }],
+      ? [{ html: V1, note: NOTE_V1 }, { html: V2, note: NOTE_V2 }]
+      : [{ html: V1, note: shotMode ? NOTE_V1 : "初始" }],
   );
   const [index, setIndex] = useState(shotMode === "hero" || shotMode === "diff" ? 1 : 0);
   const [open, setOpen] = useState(true);
@@ -231,7 +234,7 @@ function Harness() {
           onClick={() => {
             const light = document.documentElement.dataset.theme !== "light";
             document.documentElement.dataset.theme = light ? "light" : "dark";
-            applyCodeTheme("github-dark", light);
+            applyCodeTheme("chaty", light);
           }}
         >
           明暗切换
@@ -259,10 +262,10 @@ function Harness() {
 
 const bootLight = params.get("theme") === "light";
 document.documentElement.dataset.theme = bootLight ? "light" : "dark";
-applyCodeTheme("github-dark", bootLight);
+applyCodeTheme("chaty", bootLight);
 if (params.get("chrome") === "hide") {
   const style = document.createElement("style");
-  style.textContent = "#controls { display: none !important; }";
+  style.textContent = "#controls { display: none !important; } .canvas-overlay.full .canvas-head { padding-left: 16px !important; }";
   document.head.appendChild(style);
 }
 ReactDOM.createRoot(document.getElementById("root")!).render(
