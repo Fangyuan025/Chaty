@@ -5,7 +5,8 @@ export const IS_MAC = (() => {
   try {
     return platform() === "macos";
   } catch {
-    return /mac/i.test(navigator.userAgent);
+    // Read as the module loads, so also where there is no window: a test.
+    return typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent);
   }
 })();
 
