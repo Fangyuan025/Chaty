@@ -21,7 +21,7 @@ import {
   type GenParams,
   type ModelInfo,
 } from "./ipc";
-import { asQuery, hostOf, inTurn, Library, near, orderCitations, readPlan, unreadable, urlKey, type Ask, type Material, type Picked } from "./researchText";
+import { asQuery, hostOf, inTurn, Library, near, orderCitations, readPlan, saidAgain, unreadable, urlKey, type Ask, type Material, type Picked } from "./researchText";
 import { dropOrphanThought, normalizeChannels } from "./voiceText";
 
 export type Depth = "quick" | "standard" | "deep";
@@ -245,7 +245,8 @@ How to write a search:
 Write the questions in the language of the user's topic, and the searches in the language most of the sources will be in.`;
 }
 
-function reviewWords(zh: boolean, more: boolean, most: number): string {
+/** `sought`: some of it was missing before, and has been looked for. */
+function reviewWords(zh: boolean, more: boolean, most: number, sought: boolean): string {
   return zh
     ? `你在做深度研究，正在检查手上的资料够不够写报告。今天是 ${today(true)}。
 
@@ -256,6 +257,8 @@ function reviewWords(zh: boolean, more: boolean, most: number): string {
 搜索：〈关键词〉
 
 只输出这两种行，〈〉里换成你写的内容。搜索词是 2 到 6 个用空格分开的词，要写出具体的名称，不要写成句子，不要和已经搜过的重复。${
+        sought ? "\n“已经补查过”的那几条不要换个说法再写：找到了就算补上，没找到就当作公开资料里没有，去看别的方面。" : ""
+      }${
         more
           ? "\n即使看起来都有了，也要写出 2 条：最关键的数字换一个来源核对，或者找一找不同的看法。"
           : "\n如果每个问题都已经有具体的资料，只输出：足够"
@@ -269,6 +272,8 @@ Gap: <the fact that is missing, in a sentence, with no comment on the sources>
 Search: <keywords>
 
 Output only these two kinds of line, with your own words in place of the <>. A search is 2 to 7 words with specific names, not a sentence, and not one that was already searched.${
+        sought ? "\nDo not write what is under \"Already looked for\" again in other words: what was found settles it, and what was not is not to be had in public sources. Look at another side." : ""
+      }${
         more
           ? "\nEven if everything seems covered, write 2: check the most important figure against another source, or look for a different view."
           : "\nIf every question already has concrete material, output only: Enough"
@@ -648,6 +653,7 @@ export async function research(job: ResearchJob, on: Watch): Promise<Outcome> {
       let queries = [...(own ? [own] : []), ...inTurn(asks, 99)].filter((q, i, all) => !done.has(same(q)) && all.findIndex((o) => same(o) === same(q)) === i).slice(0, level.first);
       if (!queries.length) queries = [topic.replace(/\s+/g, " ").slice(0, 80)];
       let gaps: string[] = [];
+      const atFirst = asks.length;
 
       // ---- look, and look again for what is missing ----
       for (let round = 1; round <= level.rounds && !run.over; round++) {
@@ -664,18 +670,23 @@ export async function research(job: ResearchJob, on: Watch): Promise<Outcome> {
 
         on.onStage("review");
         const chars = (model.nCtx || 8192) < 12_000 ? 120 : 200;
-        const seen = asks.filter((a) => a.about).slice(-9);
+        const found = (a: Ask, most: number) => {
+          const lines = study.library.evidence(askedBy(a), most, chars, topic);
+          return lines.length ? lines.map((l) => `   - ${l}`).join("\n") : zh ? "   （没有找到）" : "   (nothing found)";
+        };
+        // Apart from the questions: among them, what had been missing was
+        // found missing once more, in other words, round after round.
+        const seen = asks.slice(0, atFirst).filter((a) => a.about);
+        const sought = asks.slice(atFirst).filter((a) => a.about).slice(-6);
         const review = await turn(
           [
-            { role: "system", content: reviewWords(zh, round < level.least, level.next) },
+            { role: "system", content: reviewWords(zh, round < level.least, level.next, sought.length > 0) },
             {
               role: "user",
               content: [
                 `${zh ? "主题" : "Topic"}: ${topic}`,
-                ...seen.map((a, i) => {
-                  const lines = study.library.evidence(askedBy(a), 3, chars, topic);
-                  return `${i + 1}. ${a.about}\n${lines.length ? lines.map((l) => `   - ${l}`).join("\n") : zh ? "   （没有找到）" : "   (nothing found)"}`;
-                }),
+                ...seen.map((a, i) => `${i + 1}. ${a.about}\n${found(a, 3)}`),
+                ...(sought.length ? [`${zh ? "已经补查过" : "Already looked for"}:\n${sought.map((a) => `- ${a.about}\n${found(a, 2)}`).join("\n")}`] : []),
                 `${zh ? "已经搜过" : "Already searched"}: ${study.searched.slice(-24).join(zh ? "；" : "; ")}`,
               ].join("\n\n"),
             },
@@ -691,7 +702,9 @@ export async function research(job: ResearchJob, on: Watch): Promise<Outcome> {
         const fresh = read.asks.map((a) => ({ ...a, queries: a.queries.filter((q) => !old.has(same(q))) })).filter((a) => a.queries.length);
         queries = inTurn(fresh, level.next);
         if (!queries.length) break;
-        gaps = fresh.map((a) => a.about).filter(Boolean).slice(0, level.next);
+        // One that comes back in other words is looked for once more, and is
+        // not news to who reads along.
+        gaps = fresh.map((a) => a.about).filter((g) => g && !sought.some((o) => saidAgain(o.about, g))).slice(0, level.next);
         asks = [...asks, ...fresh];
       }
     }

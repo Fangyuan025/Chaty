@@ -1436,6 +1436,7 @@ export const T = {
     en: "Deep Research is on “{title}” — available once it is done",
     pt: "A Pesquisa Profunda está em “{title}” — disponível quando terminar",
   },
+  noticeAbout: { zh: "{what}：{name}", en: "{what}: {name}", pt: "{what}: {name}" },
   notifyResearchDone: { zh: "研究完成", en: "Research finished", pt: "Pesquisa concluída" },
   drClearHistory: { zh: "清空研究记录", en: "Clear research", pt: "Limpar pesquisas" },
   drClearHistoryHint: { zh: "删除深度研究的所有报告、问答和资料，不可撤销。", en: "Deletes every report, answer and their material in Deep Research. This can't be undone.", pt: "Exclui todos os relatórios, respostas e materiais da Pesquisa Profunda. Não pode ser desfeito." },

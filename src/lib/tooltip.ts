@@ -36,8 +36,8 @@
  *
  * Not for touch, not for a frame (its title names it to a screen reader, and
  * the pointer inside it is not seen here), not for an element with a tip of
- * its own (`data-native-tip` keeps the system's), and gone on a click, a key,
- * a scroll or the wheel.
+ * its own (`data-native-tip` keeps the system's), not for a button whose menu
+ * is open, and gone on a click, a key, a scroll or the wheel.
  */
 
 /** What a tip is to its element: the only name a wordless button has, the
@@ -141,6 +141,12 @@ function opaque(a: Element): boolean {
   return a instanceof HTMLIFrameElement || a instanceof HTMLObjectElement || a instanceof HTMLEmbedElement;
 }
 
+/** A button whose menu is open. The menu stands where the tip would, and says
+ *  more; and the pointer comes back to such a button to close it. */
+function unfolded(a: Element): boolean {
+  return a.matches('[aria-haspopup][aria-expanded="true"]');
+}
+
 function hide() {
   window.clearTimeout(timer);
   shown = false;
@@ -169,7 +175,7 @@ function place() {
   const a = anchor;
   const t = el();
   const text = a ? tipText(a) : "";
-  if (!a || !a.isConnected || !text || quiet || held) {
+  if (!a || !a.isConnected || !text || quiet || held || unfolded(a)) {
     hide();
     return;
   }

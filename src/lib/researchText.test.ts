@@ -8,6 +8,7 @@ import {
   partsOf,
   passagesOf,
   readPlan,
+  saidAgain,
   terms,
   unreadable,
   urlKey,
@@ -141,6 +142,27 @@ describe("finding what answers a question", () => {
 
   it("reads batteries as battery, and Chinese in pairs", () => {
     expect(terms("The batteries of 固态电池")).toEqual(["battery", "固态", "态电", "电池"]);
+  });
+});
+
+describe("one thing said twice", () => {
+  it("knows it again in other words, in Chinese and in English", () => {
+    expect(saidAgain("400毫克咖啡因睡前6小时/3小时/立即服用12名健康成年人研究的具体期刊、作者与原始结论数据", "400毫克咖啡因睡前6小时、3小时、立即服用12名健康成年人研究的具体期刊名称、作者及原始结论数据尚未核实")).toBe(true);
+    expect(saidAgain("The power draw of a Synology DS923+ at idle", "the power draw of the Synology DS923+ at idle, measured")).toBe(true);
+  });
+  it("knows it by what it asks for, where models put it another way each round", () => {
+    const pairs = [
+      ["2026 年全球固态电池（含半固态）的确切装机量或出货量具体数值（需精确到 GWh 级别，而非仅市场规模预测）。", "2026 年 Q4（截至 12 月）全球固态电池累计装机量或出货量的精确 GWh 数值，需区分半固态与全固态。"],
+      ["宁德时代麒麟凝聚态电池 350Wh/kg 能量密度的实测数据及对应车型搭载情况", "宁德时代麒麟凝聚态电池（350Wh/kg）在 2026 年的具体装车车型清单及实际交付数据"],
+      ["The specific price ranges for DIY builds (including component costs) are not detailed", "Concrete price ranges for DIY builds (including CPU/RAM/Case) are missing"],
+    ];
+    for (const [first, then] of pairs) expect(saidAgain(first, then)).toBe(true);
+  });
+  it("does not take a neighbour for it", () => {
+    expect(saidAgain("丰田 2028 年全固态电池首发车型的具体名称及首批交付数量", "宁德时代麒麟凝聚态电池（350Wh/kg）在 2026 年的具体装车车型清单及实际交付数据")).toBe(false);
+    expect(saidAgain("Concrete price ranges for DIY builds (including CPU/RAM/Case) are missing", "Specific performance metrics (e.g., IOPS, sustained throughput) comparison between a standard DIY NAS and a cloud plan")).toBe(false);
+    expect(saidAgain("2026 年最新的咖啡因睡眠指南对晚间摄入阈值的建议", "CYP1A2 与 ADORA2A 基因型人群的睡眠实验数据")).toBe(false);
+    expect(saidAgain("", "anything")).toBe(false);
   });
 });
 

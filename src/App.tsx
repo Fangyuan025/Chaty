@@ -28,7 +28,6 @@ import { RECENCY_LABEL, recencyGroups } from "./lib/recency";
 import { ContextMenu } from "./components/ContextMenu";
 import { EditBox } from "./components/EditBox";
 import { FindBar } from "./components/FindBar";
-import { SideNav } from "./components/SideNav";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { ImagePreview } from "./components/ImagePreview";
 import { keepInWindow } from "./lib/keepInWindow";
@@ -465,7 +464,6 @@ export default function App() {
   /** A report being written, wherever its reader is: it holds the engine as a
    *  Code turn does. */
   const research = useResearch((s) => s.live);
-  const researchNews = useResearch((s) => s.news.length > 0);
   /** What holds the engine beside chat, which waits on it: a Code turn, a
    *  report. */
   const elsewhere = !!codeAct.run || !!research;
@@ -919,7 +917,7 @@ export default function App() {
   const [showSetup, setShowSetup] = useState(
     () => import.meta.env.DEV && new URLSearchParams(window.location.search).get("setup") === "1",
   );
-  const [notice, setNotice] = useState<{ kind: "info" | "warn" | "error"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: "info" | "warn" | "error"; text: string; go?: { label: string; run: () => void } } | null>(null);
   const noticeTimer = useRef<number | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const updateDl = useUpdateDownload();
@@ -2620,8 +2618,9 @@ export default function App() {
     noticeTimer.current = window.setTimeout(() => setNotice(null), ms);
   }
 
-  function showNotice(kind: "info" | "warn" | "error", text: string) {
-    setNotice({ kind, text });
+  /** `go`: a way to what the notice is about. */
+  function showNotice(kind: "info" | "warn" | "error", text: string, go?: { label: string; run: () => void }) {
+    setNotice({ kind, text, go });
     // Long enough to read: a load failure that explains itself runs to a few
     // lines, and nine seconds took it away mid-sentence.
     const base = kind === "error" ? 9000 : 6000;
@@ -4400,7 +4399,10 @@ export default function App() {
     done: (id, name, round) => {
       if (appMode !== "chat") setChatTabNews(true);
       const failed = round.state === "failed" && !round.report;
-      tellDone({ kind: "research", id }, failed ? t("notifyStudioFailed") : t("notifyResearchDone"), name);
+      const what = failed ? t("notifyStudioFailed") : t("notifyResearchDone");
+      tellDone({ kind: "research", id }, what, name);
+      // Its page has it in the sidebar; anywhere else has no sign of it.
+      if (page !== "research") showNotice(failed ? "error" : "info", t("noticeAbout", { what, name }), { label: t("busyGo"), run: () => showResearch(id) });
     },
     failed: (what, e) => {
       console.error(what, e);
@@ -4422,7 +4424,7 @@ export default function App() {
   // Command-palette actions: static commands + load-model + jump-to-conversation.
   // The image studio keeps only what applies to it (no chat/code mode, no
   // knowledge base, web search or voice), and jumps to generations instead.
-  const chatOnly = new Set(["mode", "live", "kb", "kb-open", "web", "research"]);
+  const chatOnly = new Set(["mode", "live", "kb", "kb-open", "web"]);
   const commands: Command[] = [
     // Code mode's "New" is a new Code session: a new chat behind it changed
     // nothing that could be seen.
@@ -4482,12 +4484,6 @@ export default function App() {
       label: webEnabled ? t("cmdkWebOff") : t("cmdkWebOn"),
       keywords: "web search 联网 搜索",
       run: () => setWebEnabled(!webEnabled),
-    },
-    {
-      id: "research", icon: "research", group: "action" as const,
-      label: t("drTitle"),
-      keywords: "deep research report 深度研究 报告 调研",
-      run: () => showResearch(),
     },
     {
       id: "models-dir", icon: "folder", group: "action" as const,
@@ -4565,7 +4561,8 @@ export default function App() {
           })),
         ]
       : [
-          ...researches.map((s) => ({
+          // From its own page only: in chat, the way in is the + menu.
+          ...(page === "research" ? researches : []).map((s) => ({
             id: `res:${s.id}`,
             icon: "research",
             group: "chat" as const,
@@ -4801,7 +4798,6 @@ export default function App() {
           <button className="new-chat" onClick={startNewChat} disabled={busy} title={`${t("newChat")} (${MOD}N)`}>
             <Icon name="plus" size={13} strokeWidth={2} /> {t("newChat")}
           </button>
-          <SideNav icon="research" label={t("drTitle")} state={research ? "busy" : researchNews ? "done" : null} onClick={() => showResearch()} />
           {conversations.length > 0 && (
             <div className="conv-search">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -5186,6 +5182,8 @@ export default function App() {
                   <button
                     className={`tool-toggle ${showToolsMenu ? "active" : ""}`}
                     title={t("toolsMenu")}
+                    aria-haspopup="menu"
+                    aria-expanded={showToolsMenu}
                     onClick={() => setShowToolsMenu((v) => !v)}
                   >
                     <svg
@@ -5271,6 +5269,7 @@ export default function App() {
                               setWebEnabled(!webEnabled);
                             }}
                           >
+                            <Icon name="search" className="ti-icon" strokeWidth={1.7} />
                             <span className="ti-label">{t("toolWeb")}</span>
                             <span className="ti-check">{webEnabled ? <Icon name="check" size={12} strokeWidth={2.4} /> : ""}</span>
                           </button>
@@ -5682,6 +5681,8 @@ export default function App() {
               setShowModelMenu((v) => !v);
             }}
             title={t("changeModel")}
+            aria-haspopup="listbox"
+            aria-expanded={showModelMenu}
           >
             {/* Keyed by what it shows: a new state comes in (see .chip-swap)
                 rather than its words changing in place. */}
@@ -6128,6 +6129,18 @@ export default function App() {
             >
               {notice.kind !== "info" && <Icon name="alert" size={15} className="toast-ico" />}
               <span className="toast-text">{notice.text}</span>
+              {notice.go && (
+                <button
+                  type="button"
+                  className="busy-note-go"
+                  onClick={() => {
+                    setNotice(null);
+                    notice.go?.run();
+                  }}
+                >
+                  {notice.go.label}
+                </button>
+              )}
               <button className="toast-x" title={t("close")} aria-label={t("close")} onClick={() => setNotice(null)}>
                 <Icon name="x" size={11} strokeWidth={2.2} />
               </button>

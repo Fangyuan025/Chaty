@@ -33,6 +33,20 @@ export function terms(text: string): string[] {
   return out;
 }
 
+/** Whether two sentences of what is missing ask for the same thing. Models put
+ *  it another way each round: over the runs measured, such pairs had 0.47 of
+ *  their words in common and more, and different ones of a round 0.29 at the
+ *  most. Two short ones that differ by a name can pass for it, so it is for
+ *  what is shown and not for what is done. */
+export function saidAgain(a: string, b: string): boolean {
+  const x = new Set(terms(a));
+  const y = new Set(terms(b));
+  if (!x.size || !y.size) return false;
+  let both = 0;
+  for (const t of x) if (y.has(t)) both++;
+  return (2 * both) / (x.size + y.size) >= 0.4;
+}
+
 /** A page a person would not have got anything from either: a check for a
  *  robot, a wall, a script that never ran, or bytes read as letters. */
 export function unreadable(text: string): boolean {

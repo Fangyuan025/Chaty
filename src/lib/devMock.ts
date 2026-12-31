@@ -2050,6 +2050,11 @@ export function installDevMock() {
     OS === "windows"
       ? { platform: "windows", os_type: "windows", family: "windows", version: "10.0.26100", arch: "x86_64", exe_extension: "exe", eol: "\r\n" }
       : { platform: "macos", os_type: "macos", family: "unix", version: "15.0", arch: "aarch64", exe_extension: "", eol: "\n" };
+  // A browser run without scrollbars (for pictures): no room is kept for one.
+  const probe = document.body.appendChild(document.createElement("div"));
+  probe.style.cssText = "position:absolute;visibility:hidden;width:50px;overflow-y:scroll";
+  if (probe.offsetWidth === probe.clientWidth) document.documentElement.style.setProperty("--sb-size", "0px");
+  probe.remove();
   mockWindows("main");
   mockIPC((cmd, args) => {
     // Tauri plugins arrive as "plugin:name|method".

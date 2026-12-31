@@ -183,6 +183,22 @@ describe("a report", () => {
     expect(searched.join()).not.toMatch(/No source/);
   });
 
+  it("what stays missing is looked for once more, and told once", async () => {
+    say.review = (n) =>
+      n
+        ? "Gap: No source gives the interface resistance after a year of use in a real car, as before\nSearch: solid electrolyte interphase ageing\nGap: Which makers have a pilot line in Europe\nSearch: pilot line Europe solid-state"
+        : "Gap: No source gives the interface resistance after a year of use in a real car, which matters most\nSearch: interface resistance cycles";
+    await report();
+    const steps = st().rounds[0].trace.steps;
+    expect(steps.map((s) => s.gaps.length)).toEqual([0, 1, 1]);
+    expect(steps[2].gaps[0]).toMatch(/^Which makers/);
+    expect(steps[2].looks.map((l) => l.q)).toEqual(["solid electrolyte interphase ageing", "pilot line Europe solid-state"]);
+    // It is not among the questions of the report when it is asked for again.
+    const again = asked.filter((a) => /checking whether/.test(a.system))[1];
+    expect(again.last.split("Already looked for:")[0]).not.toMatch(/interface resistance after a year/);
+    expect(again.last.split("Already looked for:")[1]).toMatch(/interface resistance after a year/);
+  });
+
   it("names itself where the question asked is too long for a name", async () => {
     const long = "How far are all-solid-state batteries from being put into cars that one can buy";
     await store.startResearch({ kind: "report", topic: long, depth: "quick" }, MODEL, long);

@@ -1414,7 +1414,7 @@ body.resizing-x {
   cursor: default;
 }
 
-/* Between chat and Deep Research: a row of the sidebar's own, as quiet as the
+/* From Deep Research back to chat: a row of the sidebar's own, as quiet as the
    list under it. */
 .side-nav {
   display: flex;
@@ -1645,7 +1645,10 @@ body.resizing-x {
 }
 .chat {
   flex: 1;
-  overflow-y: auto;
+  /* The scrollbar's room is kept whether there is one or not, and as much on
+     the left: a reply that outgrew the page moved everything 5px to the side
+     as it was written, and out of line with the message box. */
+  overflow-y: scroll;
   /* Nothing in the transcript scrolls sideways (code and tables carry their
      own scroller). An overflow-y container turns stray horizontal overflow
      into a scrollbar, and one that comes and goes with a hover preview is a
@@ -1655,7 +1658,7 @@ body.resizing-x {
      transcript the last reply's actions sit above it, not dimmed under it. */
   /* The top row floats over the first 44 px (the transcript passes under
      it); a transcript starts below it. */
-  padding: 64px 0 32px;
+  padding: 64px 0 32px var(--sb-room, var(--sb-size));
   /* No CSS scroll-behavior: it animated every follow-the-stream write, and a
      wheel-up then lost to the animation still heading for the bottom (issue
      #20). The follow effect asks for smooth scrolling where it wants it. */
@@ -5369,6 +5372,7 @@ a:focus-visible,
 :is(.main, .code-main):has(> .fresh-below) :is(.chat, .code-scroll) {
   flex: none;
   overflow: visible;
+  --sb-room: 0px;
   padding-top: 0;
   padding-bottom: 0;
 }
@@ -6420,6 +6424,10 @@ body:has(.live-overlay) .win-btn.close:hover {
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
+}
+/* To what the notice is about: the button a busy note has. */
+.toast .busy-note-go {
+  margin: -1px 0 -1px 4px;
 }
 .toast-x {
   flex: none;
@@ -7898,9 +7906,10 @@ body:has(.live-overlay) .win-btn.close:hover {
 .code-scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  /* Bottom padding clears the composer's fade, as the chat's does. */
-  padding: 60px clamp(16px, 6%, 64px) 32px;
+  overflow-y: scroll;
+  /* Bottom padding clears the composer's fade, and the left has the room of
+     the scrollbar, as the chat's does. */
+  padding: 60px clamp(16px, 6%, 64px) 32px calc(clamp(16px, 6%, 64px) + var(--sb-room, var(--sb-size)));
   display: flex;
   flex-direction: column;
   gap: 16px;

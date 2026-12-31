@@ -442,7 +442,7 @@ jobs:
 
             ## Deep Research, made anew
 
-            Every report is kept, in sessions of its own in the sidebar. Ask about one when it is
+            Every report is kept, in sessions of its own. Ask about one when it is
             written, and the answer comes from what was read for it, or from one more search. The topic
             is taken apart into questions with short searches of their own, and what is still missing
             after a round is shown above the searches made for it. "Write now" ends the searching, and

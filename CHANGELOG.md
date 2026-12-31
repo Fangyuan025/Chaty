@@ -40,7 +40,7 @@
   the conversation, to the line it was read to.
 - **Deep Research begins as a conversation does**, with the box in the middle of
   the page and what to begin with below it, and its report comes in as a reply
-  does. It is under "New chat" in the sidebar, and in ⌘K.
+  does. It is in the + menu, under Web.
 - **The page you design has the whole height of the window.** Its code is beside
   it with the message box at the foot of the code, the elements you picked in
   it, and the versions are in a column of their own. Code, Changes and Console
@@ -77,8 +77,8 @@
   what has been read. A report you stop keeps what it found, and can be written
   from it later without searching again.
 - **It goes on without you.** Go to a conversation, to Code or to another
-  report: the sidebar shows how it stands, and a notification says when it is
-  done.
+  report: a line on the message box says it is still at work, and a notice with
+  a button that opens the report says when it is done.
 - **The report on your knowledge base is one of its sessions**, and you can go on
   asking about the files, with nothing searched on the web. Asked for again with
   the same files, the report you have opens.
@@ -146,6 +146,9 @@
 - Menus, dialogs and panels are of one make, and darken the window behind them
   alike. In a right-click menu what deletes is red.
 - The end of a conversation stays in view as the message box grows by a line.
+- What you read stays in line with the message box: it moved a little to the left
+  when it grew past the window and the scroll bar came in.
+- A button's hint no longer lies over the menu it has opened.
 - The line of a running turn, an attachment taken off and the bar of a loading
   model go smoothly, where they were gone in one frame.
 - A small file attached in Code could be read so fast that it was dropped with
