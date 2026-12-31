@@ -807,7 +807,13 @@ pub async fn fetch_page_ex(url: String, raw: Option<bool>) -> Result<PageEx, Str
     }
 
     let c = client(20)?;
-    let resp = c.get(&url).send().await.map_err(|e| e.to_string())?;
+    // Packed, a page is a fifth of its size; `http::body` unpacks it.
+    let resp = c
+        .get(&url)
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     let status = resp.status();
     let final_url = resp.url().to_string();
     let ctype = resp
@@ -835,7 +841,7 @@ pub async fn fetch_page_ex(url: String, raw: Option<bool>) -> Result<PageEx, Str
         || ctype.is_empty();
 
     if ctype.contains("pdf") {
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        let bytes = crate::http::body(resp).await?;
         if bytes.len() > PDF_CAP_BYTES {
             return Err(trf!("PDF 太大({} MB)", "PDF too large ({} MB)", bytes.len() / 1024 / 1024));
         }

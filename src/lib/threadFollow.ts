@@ -15,19 +15,26 @@ export interface ThreadFollow {
   /** The end is out of sight: offer the way back to it. */
   showJump: boolean;
   toEnd: () => void;
+  /** The view is moved to somewhere in it: what comes is not followed. */
+  letGo: () => void;
 }
 
-/** `round`: what the newest round is; another one takes the view to it. */
-export function useThreadFollow(round: unknown): ThreadFollow {
+/** `round`: what the newest round is; another one takes the view to it — to
+ *  the thread's end, or to where `place` says it is to be read from. */
+export function useThreadFollow(round: unknown, place?: (el: HTMLElement) => number | null): ThreadFollow {
   const scrollRef = useRef<HTMLElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const [showJump, setShowJump] = useState(false);
 
+  const placeRef = useRef(place);
+  placeRef.current = place;
   useLayoutEffect(() => {
-    follow.current = true;
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const at = placeRef.current?.(el) ?? null;
+    follow.current = at === null;
+    el.scrollTop = at ?? el.scrollHeight;
   }, [round]);
 
   useEffect(() => {
@@ -71,5 +78,8 @@ export function useThreadFollow(round: unknown): ThreadFollow {
     const el = scrollRef.current;
     el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, []);
-  return { scrollRef, innerRef, showJump, toEnd };
+  const letGo = useCallback(() => {
+    follow.current = false;
+  }, []);
+  return { scrollRef, innerRef, showJump, toEnd, letGo };
 }

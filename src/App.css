@@ -841,6 +841,12 @@ body {
   text-align: right;
   color: var(--text-faint);
 }
+/* A part of the one above it. */
+.outline-item.part {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 12.5px;
+}
 .outline-text {
   min-width: 0;
   overflow: hidden;
@@ -1408,6 +1414,37 @@ body.resizing-x {
   cursor: default;
 }
 
+/* Between chat and Deep Research: a row of the sidebar's own, as quiet as the
+   list under it. */
+.side-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px 4px;
+  padding: 7px 13px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--text-dim);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.side-nav:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.side-nav svg {
+  flex: none;
+}
+.side-nav-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .conv-list {
   flex: 1;
   overflow-y: auto;
@@ -2119,21 +2156,25 @@ body.resizing-x {
 
 /* ---- inline citation anchors + hover preview ---- */
 
+/* A number keeps to the line of the word before it. The joiner forbids a break
+   in front of it, and the number is inline text rather than a box of its own:
+   around a box WebKit breaks the line whatever stands there. */
 .cite {
   position: relative;
   margin: 0 1px;
   line-height: 0;
+  white-space: nowrap;
+}
+
+.cite::before {
+  content: "\2060";
 }
 
 .cite-n {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 3px;
+  padding: 0 4px;
   font-size: 10px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--text-dim);
   background: var(--surface-2);
   border: 1px solid var(--border);
@@ -2142,7 +2183,14 @@ body.resizing-x {
   vertical-align: baseline;
 }
 
-.cite:hover .cite-n {
+.bubble a.cite-n {
+  color: var(--text-dim);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.cite:hover .cite-n,
+.bubble .cite:hover a.cite-n {
   color: var(--text);
   border-color: var(--text-dim);
 }
@@ -2182,6 +2230,12 @@ body.resizing-x {
   font-weight: 600;
   color: var(--text);
   overflow-wrap: anywhere;
+}
+
+.cite-pop-site {
+  margin-top: -4px;
+  font-size: 11px;
+  color: var(--faint);
 }
 
 .cite-pop-text {
@@ -2676,6 +2730,26 @@ html[data-motion="reduce"] .mermaid-pending-label {
 .preview-close:hover {
   background: var(--surface);
   color: var(--text);
+}
+/* What a model writes as a tag (see inlineHtml): a figure raised or lowered
+   does not push its line from the next, and a key looks like one. */
+.bubble sub,
+.bubble sup:not(.cite) {
+  font-size: 0.75em;
+  line-height: 0;
+}
+.bubble kbd {
+  padding: 1px 5px;
+  font-size: 0.85em;
+  background: var(--ink-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+.bubble mark {
+  padding: 0 2px;
+  color: inherit;
+  background: color-mix(in srgb, #f2b630 32%, transparent);
+  border-radius: 3px;
 }
 .bubble a {
   color: var(--link);
@@ -4152,6 +4226,7 @@ html[data-motion="reduce"] .sw.quick {
   line-height: 1.55;
   color: var(--text-dim);
   margin-bottom: 20px;
+  text-wrap: pretty;
 }
 .confirm-actions {
   display: flex;
@@ -7377,77 +7452,185 @@ body:has(.live-overlay) .win-btn.close:hover {
 }
 
 /* Web-design mode chip in the composer */
-/* ---------- Deep Research, the knowledge-base report ----------
+/* ---------- Deep Research ----------
    The studios' page: the thread and the box are theirs. What is its own is
-   how a search goes, over the report it ends in. */
+   how a round came to what it says, over it. */
+.dr-trail {
+  margin-bottom: 14px;
+}
 .dr-line {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
-  min-height: 21px;
-  margin-bottom: 14px;
-  font-size: 14px;
-  line-height: 21px;
+  align-items: center;
+  gap: 14px;
+  min-height: 24px;
 }
-.dr-found {
-  font-size: 12.5px;
-  color: var(--text-dim);
-  font-variant-numeric: tabular-nums;
-}
-.dr-queries {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  margin: 0 0 16px;
-  padding: 0;
-  list-style: none;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--text-dim);
-}
-.dr-queries li {
-  display: flex;
+/* Its words stand where the report's do; the ground reaches past them. */
+.dr-head {
+  display: inline-flex;
+  align-items: center;
   gap: 9px;
   min-width: 0;
-  animation: pane-in var(--t-med) var(--ease-out) both;
+  margin-left: -8px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 20px;
+  text-align: left;
+  color: var(--text-dim);
+  cursor: pointer;
 }
-.dr-queries svg {
+.dr-head:disabled {
+  cursor: default;
+}
+.dr-head:not(:disabled):hover {
+  color: var(--text);
+  background: var(--ink-faint);
+}
+.dr-head > span {
   flex: none;
-  margin-top: 4px;
-  color: var(--text-faint);
 }
-.dr-queries span {
+.dr-head > .dr-found {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
-.dr-reasoning {
-  margin: 0 0 16px;
-  white-space: pre-wrap;
+.dr-caret {
+  flex: none;
+  color: var(--text-faint);
+  transition: transform var(--t-med) var(--ease-out);
+}
+.dr-caret.open {
+  transform: rotate(180deg);
+}
+.dr-reading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.dr-now {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  text-decoration: underline dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.dr-now:hover {
+  color: var(--text);
+}
+.dr-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 10px;
+  padding: 2px 0 4px 15px;
+  border-left: 1px solid var(--border);
+}
+.dr-step {
+  animation: pane-in var(--t-med) var(--ease-out) both;
+}
+.dr-h {
+  margin-bottom: 5px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.dr-asks {
+  margin: 0;
+  padding: 0 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+.dr-asks li::marker {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.dr-looks {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.dr-asks + .dr-looks {
+  margin-top: 9px;
+}
+.dr-look {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+  color: var(--text-dim);
+}
+.dr-look > svg {
+  flex: none;
+  align-self: center;
+  color: var(--text-faint);
+}
+.dr-look.is-wait {
+  opacity: 0.55;
+}
+.dr-q {
+  flex: 0 1 auto;
+  min-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dr-sites {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.dr-note {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.dr-note.err {
+  color: var(--danger);
 }
 .dr-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 14px;
 }
-/* Nothing to type on a knowledge-base report: the box is its bar. */
-.input-row.cbox.dr-kb {
-  padding: 8px 8px 8px 18px;
-  cursor: default;
+.dr-actions .msg-model {
+  margin-top: 0;
 }
 .dr-about {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  padding: 0 6px;
+  font-size: 12.5px;
   color: var(--text-dim);
-}
-.dr-write {
-  flex: none;
 }
 
 /* ======================= Code mode (agentic coding) ======================= */
@@ -12724,6 +12907,7 @@ body,
 }
 .cm-session.is-busy .cm-session-title,
 .conv-item.is-busy .conv-title,
+.side-nav.is-busy .side-nav-name,
 .busy-note-text,
 .model-menu-busy span {
   color: transparent;
@@ -12742,7 +12926,8 @@ body,
 }
 .cm-session.is-pending .cm-session-title,
 .cm-session.is-done .cm-session-title,
-.conv-item.is-done .conv-title {
+.conv-item.is-done .conv-title,
+.side-nav.is-done .side-nav-name {
   color: var(--text);
   font-weight: 600;
 }
@@ -12817,18 +13002,18 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
 }
-html[data-motion="reduce"] :is(.cm-session.is-busy .cm-session-title, .conv-item.is-busy .conv-title, .busy-note-text, .model-menu-busy span, .mode-tab.tab-busy::after) {
+html[data-motion="reduce"] :is(.cm-session.is-busy .cm-session-title, .conv-item.is-busy .conv-title, .side-nav.is-busy .side-nav-name, .busy-note-text, .model-menu-busy span, .mode-tab.tab-busy::after) {
   animation: none;
 }
-html[data-motion="reduce"] :is(.cm-session.is-busy .cm-session-title, .conv-item.is-busy .conv-title, .busy-note-text, .model-menu-busy span) {
+html[data-motion="reduce"] :is(.cm-session.is-busy .cm-session-title, .conv-item.is-busy .conv-title, .side-nav.is-busy .side-nav-name, .busy-note-text, .model-menu-busy span) {
   color: var(--text-dim);
   background: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.cm-session.is-busy .cm-session-title, .conv-item.is-busy .conv-title, .busy-note-text, .model-menu-busy span, .mode-tab.tab-busy::after) {
+  :is(.cm-session.is-busy .cm-session-title, .conv-item.is-busy .conv-title, .side-nav.is-busy .side-nav-name, .busy-note-text, .model-menu-busy span, .mode-tab.tab-busy::after) {
     animation: none;
   }
-  :is(.cm-session.is-busy .cm-session-title, .conv-item.is-busy .conv-title, .busy-note-text, .model-menu-busy span) {
+  :is(.cm-session.is-busy .cm-session-title, .conv-item.is-busy .conv-title, .side-nav.is-busy .side-nav-name, .busy-note-text, .model-menu-busy span) {
     color: var(--text-dim);
     background: none;
   }

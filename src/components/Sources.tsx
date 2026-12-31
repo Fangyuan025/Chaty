@@ -7,17 +7,8 @@ import { smoothly } from "../lib/smoothHeight";
 import { useState } from "react";
 import { useI18n } from "../lib/i18n";
 import { openExternal, type SearchResult } from "../lib/ipc";
+import { siteOf } from "../lib/researchText";
 import { Icon } from "./Icon";
-
-/** A web source's site ("en.wikipedia.org"), or a document's name. */
-function sourceName(s: SearchResult): string {
-  if (!s.url) return s.title;
-  try {
-    return new URL(s.url).hostname.replace(/^www\./, "");
-  } catch {
-    return s.title;
-  }
-}
 
 function clip(s: string, n: number): string {
   return [...s].length > n ? [...s].slice(0, n - 1).join("") + "…" : s;
@@ -28,7 +19,7 @@ export function Sources({ sources }: { sources: SearchResult[] }) {
   const [open, setOpen] = useState(false);
   const [full, setFull] = useState<Set<number>>(new Set());
   const n = sources.length;
-  const first = clip(sourceName(sources[0]), 32);
+  const first = clip(siteOf(sources[0]), 32);
   const label =
     n === 1
       ? t("sourcesOne", { first })
@@ -72,7 +63,7 @@ export function Sources({ sources }: { sources: SearchResult[] }) {
                   <span className="source-main">
                     <span className="source-head">
                       <span className="source-title">{s.title}</span>
-                      <span className="source-site">{web ? sourceName(s) : t("sourceKb")}</span>
+                      <span className="source-site">{web ? siteOf(s) : t("sourceKb")}</span>
                     </span>
                     {s.snippet && <span className={`source-snippet${whole ? " whole" : ""}`}>{s.snippet}</span>}
                   </span>

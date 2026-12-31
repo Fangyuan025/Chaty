@@ -131,7 +131,7 @@ Roda num processo auxiliar próprio, `chaty-audio` — Metal no Mac, Vulkan no W
 Arraste PDFs, arquivos do Word, apresentações, planilhas, Markdown ou código. O Chaty os indexa na sua máquina, busca por significado e por palavra-chave e cita o trecho por trás de cada afirmação — ou diz claramente quando seus documentos não cobrem a pergunta.
 
 - **Digitalizações, lidas página a página** por um modelo com visão; gráficos dentro dos documentos podem ser descritos para também serem encontrados.
-- **Deep Research** — várias rodadas de busca na web e raciocínio, num relatório que cita só o que usou; exporte para PDF ou Markdown.
+- **Deep Research** — divide o tema em perguntas, busca em várias rodadas e escreve um relatório que cita só o que usou. Cada relatório fica guardado, aceita perguntas e pode ser exportado para PDF ou Markdown.
 - **Um podcast com dois apresentadores** a partir de uma base de conhecimento, salvo em WAV.
 
 ## Voz

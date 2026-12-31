@@ -9,6 +9,8 @@ export interface OutlineItem {
   text: string;
   /** Pictures sent with it: one with no words is named by them. */
   images: number;
+  /** A part of the one above it: a report's heading. */
+  part?: boolean;
 }
 
 /**
@@ -24,6 +26,8 @@ export function ConvOutline({
   whereAmI,
   onPick,
   keysHint,
+  tip,
+  head,
 }: {
   title: string;
   items: OutlineItem[];
@@ -32,6 +36,10 @@ export function ConvOutline({
   onPick: (id: string) => void;
   /** The keys that step between them, as this computer writes them. */
   keysHint: string;
+  /** What it says it opens, and over the list, where that is not what you
+   *  asked. */
+  tip?: string;
+  head?: string;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -93,7 +101,7 @@ export function ConvOutline({
         type="button"
         className={`tb-title tb-title-btn${open ? " open" : ""}`}
         onClick={toggle}
-        title={title ? `${title}\n${t("outlineTip")}` : t("outlineTip")}
+        title={title ? `${title}\n${tip ?? t("outlineTip")}` : (tip ?? t("outlineTip"))}
         aria-haspopup="listbox"
         aria-expanded={open}
       >
@@ -105,7 +113,7 @@ export function ConvOutline({
           <div
             className="outline-menu"
             role="listbox"
-            aria-label={t("outlineHead", { n: items.length })}
+            aria-label={head ?? t("outlineHead", { n: items.length })}
             tabIndex={-1}
             ref={(el) => el?.focus({ preventScroll: true })}
             onKeyDown={(e) => {
@@ -127,7 +135,7 @@ export function ConvOutline({
             }}
           >
             <div className="outline-head">
-              <span>{t("outlineHead", { n: items.length })}</span>
+              <span>{head ?? t("outlineHead", { n: items.length })}</span>
               <span className="outline-keys">{keysHint}</span>
             </div>
             <div className="outline-list" ref={listRef}>
@@ -138,11 +146,11 @@ export function ConvOutline({
                   data-i={i}
                   role="option"
                   aria-selected={i === at}
-                  className={`outline-item${i === at ? " sel" : ""}${m.id === here ? " here" : ""}`}
+                  className={`outline-item${i === at ? " sel" : ""}${m.id === here ? " here" : ""}${m.part ? " part" : ""}`}
                   onMouseMove={() => i !== at && setAt(i)}
                   onClick={() => pick(i)}
                 >
-                  <span className="outline-n">{i + 1}</span>
+                  <span className="outline-n">{m.part ? "" : items.slice(0, i + 1).filter((o) => !o.part).length}</span>
                   <span className="outline-text">
                     {m.text || (m.images ? t("outlineImages", { n: m.images }) : "…")}
                   </span>

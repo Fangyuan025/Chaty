@@ -19,8 +19,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
-/// What a notification opens: `kind` is "chat", "code", "image", "music" or
-/// "store", `id` which one of them ("" for the store).
+/// What a notification opens: `kind` is "chat", "code", "research", "image",
+/// "music" or "store", `id` which one of them ("" for the store).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Target {
     pub kind: String,

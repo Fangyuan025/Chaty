@@ -26,6 +26,9 @@ const MARKS_ONLY = /^\s{0,3}(?:[-=*_+#>`~$]\s*)+$/;
 /** A numbered item's number, its words not come yet. */
 const NUMBER_ONLY = /^\s{0,3}\d{1,9}[.)]?\s*$/;
 
+/** A tag drawn as what it means (see inlineHtml), as far as it has come. */
+const TAG_BEGUN = /<\/?(?:br ?\/?|b|su[bp]?|s|sm(?:al{0,2})?|kb?d?|m(?:a(?:rk?)?)?|u|in?s?)?$/i;
+
 export function stabilizeTail(src: string): string {
   // A fenced block is code, written or being written: its lines are not
   // markdown's marks, and its backticks are not inline code. (Its closing
@@ -49,6 +52,8 @@ export function stabilizeTail(src: string): string {
   // Display math not yet closed: its source would show, then the formula.
   const dollars = s.split("$$").length - 1;
   if (dollars % 2 === 1) s = s.slice(0, s.lastIndexOf("$$"));
+  // Half a tag, which the next letters make a line break of.
+  if (s.includes("<") && (s.split("`").length & 1) === 1) s = s.replace(TAG_BEGUN, "");
   // Inline code, bold and strikethrough left open.
   s = closeOpen(s);
   return s;

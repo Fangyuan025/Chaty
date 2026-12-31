@@ -28,6 +28,7 @@ import { RECENCY_LABEL, recencyGroups } from "./lib/recency";
 import { ContextMenu } from "./components/ContextMenu";
 import { EditBox } from "./components/EditBox";
 import { FindBar } from "./components/FindBar";
+import { SideNav } from "./components/SideNav";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { ImagePreview } from "./components/ImagePreview";
 import { keepInWindow } from "./lib/keepInWindow";
@@ -37,6 +38,9 @@ import { ThinkPicker } from "./components/ThinkPicker";
 import { firstRecentModels, modelsToBeginWith, noteModelUsed, recentModels } from "./lib/recentModels";
 import { UserCopy, UserText } from "./components/UserText";
 import { withErrorNote } from "./lib/reasoning";
+import { exportPage } from "./lib/exportPage";
+import { askKnowledge, openResearch, refreshResearch, researchState, setResearchHost, useResearch } from "./lib/researchStore";
+import { giveRoomBack, highlights, matchesIn, showMatch } from "./lib/findInPage";
 import { localSave } from "./lib/localSave";
 import { DownloadModal } from "./components/DownloadModal";
 import { IconSendUp } from "./components/icons";
@@ -80,7 +84,8 @@ import { fixInstruction } from "./lib/canvasSource";
 import { CanvasOpenContext, CodeCollapseContext } from "./components/Markdown";
 import { useConfirm } from "./components/ConfirmModal";
 import { PodcastPanel } from "./components/PodcastPanel";
-import { ResearchPage } from "./components/ResearchPage";
+import { ResearchPage, type Held, type ResearchActions } from "./components/ResearchPage";
+import { ResearchSidebar } from "./components/ResearchSidebar";
 import { CodeMode, type CodeActions, type CodeActivity } from "./components/CodeMode";
 import { BusyNote } from "./components/BusyNote";
 import { dlOverall, onDownloadDone, useDownloads } from "./lib/downloads";
@@ -227,8 +232,6 @@ const OS_PLATFORM = (() => {
 const IS_MACOS = OS_PLATFORM === "macos";
 /** How the shortcut modifier is written: "⌘N" on macOS, "Ctrl+N" elsewhere. */
 const MOD = IS_MACOS ? "⌘" : "Ctrl+";
-/** The KaTeX the exported page's formulas are styled by (its fonts with it). */
-const KATEX_VERSION = "0.19.0";
 /** Whatever lies over the app and has its own Esc: a dialog, a panel, a menu. */
 const OVERLAYS =
   ".preview-overlay, .popover-backdrop, .settings-overlay, .confirm-overlay, .cmdk-overlay, .dl-backdrop, .live-overlay, [role=dialog]";
@@ -459,6 +462,15 @@ export default function App() {
   const [codeAct, setCodeAct] = useState<CodeActivity>({ run: null, mark: null });
   const codeRunRef = useRef<CodeActivity["run"]>(null);
   codeRunRef.current = codeAct.run;
+  /** A report being written, wherever its reader is: it holds the engine as a
+   *  Code turn does. */
+  const research = useResearch((s) => s.live);
+  const researchNews = useResearch((s) => s.news.length > 0);
+  /** What holds the engine beside chat, which waits on it: a Code turn, a
+   *  report. */
+  const elsewhere = !!codeAct.run || !!research;
+  const elsewhereRef = useRef(false);
+  elsewhereRef.current = elsewhere;
   const [streamingId, setStreamingId] = useState<string | null>(null);
   /** The last reply's numbers, and the context window it was counted
    *  against: the ring is that reply's, and stays as it was through a model or
@@ -486,20 +498,21 @@ export default function App() {
     return () => window.removeEventListener("focus", look);
   }, [offering]);
   /** The engine is at work — a reply, a Code turn, a load: the model stays as it is. */
-  const engineBusy = busy || loadingModel || !!codeAct.run;
-  /** What waits on the Code turn says, wherever it waits. */
-  const codeHeldText = codeAct.run
+  const engineBusy = busy || loadingModel || elsewhere;
+  /** What waits on the Code turn, or the report, says, wherever it waits. */
+  const heldText = codeAct.run
     ? t(codeAct.run.waiting ? "busyCodeWaiting" : "busyCode", { title: codeAct.run.title || t("cmUntitled") })
-    : "";
-  /** A run of Deep Research or a podcast holds the engine as a reply does
-   *  (`busy`), but it is the panel's own: it holds the other panels, not
-   *  itself. */
+    : research
+      ? t("busyResearch", { title: research.title })
+      : "";
+  /** A podcast, or live voice, holds the engine as a reply does (`busy`), but
+   *  it is the panel's own: it holds the other panels, not itself. */
   const [panelRun, setPanelRun] = useState(false);
   const panelRunRef = useRef(false);
   // Only the panel's own lock is the panel's to lift. Opening one says "not
   // running" as it mounts, and that used to clear `busy` outright: a reply
   // being written went on with everything unlocked — the model menu,
-  // Settings' reload, the panels — once Deep Research had been opened.
+  // Settings' reload, the panels — once one had been opened.
   const lockForPanel = useCallback((on: boolean) => {
     if (on === panelRunRef.current) return;
     panelRunRef.current = on;
@@ -507,10 +520,12 @@ export default function App() {
     setBusy(on);
   }, []);
   /** What a panel that uses the model says while the engine is at work
-   *  elsewhere — a Code turn, a chat reply, a load — where nothing is sent
+   *  elsewhere — a Code turn, a report, a chat reply, a load — where nothing is sent
    *  but something is used. */
-  const codeHeldPanel = codeAct.run
+  const heldPanel = codeAct.run
     ? t(codeAct.run.waiting ? "busyCodeWaitingUse" : "busyCodeUse", { title: codeAct.run.title || t("cmUntitled") })
+    : research
+    ? t("busyResearchUse", { title: research.title })
     : loadingModel
       ? t("busyLoadUse")
       : busy && !panelRun
@@ -518,7 +533,7 @@ export default function App() {
         : null;
   /** Live voice takes the engine for as long as it is open: it starts only
    *  with the engine free, and says why not. */
-  const liveHeld = codeHeldPanel ?? (busy ? t("busyChatUse") : null);
+  const liveHeld = heldPanel ?? (busy ? t("busyChatUse") : null);
   /** The conversation a reply (or a canvas page) is being written for — its
    *  row in the sidebar says so as a Code session's does. */
   const chatGen = chatRun?.convId ?? (busy && !panelRun ? conversationId : null);
@@ -840,10 +855,10 @@ export default function App() {
   const pictureShed = useRef(new Set<string>());
   const [canvasKey, setCanvasKey] = useState("");
   const [canvasBusy, setCanvasBusy] = useState(false);
-  /** The canvas's iterations wait on the same: a Code turn, a chat reply
-   *  (not its own), a load. */
-  const canvasHeld = codeAct.run
-    ? codeHeldText
+  /** The canvas's iterations wait on the same: a Code turn, a report, a chat
+   *  reply (not its own), a load. */
+  const canvasHeld = elsewhere
+    ? heldText
     : loadingModel
       ? t("busyLoad")
       : busy && !canvasBusy && !panelRun
@@ -923,10 +938,12 @@ export default function App() {
   /** A page of its own in the working area, where the conversation was: they
    *  lay over it, with its words showing past their edges, its box taking
    *  what was typed and all of it laid out behind them. */
-  const [chatPage, setChatPage] = useState<"" | "research" | "kbreport">("");
-  // Each stays in the app once opened, with what it wrote.
+  const [chatPage, setChatPage] = useState<"" | "research">("");
+  // It stays in the app once opened, where it was being read.
   const [researched, setResearched] = useState(false);
-  const [kbAsk, setKbAsk] = useState<{ n: number; docs: string } | null>(null);
+  const researchActions = useRef<ResearchActions | null>(null);
+  const researchTitled = useResearch((s) => s.sessionId !== null);
+  const researches = useResearch((s) => s.sessions);
   /** The mode the design canvas is the page of: a page can be opened in it
    *  from a reply in either, and it is left for the one it came from. */
   const [canvasAt, setCanvasAt] = useState<"chat" | "code">("chat");
@@ -944,12 +961,11 @@ export default function App() {
     localSave("chaty.appMode", appMode);
   }, [appMode]);
   /** What page is up in place of the conversation, or Code's session. */
-  const page: "" | "research" | "kbreport" | "canvas" = studioMode ? "" : canvasOpen && canvasAt === appMode ? "canvas" : appMode === "chat" ? chatPage : "";
-  /** Back to what the page stood in place of. One being written on holds the
-   *  engine, and stays; the canvas can be left while it works. */
+  const page: "" | "research" | "canvas" = studioMode ? "" : canvasOpen && canvasAt === appMode ? "canvas" : appMode === "chat" ? chatPage : "";
+  /** Back to what the page stood in place of; what it is at work on goes on. */
   const leavePage = () => {
     if (page === "canvas") setCanvasOpen(false);
-    else if (!panelRunRef.current) setChatPage("");
+    else setChatPage("");
   };
   /** All of chat's pages, for the conversation that was asked for. */
   const showChat = () => {
@@ -980,7 +996,7 @@ export default function App() {
   useEffect(() => {
     if (appMode === "chat") setChatTabNews(false);
   }, [appMode]);
-  const chatMark = chatGen ? "busy" : chatTabNews ? "done" : "";
+  const chatMark = chatGen || (research && page !== "research") ? "busy" : chatTabNews ? "done" : "";
   /** Native reasoning-effort rung for models with a ladder (Qwen3.8). Kept
    *  even while thinking is off, so toggling back restores the choice; models
    *  without a ladder never send it. Empty until the user picks one: until
@@ -1473,6 +1489,8 @@ export default function App() {
     } else if (tg.kind === "chat") {
       setAppMode("chat");
       if (tg.id && !studioMode) void openConversation(tg.id);
+    } else if (tg.kind === "research") {
+      if (!studioMode) showResearch(tg.id || null);
     } else {
       setAppMode("chat");
       const st = tg.kind === "image" ? (imageMode ? studio : null) : musicMode ? music : null;
@@ -1976,10 +1994,10 @@ export default function App() {
   const [findKey, setFindKey] = useState(0);
   useEffect(() => {
     const el = scrollRef.current;
-    const css = globalThis.CSS as unknown as { highlights?: Map<string, unknown> } | undefined;
-    const HighlightCtor = (globalThis as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
-    const reg = css?.highlights;
-    if (!el || !reg || !HighlightCtor) return;
+    const css = highlights();
+    // A report's own find is at work where its page is up.
+    if (!el || !css || page === "research") return;
+    const { reg } = css;
     const q = (find.open ? find.q : convQuery).trim().toLowerCase();
     if (q.length < (find.open ? 1 : 2) || !conversationId || appMode !== "chat") {
       reg.delete("chaty-find");
@@ -1990,24 +2008,12 @@ export default function App() {
     }
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        const ranges: Range[] = [];
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
-          acceptNode: (n) => (n.parentElement?.closest(".msg") && !n.parentElement.closest("button") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
-        });
-        for (let n = walker.nextNode(); n && ranges.length < 1000; n = walker.nextNode()) {
-          const text = (n.textContent ?? "").toLowerCase();
-          for (let i = text.indexOf(q); i >= 0 && ranges.length < 1000; i = text.indexOf(q, i + q.length)) {
-            const r = document.createRange();
-            r.setStart(n, i);
-            r.setEnd(n, i + q.length);
-            ranges.push(r);
-          }
-        }
+        const ranges = matchesIn(el, q);
         // Only what can be seen counts: a match inside a folded thought or
         // block has no place on screen.
         const seen = ranges.filter((r) => r.getClientRects().length > 0);
         findRanges.current = seen;
-        reg.set("chaty-find", new HighlightCtor(...ranges));
+        reg.set("chaty-find", css.of(...ranges));
         if (find.open) {
           setFind((f) => (f.n === seen.length && f.at < seen.length && f.of === find.q ? f : { ...f, of: find.q, n: seen.length, at: seen.length ? Math.max(0, Math.min(f.at, seen.length - 1)) : -1 }));
           return;
@@ -2024,52 +2030,30 @@ export default function App() {
     });
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [convQuery, conversationId, messages, appMode, find.open, find.q]);
+  }, [convQuery, conversationId, messages, appMode, find.open, find.q, page]);
   // The current match: marked more strongly and brought into view.
   useEffect(() => {
     const el = scrollRef.current;
-    const css = globalThis.CSS as unknown as { highlights?: Map<string, unknown> } | undefined;
-    const HighlightCtor = (globalThis as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
-    if (!el || !css?.highlights || !HighlightCtor || !find.open) return;
+    const css = highlights();
+    if (!el || !css || !find.open) return;
     const r = findRanges.current[find.at];
     if (!r) {
-      css.highlights.delete("chaty-find-now");
+      css.reg.delete("chaty-find-now");
       return;
     }
-    css.highlights.set("chaty-find-now", new HighlightCtor(r));
-    const box = el.getBoundingClientRect();
-    const at = r.getBoundingClientRect();
-    if (at.top < box.top + 60 || at.bottom > box.bottom - 120) {
-      followRef.current = false;
-      el.scrollTo({ top: el.scrollTop + at.top - box.top - el.clientHeight / 3, behavior: "instant" });
-    }
-    // Not under the find bar: down past it, with room made above the first
-    // message, which has nothing over it to scroll to.
-    const bar = document.querySelector(".find-bar")?.getBoundingClientRect();
-    const now = r.getBoundingClientRect();
-    if (!bar || now.right < bar.left - 8 || now.top > bar.bottom + 8 || now.bottom < bar.top) return;
-    followRef.current = false;
-    const down = Math.ceil(bar.bottom + 14 - now.top);
-    const room = down - el.scrollTop;
-    if (room > 0) el.style.paddingTop = `${parseFloat(getComputedStyle(el).paddingTop) + room}px`;
-    el.scrollTo({ top: Math.max(0, el.scrollTop - down), behavior: "instant" });
+    css.reg.set("chaty-find-now", css.of(r));
+    showMatch(el, r, () => (followRef.current = false));
   }, [find.open, find.at, find.n]);
   // The room goes with the bar, and what is on screen stays where it is.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || !find.open) return;
-    return () => {
-      if (!el.style.paddingTop) return;
-      const had = parseFloat(el.style.paddingTop);
-      const at = el.scrollTop;
-      el.style.paddingTop = "";
-      el.scrollTop = Math.max(0, at - (had - parseFloat(getComputedStyle(el).paddingTop)));
-    };
+    return () => giveRoomBack(el);
   }, [find.open, conversationId]);
   const stepFind = (dir: 1 | -1) => setFind((f) => (f.n ? { ...f, at: (f.at + dir + f.n) % f.n } : f));
   const closeFind = () => {
     setFind({ open: false, q: "", at: -1, n: 0, of: "" });
-    (globalThis.CSS as unknown as { highlights?: Map<string, unknown> })?.highlights?.delete("chaty-find-now");
+    highlights()?.reg.delete("chaty-find-now");
   };
 
   useEffect(() => {
@@ -2450,8 +2434,8 @@ export default function App() {
   /** Generate a new Canvas version from the current one (an edit or a fix). */
   async function generateCanvasVersion(kind: "edit" | "fix", payload: string) {
     if (busy || canvasBusy) return;
-    if (codeRunRef.current) {
-      showNotice("warn", t("busyCode", { title: codeRunRef.current.title || t("cmUntitled") }));
+    if (elsewhereRef.current) {
+      showNotice("warn", heldText);
       return;
     }
     if (!model) {
@@ -2723,7 +2707,7 @@ export default function App() {
    *  something is — a reply, a Code turn — say so and leave it. */
   function modelFree(): boolean {
     if (loadingModel) return false;
-    if (busy || codeRunRef.current) {
+    if (busy || elsewhereRef.current) {
       showNotice("warn", t("busyModel"));
       return false;
     }
@@ -2949,6 +2933,11 @@ export default function App() {
   }
 
   function handleNewChat() {
+    if (page === "research") return void openResearch(null);
+    startNewChat();
+  }
+
+  function startNewChat() {
     if (busy && !chatRunRef.current) return;
     showChat();
     if (imageMode) {
@@ -2971,148 +2960,11 @@ export default function App() {
     setLiveStats(null);
   }
 
-  /** The open chat as a page of its own: what is on screen — the replies as
-   *  they are drawn, code coloured, formulas, diagrams — with the app's
-   *  styles and theme, and none of its buttons. Opens in any browser.
-   *
-   *  For a PDF the same page, to be printed in a hidden window of the app's
-   *  own (pdfexport.rs): the app's fonts come along by address, code wraps
-   *  where the screen would scroll it (paper does not scroll), blocks keep
-   *  together across a page where they fit on one, and the page itself is
-   *  left unpainted — the theme's background is laid under each whole page
-   *  afterwards, margins and all. */
-  async function conversationPage(pdf: boolean): Promise<{ html: string; title: string; safe: string; background: [number, number, number] } | null> {
+  /** The open chat as a page of its own (see exportPage). */
+  async function conversationPage(pdf: boolean) {
     const src = scrollRef.current;
     if (!src || !messages.length) return null;
-    const conv = conversations.find((c) => c.id === conversationId);
-    const title = conv?.title ?? "Chaty";
-    const body = src.cloneNode(true) as HTMLElement;
-    // What is for using the app, not for reading the chat.
-    body
-      .querySelectorAll(
-        "button, .msg-actions, .user-actions, .stats, .think, .code-actions, .mermaid-actions, .table-actions, .page-card, .jump-bottom, .searching-hint, .cursor, .flags, iframe",
-      )
-      .forEach((n) => n.remove());
-    // Code folded in the app is whole on the page.
-    body.querySelectorAll(".code-fold-body").forEach((n) => (n.className = "code-fold-body"));
-    body.querySelectorAll(".code-fold-toggle").forEach((n) => n.remove());
-    // The app's styles as written. Read back rule by rule they lose a
-    // shorthand given with var() and then overridden in part — the user
-    // bubble came out with square corners.
-    let css = "";
-    for (const sheet of Array.from(document.styleSheets)) {
-      if (sheet.disabled) continue;
-      let text: string | null = null;
-      const node = sheet.ownerNode;
-      if (node instanceof HTMLStyleElement) text = node.textContent ?? "";
-      else if (sheet.href) {
-        try {
-          const r = await fetch(sheet.href);
-          if (r.ok) text = await r.text();
-        } catch {
-          // read rule by rule below
-        }
-      }
-      if (text === null) {
-        try {
-          text = Array.from(sheet.cssRules, (r) => r.cssText).join("\n");
-        } catch {
-          continue; // a sheet from elsewhere
-        }
-      }
-      const base = sheet.href ?? document.baseURI;
-      // A page saved to disk opens elsewhere, where the app's fonts are not:
-      // its stacks fall back to the system's. The PDF is printed here, so
-      // they come, by addresses that resolve from its page.
-      text = pdf
-        ? text.replace(/url\((['"]?)([^'")]+)\1\)/g, (m, _q, u: string) => (u.startsWith("data:") ? m : `url("${new URL(u, base).href}")`))
-        : text.replace(/@font-face\s*\{[^}]*\}/g, "");
-      const media = sheet.media.mediaText;
-      css += media && media !== "all" ? `@media ${media} {\n${text}\n}\n` : `${text}\n`;
-    }
-    const root = document.documentElement;
-    // The theme, the answer size, the code palette's background (set inline
-    // by applyCodeTheme): all of the root's own, as the app has them.
-    const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-    // A theme that follows the system is the one showing now: printed, the
-    // system's appearance reads as light (a dark chat printed dark text on
-    // its dark background), and a page opened on another computer would
-    // follow that one's.
-    const shown = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-    const rootAttrs = Array.from(root.attributes)
-      .filter((a) => a.name !== "lang")
-      .map((a) => ` ${a.name}="${esc(a.name === "data-theme" && a.value === "system" ? shown : a.value)}"`)
-      .join("");
-    // The colour under the chat, as the page paints it.
-    const probe = document.createElement("div");
-    probe.style.background = "var(--bg)";
-    document.body.appendChild(probe);
-    const bg = getComputedStyle(probe).backgroundColor.match(/[\d.]+/g)?.slice(0, 3).map((n) => Math.round(Number(n))) ?? [255, 255, 255];
-    probe.remove();
-    const when = new Date().toLocaleString(lang === "zh" ? "zh-CN" : lang === "pt" ? "pt-BR" : "en-US", { dateStyle: "long", timeStyle: "short" });
-    // Flex items are not split across pages (WebKit keeps one whole, a
-    // reply longer than a page was cut off): the chat's flex rows are
-    // blocks on paper, aligned as they are on screen.
-    const pdfCss = `
-*, *::before, *::after { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-html, body, .export-page, .export-page .chat { background: transparent !important; }
-.export-page { max-width: none; padding: 0; }
-.export-page pre, .export-page pre code { white-space: pre-wrap !important; overflow-wrap: anywhere; }
-.export-page pre, .export-page table, .export-page .table-wrap, .export-page .katex-display { overflow: visible !important; }
-.export-page table { display: table; }
-.export-page td, .export-page th { overflow-wrap: anywhere; }
-.export-page img, .export-page svg { max-width: 100%; }
-.export-page .code-block, .export-page .mermaid-wrap, .export-page img, .export-page .katex-display, .export-page tr, .export-page blockquote, .export-page .msg.user { break-inside: avoid; }
-.export-page h1, .export-page h2, .export-page h3, .export-page h4, .export-page .codeblock-head { break-after: avoid; }
-.export-page p, .export-page li { orphans: 2; widows: 2; }
-.export-page .msg { display: block; padding: 0; max-width: none; }
-.export-page .msg.user > * { margin-left: auto; width: fit-content; }
-.export-page .msg-foot { display: block; }
-.export-page .msg-model { display: block; width: fit-content; margin-left: auto; }`;
-    // The print window waits for this before printing: the fonts and every
-    // picture loaded (or given up on), and a turn to lay them out. Every face
-    // is asked for, not only those layout has reached: WebKit leaves text
-    // undrawn while its font loads, and a print begun then had no words.
-    const ready = `<script>
-(async () => {
-  void document.body.offsetHeight;
-  const faces = Array.from(document.fonts, (f) => f.load().catch(() => null));
-  const pics = Array.from(document.images).map((i) => (i.complete ? null : new Promise((r) => { i.onload = i.onerror = r; })));
-  await Promise.race([Promise.all([...faces, ...pics]).then(() => document.fonts.ready), new Promise((r) => setTimeout(r, 10000))]);
-  await new Promise((r) => setTimeout(r, 60));
-  document.title = "chaty-pdf-ready";
-})();
-<\/script>`;
-    const html = `<!DOCTYPE html>
-<html lang="${lang === "zh" ? "zh-CN" : lang}"${rootAttrs}>
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(title)}</title>
-${pdf ? "" : `<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@${KATEX_VERSION}/dist/katex.min.css">\n`}<style>${css}
-html, body { position: static; inset: auto; height: auto; overflow: visible; background: var(--bg); }
-body { margin: 0; }
-.export-page *, .export-page *::before, .export-page *::after { animation: none !important; transition: none !important; }
-.export-page .msg-model { opacity: 1; }
-.export-page { max-width: 860px; margin: 0 auto; padding: 48px 28px 72px; }
-.export-page > header { margin-bottom: 28px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
-.export-page > header h1 { margin: 0 0 6px; font-family: var(--font-display); font-size: 28px; color: var(--text); }
-.export-page > header p { margin: 0; font-family: var(--font-body); font-size: 13px; color: var(--faint); }
-.export-page .chat { overflow: visible !important; height: auto !important; padding: 0 !important; }
-.export-page .katex { cursor: auto; }
-.export-page .katex:hover { background: none; }${pdf ? pdfCss : ""}
-</style>
-</head>
-<body>
-<div class="export-page">
-<header><h1>${esc(title)}</h1><p>${esc(when)} · Chaty</p></header>
-${body.outerHTML}
-</div>
-${pdf ? ready : ""}
-</body>
-</html>`;
-    const safe = title.replace(/[\\/:*?"<>|\n]+/g, "_").slice(0, 60) || "chat";
-    return { html, title, safe, background: [bg[0] ?? 255, bg[1] ?? 255, bg[2] ?? 255] };
+    return exportPage(src, conversations.find((c) => c.id === conversationId)?.title ?? "Chaty", lang, pdf);
   }
 
   async function exportConversationPage() {
@@ -4185,7 +4037,7 @@ ${pdf ? ready : ""}
     const text = (override ?? input).trim();
     // A load holds the engine as a turn does: nothing is sent until the
     // model is in.
-    if (!text || busy || loadingModel || sendingRef.current || codeRunRef.current) return;
+    if (!text || busy || loadingModel || sendingRef.current || elsewhereRef.current) return;
     // Its document is still being read: sent as soon as that is done, if it
     // is still what is in the box.
     if (attachingHere) {
@@ -4258,7 +4110,7 @@ ${pdf ? ready : ""}
 
   /** Re-run the assistant turn at `index` (drops anything after it). */
   async function regenerate(index: number) {
-    if (busy || sendingRef.current || codeRunRef.current || !model || !conversationId) return;
+    if (busy || sendingRef.current || elsewhereRef.current || !model || !conversationId) return;
     const target = messages[index];
     if (!target || target.role !== "assistant") return;
     const history = messages.slice(0, index);
@@ -4285,7 +4137,7 @@ ${pdf ? ready : ""}
     const txt = newText.trim();
     // What cannot be sent now stays in its box: Enter closed it, and what was
     // typed in it was gone.
-    if (busy || sendingRef.current || codeRunRef.current || !conversationId || !txt) return;
+    if (busy || sendingRef.current || elsewhereRef.current || !conversationId || !txt) return;
     if (!model) {
       void refreshModels();
       setShowModelMenu(true);
@@ -4319,7 +4171,7 @@ ${pdf ? ready : ""}
 
   /** Turn the conversation to version `k` of the turn at `index`. */
   async function turnToVersion(index: number, k: number) {
-    if (busy || sendingRef.current || codeRunRef.current || !conversationId) return;
+    if (busy || sendingRef.current || elsewhereRef.current || !conversationId) return;
     const out = switchVersion(branches, messages, index, k);
     if (!out) return;
     const convId = conversationId;
@@ -4533,14 +4385,32 @@ ${pdf ? ready : ""}
     ragStatus().then((st) => (st.modelReady && st.docs > 0 ? setRagEnabled(true) : open()), open);
   }
 
-  function openResearch() {
+  /** Deep Research's page: as it was left, or at one of its sessions (`null`:
+   *  a new one). */
+  function showResearch(id?: string | null) {
     setShowToolsMenu(false);
     setAppMode("chat");
     if (canvasAt === "chat") setCanvasOpen(false);
     setResearched(true);
-    // Over a report being written there is only that one.
-    if (!panelRunRef.current) setChatPage("research");
+    setChatPage("research");
+    if (id !== undefined) void openResearch(id);
   }
+  setResearchHost({
+    watching: (id) => page === "research" && researchState().sessionId === id,
+    done: (id, name, round) => {
+      if (appMode !== "chat") setChatTabNews(true);
+      const failed = round.state === "failed" && !round.report;
+      tellDone({ kind: "research", id }, failed ? t("notifyStudioFailed") : t("notifyResearchDone"), name);
+    },
+    failed: (what, e) => {
+      console.error(what, e);
+      void logAppError("research-store-failed", `${what}\n${String((e as Error)?.stack ?? e)}`).catch(() => {});
+      showNotice("error", typeof e === "string" && e ? e : t("chatSaveFailed"));
+    },
+  });
+  useEffect(() => {
+    void refreshResearch().catch(console.error);
+  }, []);
 
   /** The mode's own tab, pressed while a page of it is up, goes back to what
    *  the page stood in place of. */
@@ -4558,7 +4428,7 @@ ${pdf ? ready : ""}
     // nothing that could be seen.
     appMode === "code" && !studioMode
       ? { id: "new", icon: "plus", group: "action" as const, label: t("cmNewSession"), hint: `${MOD}N`, keywords: "new session 新会话 新建", run: () => codeActions.current?.newSession() }
-      : { id: "new", icon: "plus", group: "action" as const, label: imageMode ? t("imgNew") : musicMode ? t("musNew") : t("newChat"), hint: `${MOD}N`, keywords: "new chat 新对话 新建", run: handleNewChat },
+      : { id: "new", icon: "plus", group: "action" as const, label: imageMode ? t("imgNew") : musicMode ? t("musNew") : page === "research" ? t("drNew") : t("newChat"), hint: `${MOD}N`, keywords: "new chat 新对话 新建", run: handleNewChat },
     {
       id: "mode", icon: appMode === "code" ? "chat" : "code", group: "action" as const,
       label: appMode === "code" ? t("cmdkGoChat") : t("cmdkGoCode"),
@@ -4614,10 +4484,10 @@ ${pdf ? ready : ""}
       run: () => setWebEnabled(!webEnabled),
     },
     {
-      id: "research", icon: "search", group: "action" as const,
+      id: "research", icon: "research", group: "action" as const,
       label: t("drTitle"),
       keywords: "deep research report 深度研究 报告 调研",
-      run: openResearch,
+      run: () => showResearch(),
     },
     {
       id: "models-dir", icon: "folder", group: "action" as const,
@@ -4694,7 +4564,17 @@ ${pdf ? ready : ""}
             run: () => void music.openSession(s.id),
           })),
         ]
-      : conversations.map((c) => ({
+      : [
+          ...researches.map((s) => ({
+            id: `res:${s.id}`,
+            icon: "research",
+            group: "chat" as const,
+            label: s.title,
+            hint: t("drCmdkHint"),
+            keywords: `deep research 深度研究 会话 ${s.title}`,
+            run: () => showResearch(s.id),
+          })),
+          ...conversations.map((c) => ({
           id: `conv:${c.id}`,
           icon: "chat",
           group: "chat" as const,
@@ -4706,7 +4586,8 @@ ${pdf ? ready : ""}
             setAppMode("chat");
             void openConversation(c.id);
           },
-        }))),
+        })),
+        ]),
   ].filter((c) => !(studioMode && chatOnly.has(c.id)));
   // ⌘K finds settings too, and goes to them.
   const settingsMode = imageMode ? "image" : musicMode ? "music" : "chat";
@@ -4732,6 +4613,11 @@ ${pdf ? ready : ""}
     side: toggleSide,
     keys: () => setShowKeys((v) => !v),
     find: () => {
+      if (page === "research") {
+        if (!researchState().rounds.length) return false;
+        researchActions.current?.find();
+        return true;
+      }
       if (!talking || !conversationId) return false;
       setFind((f) => ({ ...f, open: true }));
       setFindKey((k) => k + 1);
@@ -4741,8 +4627,20 @@ ${pdf ? ready : ""}
     settings: () => setShowSettings(true),
     mode: goMode,
     stop: streamingId && talking && chatHere ? () => void handleStop() : null,
-    own: (dir) => talking && !!conversationId && stepOwn(dir),
+    own: (dir) => {
+      if (page !== "research") return talking && !!conversationId && stepOwn(dir);
+      if (!researchState().rounds.length) return false;
+      researchActions.current?.step(dir);
+      return true;
+    },
     conv: (dir) => {
+      if (page === "research") {
+        const all = recencyGroups(researches).flatMap((g) => g.items);
+        if (!all.length) return false;
+        const i = all.findIndex((s) => s.id === researchState().sessionId);
+        void openResearch(all[i < 0 ? (dir > 0 ? 0 : all.length - 1) : (i + dir + all.length) % all.length].id);
+        return true;
+      }
       if (appMode !== "chat" || studioMode || !sideOrder.length) return false;
       const i = conversationId ? sideOrder.indexOf(conversationId) : -1;
       const next = sideOrder[i < 0 ? (dir > 0 ? 0 : sideOrder.length - 1) : (i + dir + sideOrder.length) % sideOrder.length];
@@ -4750,6 +4648,24 @@ ${pdf ? ready : ""}
       return true;
     },
   };
+
+  /** To the Code session, or the report, that holds the engine. */
+  const goElsewhere = () => {
+    const id = codeRunRef.current?.sid;
+    if (!codeRunRef.current) return showResearch(researchState().live?.sessionId);
+    setAppMode("code");
+    if (id) codeActions.current?.openSession(id);
+  };
+  /** What Deep Research waits on, itself aside, and the way there. */
+  const researchHeld: Held | null = codeAct.run
+    ? { text: heldText, go: goElsewhere }
+    : loadingModel
+      ? { text: t("busyLoad") }
+      : chatRun
+        ? { text: t("busyChat"), go: () => void openConversation(chatRun.convId) }
+        : busy
+          ? { text: t("busyElse") }
+          : null;
 
   const picks = !offering ? null : (
       <ModelPicks
@@ -4857,8 +4773,9 @@ ${pdf ? ready : ""}
         sendKey={settings.sendKey}
         autoTitle={settings.autoTitle}
         onNotify={(sid, title, body) => tellDone({ kind: "code", id: sid }, title, body)}
-        engineHeld={busy ? "chat" : loadingModel ? "load" : null}
+        engineHeld={busy ? "chat" : research ? "research" : loadingModel ? "load" : null}
         onActivity={setCodeAct}
+        onGoResearch={() => showResearch(researchState().live?.sessionId)}
         onGoChat={() => {
           setAppMode("chat");
           const run = chatRunRef.current;
@@ -4877,11 +4794,14 @@ ${pdf ? ready : ""}
             <ImageSidebar studio={studio} busy={busy} notify={showNotice} />
           ) : musicMode ? (
             <MusicSidebar studio={music} busy={busy} notify={showNotice} />
+          ) : page === "research" ? (
+            <ResearchSidebar chat={chatGen ? "busy" : chatUnseen ? "done" : null} onChat={leavePage} notify={showNotice} />
           ) : (
           <>
-          <button className="new-chat" onClick={handleNewChat} disabled={busy} title={`${t("newChat")} (${MOD}N)`}>
+          <button className="new-chat" onClick={startNewChat} disabled={busy} title={`${t("newChat")} (${MOD}N)`}>
             <Icon name="plus" size={13} strokeWidth={2} /> {t("newChat")}
           </button>
+          <SideNav icon="research" label={t("drTitle")} state={research ? "busy" : researchNews ? "done" : null} onClick={() => showResearch()} />
           {conversations.length > 0 && (
             <div className="conv-search">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -4929,7 +4849,7 @@ ${pdf ? ready : ""}
           </div>
           </>
           )}
-          {!imageMode && <SelectBar ms={convSel} onDelete={() => void handleDeleteSelected()} busy={busy} />}
+          {!studioMode && page !== "research" && <SelectBar ms={convSel} onDelete={() => void handleDeleteSelected()} busy={busy} />}
           <div className="side-status">
             <span className="ss-meta">v{__APP_VERSION__}</span>
           </div>
@@ -5005,7 +4925,7 @@ ${pdf ? ready : ""}
                     title={t("regenTitle")}
                     aria-label={t("regenerate")}
                     onClick={() => regenerate(i)}
-                    disabled={busy || !!codeAct.run}
+                    disabled={busy || elsewhere}
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9M19.5 4v5h-5" />
@@ -5037,7 +4957,7 @@ ${pdf ? ready : ""}
                     {(() => {
                       const v = versionAt(branches, messages, i);
                       return v ? (
-                        <VersionNav at={v.at} n={v.n} disabled={busy || !!codeAct.run} onTurn={(k) => void turnToVersion(i, k)} />
+                        <VersionNav at={v.at} n={v.n} disabled={busy || elsewhere} onTurn={(k) => void turnToVersion(i, k)} />
                       ) : null;
                     })()}
                     {streamingId !== m.id && m.content.trim() && (
@@ -5091,7 +5011,7 @@ ${pdf ? ready : ""}
                       <EditBox
                         text={m.content}
                         modEnter={settings.sendKey === "modEnter"}
-                        busy={busy || !!codeAct.run}
+                        busy={busy || elsewhere}
                         onSend={(text) => void editUser(i, text)}
                         onCancel={() => setEditingId(null)}
                       />
@@ -5113,7 +5033,7 @@ ${pdf ? ready : ""}
                           return (
                         <div className={`user-actions${v ? " has-versions" : ""}`}>
                           {v && (
-                            <VersionNav at={v.at} n={v.n} disabled={busy || !!codeAct.run} onTurn={(k) => void turnToVersion(i, k)} />
+                            <VersionNav at={v.at} n={v.n} disabled={busy || elsewhere} onTurn={(k) => void turnToVersion(i, k)} />
                           )}
                           <UserCopy content={m.content} title={t("copyMsg")} />
                           {!busy && (
@@ -5155,17 +5075,8 @@ ${pdf ? ready : ""}
             <div className={`cm-above${fresh ? " float" : ""}`}>
             <div className="cm-above-in">
             <Exit ms={260} collapse>
-              {codeAct.run ? (
-                <BusyNote
-                  dock
-                  text={codeHeldText}
-                  go={t("busyGo")}
-                  onGo={() => {
-                    const id = codeRunRef.current?.sid;
-                    setAppMode("code");
-                    if (id) codeActions.current?.openSession(id);
-                  }}
-                />
+              {elsewhere ? (
+                <BusyNote dock text={heldText} go={t("busyGo")} onGo={goElsewhere} />
               ) : loadingModel ? (
                 <BusyNote dock text={t("busyLoad")} />
               ) : chatRun && !chatHere ? (
@@ -5349,12 +5260,9 @@ ${pdf ? ready : ""}
                         <div className="tool-submenu">
                           <button
                             className="tool-item"
-                            onClick={openResearch}
+                            onClick={() => showResearch()}
                           >
-                            <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-                              <circle cx="11" cy="11" r="7" />
-                              <path d="M21 21l-4.3-4.3" strokeLinecap="round" />
-                            </svg>
+                            <Icon name="research" className="ti-icon" strokeWidth={1.7} />
                             <span className="ti-label">{t("toolDeepResearch")}</span>
                           </button>
                           <button
@@ -5576,7 +5484,7 @@ ${pdf ? ready : ""}
                   <button
                     className="send-btn"
                     onClick={() => handleSend()}
-                    disabled={!input.trim() || !!codeAct.run || busy || loadingModel || attachingHere}
+                    disabled={!input.trim() || elsewhere || busy || loadingModel || attachingHere}
                     title={t("sendTitle")}
                   >
                     <IconSendUp size={20} />
@@ -5641,22 +5549,14 @@ ${pdf ? ready : ""}
         {researched && (
           <ResearchPage
             shown={page === "research"}
+            model={model}
+            held={researchHeld}
+            picks={picks}
             sendKey={settings.sendKey}
-            model={model}
+            headSlot={page === "research" ? headSlot : null}
+            actions={researchActions}
+            notify={showNotice}
             onBack={leavePage}
-            onLockChange={lockForPanel}
-            held={codeHeldPanel}
-          />
-        )}
-        {kbAsk && (
-          <ResearchPage
-            mode="kb"
-            shown={page === "kbreport"}
-            ask={kbAsk}
-            model={model}
-            onBack={leavePage}
-            onLockChange={lockForPanel}
-            held={codeHeldPanel}
           />
         )}
         {canvasAt === "chat" && canvas}
@@ -5739,11 +5639,12 @@ ${pdf ? ready : ""}
             type="button"
             className="tb-title tb-title-btn tb-back"
             onClick={leavePage}
-            disabled={panelRun && page !== "canvas"}
             title={t("pageBack")}
+            aria-label={t("pageBack")}
           >
             <Icon name="chevron-left" size={14} strokeWidth={2} />
-            <span className="tb-title-text">{t(page === "canvas" ? "canvasTitle" : page === "research" ? "drTitle" : "kbReportTitle")}</span>
+            {/* A piece of research is named beside it (its headSlot). */}
+            {(page === "canvas" || !researchTitled) && <span className="tb-title-text">{t(page === "canvas" ? "canvasTitle" : "drTitle")}</span>}
           </button>
         ) : !(appMode === "code" && !studioMode) && (
           (() => {
@@ -5851,7 +5752,7 @@ ${pdf ? ready : ""}
                 </button>
               </div>
               <Exit ms={220} collapse>
-                {(busy || codeAct.run) && !loadingModel ? (
+                {(busy || elsewhere) && !loadingModel ? (
                   <div className="model-menu-busy" title={t("busyModel")}>
                     <span>{t("busyModelMenu")}</span>
                   </div>
@@ -6161,7 +6062,7 @@ ${pdf ? ready : ""}
             }
             onModelsChanged={() => void refreshModels()}
             reloading={loadingModel}
-            reloadHeld={busy || !!codeAct.run}
+            reloadHeld={busy || elsewhere}
             onDataCleared={() => {
               handleNewChat();
               setChatUnseen(null);
@@ -6317,7 +6218,7 @@ ${pdf ? ready : ""}
         <KnowledgePanel
           captionImages={settings.kbCaptionImages}
           dropRef={kbDropRef}
-          held={codeHeldPanel}
+          held={heldPanel}
           loading={!!loadingModel}
           onClose={() => setShowKb(false)}
           onPodcast={() => {
@@ -6327,10 +6228,8 @@ ${pdf ? ready : ""}
           }}
           onReport={(docs) => {
             setShowKb(false);
-            setKbAsk((was) => ({ n: (was?.n ?? 0) + 1, docs }));
-            setAppMode("chat");
-            if (canvasAt === "chat") setCanvasOpen(false);
-            setChatPage("kbreport");
+            showResearch();
+            void askKnowledge(docs);
           }}
         />
       )}
@@ -6341,7 +6240,7 @@ ${pdf ? ready : ""}
           voiceSpeed={settings.voiceSpeed}
           onClose={() => setShowPodcast(false)}
           onLockChange={lockForPanel}
-          held={codeHeldPanel}
+          held={heldPanel}
         />
       )}
       {compFor && (

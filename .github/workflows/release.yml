@@ -436,11 +436,18 @@ jobs:
             ## Pages of their own
 
             Deep Research, the report on a knowledge base and the design canvas are pages in the
-            conversation's place, where they lay over it. Research begins as a conversation does, with
-            the box in the middle of the page, and its report comes in as a reply does. On the canvas,
-            the page you design has the whole height of the window, with its code beside it and the
-            message box at the foot of the code. The arrow in the top row goes back to the conversation,
-            to the line it was read to.
+            conversation's place, where they lay over it. On the canvas, the page you design has the
+            whole height of the window, with its code beside it and the message box at the foot of the
+            code. The arrow in the top row goes back to the conversation, to the line it was read to.
+
+            ## Deep Research, made anew
+
+            Every report is kept, in sessions of its own in the sidebar. Ask about one when it is
+            written, and the answer comes from what was read for it, or from one more search. The topic
+            is taken apart into questions with short searches of their own, and what is still missing
+            after a round is shown above the searches made for it. "Write now" ends the searching, and
+            a report you stop can be written later from what it found. It goes on while you are in a
+            conversation or in Code.
 
             ## Asked where you are looking
 

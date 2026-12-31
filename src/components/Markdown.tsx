@@ -19,6 +19,7 @@ import rehypeHighlight from "rehype-highlight";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { remarkBareLinks, runsOn } from "../lib/bareLinks";
+import { hasInlineHtml, remarkInlineHtml } from "../lib/inlineHtml";
 import { mdBlocks, type BlockCache } from "../lib/mdBlocks";
 import { detectLang, lookup, useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
@@ -28,6 +29,7 @@ import { animateHeight, noteShrink, prefersStill, smoothly } from "../lib/smooth
 import { exportCodeFile, exportDiagramFile, exportTextFile } from "../lib/ipc";
 import { copyToClipboard } from "../lib/clipboard";
 import { fitPop } from "../lib/popFit";
+import { siteOf } from "../lib/researchText";
 import { fadeTiming, rehypeStreamFade } from "../lib/streamFade";
 import { stabilizeTail } from "../lib/streamMarkdown";
 import { GrowingHighlight, highlightTyping, splitTyping } from "../lib/highlightLines";
@@ -35,7 +37,10 @@ import { diagramCandidates, finishedDiagram, longestDrawableStart, repairDiagram
 
 const remarkPlugins = [remarkGfm, remarkMath];
 const remarkRunOnPlugins = [remarkGfm, remarkMath, remarkBareLinks];
-const remarkFor = (src: string) => (runsOn(src) ? remarkRunOnPlugins : remarkPlugins);
+const remarkHtmlPlugins = [remarkGfm, remarkMath, remarkInlineHtml];
+const remarkBothPlugins = [remarkGfm, remarkMath, remarkBareLinks, remarkInlineHtml];
+const remarkFor = (src: string) =>
+  hasInlineHtml(src) ? (runsOn(src) ? remarkBothPlugins : remarkHtmlPlugins) : runsOn(src) ? remarkRunOnPlugins : remarkPlugins;
 // `throwOnError: false` keeps partial LaTeX from crashing mid-stream;
 // `ignoreMissing` tolerates unknown code-fence languages.
 const rehypePlugins = [
@@ -99,7 +104,10 @@ function rehypeCites({ count }: { count: number }) {
         const n = parseInt(m[1] ?? m[2], 10);
         const known = n >= 1 && n <= count;
         if (!known && m[1] === undefined) continue;
-        if (m.index > last) out.push({ type: "text", value: value.slice(last, m.index) });
+        // The space a model writes before a number would let the line break there.
+        const before = value.slice(last, m.index);
+        const text = known ? before.replace(/[ \t]+$/, "") : before;
+        if (text) out.push({ type: "text", value: text });
         if (known)
           out.push({
             type: "element",
@@ -120,16 +128,24 @@ function rehypeCites({ count }: { count: number }) {
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-/** Superscript citation anchor with a hover preview of the cited source. */
+/** The number of a source: pointed at, it shows which one and what of it was
+ *  read; clicked, one from the web opens. */
 function CiteMark({ n }: { n: number }) {
   const cites = useContext(CitesContext);
   const s = cites[n - 1];
   if (!s) return <sup>{n}</sup>;
   return (
     <sup className="cite" onMouseEnter={(e) => fitPop(e.currentTarget)}>
-      <span className="cite-n">{n}</span>
+      {s.url ? (
+        <a className="cite-n" href={s.url} aria-label={`${n}: ${s.title}`} tabIndex={-1} draggable={false}>
+          {n}
+        </a>
+      ) : (
+        <span className="cite-n">{n}</span>
+      )}
       <span className="cite-pop">
         <span className="cite-pop-title">{s.title}</span>
+        {s.url && <span className="cite-pop-site">{siteOf(s)}</span>}
         {s.snippet && <span className="cite-pop-text">{s.snippet}</span>}
       </span>
     </sup>

@@ -49,4 +49,11 @@ describe("the block being written, held back where it has not decided", () => {
     expect(stabilizeTail("$")).toBe("");
     expect(stabilizeTail("Area:\n$$\\pi r^2$$")).toBe("Area:\n$$\\pi r^2$$");
   });
+
+  it("half a tag waits, outside code", () => {
+    for (const t of ["<", "<b", "<br", "<br/", "</sup", "<kbd"]) expect(stabilizeTail(`甲${t}`)).toBe("甲");
+    expect(stabilizeTail("甲<br>")).toBe("甲<br>");
+    expect(stabilizeTail("write `<br")).toBe("write `<br`");
+    expect(stabilizeTail("see <https://a.b")).toBe("see <https://a.b");
+  });
 });

@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { imeEnter } from "../lib/ime";
 
 import { useI18n } from "../lib/i18n";
 import { offerItems } from "../lib/contextItems";
 import { namesOver } from "../lib/focus";
+import { RECENCY_LABEL, recencyGroups, type RecencyKey } from "../lib/recency";
 import { Icon } from "./Icon";
 import { IconEdit, IconPin, IconPinFilled } from "./icons";
+import { SwapText } from "./SwapText";
 import { useConfirm } from "./ConfirmModal";
 import { SelectBar, SelectCheck, SelectToggle, selectClick, useMultiSelect } from "./MultiSelect";
 
@@ -14,6 +16,7 @@ export interface StudioSessionItem {
   id: string;
   title: string;
   pinned: boolean;
+  updatedAt?: number;
 }
 
 /** What a studio gives its sidebar: its sessions and what can be done with
@@ -22,7 +25,7 @@ export interface StudioSessions<S extends StudioSessionItem> {
   sessions: S[];
   sessionId: string | null;
   startNew: () => void;
-  openSession: (id: string) => Promise<void>;
+  openSession: (id: string) => Promise<void> | void;
   deleteSession: (id: string) => Promise<void>;
   togglePin: (s: S) => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
@@ -36,6 +39,9 @@ export function StudioSidebar<S extends StudioSessionItem>({
   notify,
   search,
   labels,
+  nav,
+  stateOf,
+  grouped,
 }: {
   studio: StudioSessions<S>;
   busy: boolean;
@@ -51,6 +57,12 @@ export function StudioSidebar<S extends StudioSessionItem>({
     /** For several sessions at once; `{n}` is how many. */
     deleteManyConfirm: (n: number) => string;
   };
+  /** What stands between "new" and the list. */
+  nav?: ReactNode;
+  /** One at work, or finished while it was not looked at. */
+  stateOf?: (id: string) => "busy" | "done" | null;
+  /** Under headings of how long ago, as the chat's are. */
+  grouped?: boolean;
 }) {
   const { t } = useI18n();
   const confirm = useConfirm();
@@ -87,7 +99,9 @@ export function StudioSidebar<S extends StudioSessionItem>({
   const visible = q
     ? studio.sessions.filter((s) => s.title.toLowerCase().includes(q) || contentMatches.has(s.id))
     : studio.sessions;
-  sel.order(visible.map((s) => s.id));
+  const groups: { key: RecencyKey | ""; items: S[] }[] =
+    grouped && !q ? recencyGroups(visible.map((s) => ({ ...s, updatedAt: s.updatedAt ?? 0 }))) : [{ key: "", items: visible }];
+  sel.order(groups.flatMap((g) => g.items.map((s) => s.id)));
 
   const del = async (s: S) => {
     const ok = await confirm({
@@ -122,11 +136,113 @@ export function StudioSidebar<S extends StudioSessionItem>({
     await studio.rename(id, title).catch(console.error);
   };
 
+  const row = (s: S) => {
+    const at = stateOf?.(s.id) ?? null;
+    return (
+      <div
+        key={s.id}
+        className={`conv-item ${s.id === studio.sessionId && !sel.selecting ? "active" : ""} ${
+          s.pinned ? "pinned" : ""
+        } ${sel.selecting ? "selecting" : ""} ${sel.selected.has(s.id) ? "picked" : ""}${at ? ` is-${at}` : ""}`}
+        onClick={(e) => {
+          if (renamingId === s.id) return;
+          if (selectClick(sel, s.id, e)) return;
+          if (!busy) void studio.openSession(s.id);
+        }}
+        onContextMenu={(e) => {
+          if (sel.selecting || renamingId === s.id) return;
+          offerItems(e, [
+            { label: t(s.pinned ? "unpinConv" : "pinConv"), action: () => void studio.togglePin(s).catch(console.error) },
+            {
+              label: t("renameConv"),
+              action: () => {
+                setRenamingId(s.id);
+                setRenameDraft(s.title);
+              },
+            },
+            { label: labels.deleteTitle, danger: true, action: () => void del(s) },
+          ]);
+        }}
+      >
+        {sel.selecting && <SelectCheck on={sel.selected.has(s.id)} />}
+        {renamingId === s.id ? (
+          <input
+            ref={namesOver}
+            className="conv-rename"
+            autoFocus
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !imeEnter(e)) {
+                e.preventDefault();
+                void commitRename();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setRenamingId(null);
+              }
+            }}
+            onBlur={() => void commitRename()}
+          />
+        ) : (
+          <>
+            <SwapText
+              className="conv-title"
+              text={s.title}
+              title={`${s.title}\n${t("renameHint")}`}
+              onDoubleClick={(e) => {
+                if (sel.selecting) return;
+                e.stopPropagation();
+                setRenamingId(s.id);
+                setRenameDraft(s.title);
+              }}
+            />
+            {at && <span className="sr-only">{t(at === "busy" ? "stBusy" : "stDone")}</span>}
+            {!sel.selecting && <div className="conv-actions">
+              <button
+                className={`conv-act ${s.pinned ? "on" : ""}`}
+                title={s.pinned ? t("unpinConv") : t("pinConv")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void studio.togglePin(s).catch(console.error);
+                }}
+              >
+                {s.pinned ? <IconPinFilled size={13} /> : <IconPin size={13} />}
+              </button>
+              <button
+                className="conv-act"
+                title={t("renameConv")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRenamingId(s.id);
+                  setRenameDraft(s.title);
+                }}
+              >
+                <IconEdit size={13} />
+              </button>
+              <button
+                className="conv-del"
+                title={labels.deleteTitle}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void del(s);
+                }}
+              >
+                <Icon name="x" size={11} strokeWidth={2.2} />
+              </button>
+            </div>}
+          </>
+        )}
+      </div>
+    );
+  };
+
   return (
     <>
       <button className="new-chat" onClick={studio.startNew} disabled={busy}>
         <Icon name="plus" size={13} strokeWidth={2} /> {labels.newSession}
       </button>
+      {nav}
       {studio.sessions.length > 0 && (
         <div className="conv-search">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -146,101 +262,10 @@ export function StudioSidebar<S extends StudioSessionItem>({
         {visible.length === 0 ? (
           <div className="conv-empty">{studio.sessions.length === 0 ? labels.empty : t("noMatches")}</div>
         ) : (
-          visible.map((s) => (
-            <div
-              key={s.id}
-              className={`conv-item ${s.id === studio.sessionId && !sel.selecting ? "active" : ""} ${
-                s.pinned ? "pinned" : ""
-              } ${sel.selecting ? "selecting" : ""} ${sel.selected.has(s.id) ? "picked" : ""}`}
-              onClick={(e) => {
-                if (renamingId === s.id) return;
-                if (selectClick(sel, s.id, e)) return;
-                if (!busy) void studio.openSession(s.id);
-              }}
-              onContextMenu={(e) => {
-                if (sel.selecting || renamingId === s.id) return;
-                offerItems(e, [
-                  { label: t(s.pinned ? "unpinConv" : "pinConv"), action: () => void studio.togglePin(s).catch(console.error) },
-                  {
-                    label: t("renameConv"),
-                    action: () => {
-                      setRenamingId(s.id);
-                      setRenameDraft(s.title);
-                    },
-                  },
-                  { label: labels.deleteTitle, danger: true, action: () => void del(s) },
-                ]);
-              }}
-            >
-              {sel.selecting && <SelectCheck on={sel.selected.has(s.id)} />}
-              {renamingId === s.id ? (
-                <input
-                  ref={namesOver}
-                  className="conv-rename"
-                  autoFocus
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !imeEnter(e)) {
-                      e.preventDefault();
-                      void commitRename();
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      setRenamingId(null);
-                    }
-                  }}
-                  onBlur={() => void commitRename()}
-                />
-              ) : (
-                <>
-                  <span
-                    className="conv-title"
-                    title={`${s.title}\n${t("renameHint")}`}
-                    onDoubleClick={(e) => {
-                      if (sel.selecting) return;
-                      e.stopPropagation();
-                      setRenamingId(s.id);
-                      setRenameDraft(s.title);
-                    }}
-                  >
-                    {s.title}
-                  </span>
-                  {!sel.selecting && <div className="conv-actions">
-                    <button
-                      className={`conv-act ${s.pinned ? "on" : ""}`}
-                      title={s.pinned ? t("unpinConv") : t("pinConv")}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void studio.togglePin(s).catch(console.error);
-                      }}
-                    >
-                      {s.pinned ? <IconPinFilled size={13} /> : <IconPin size={13} />}
-                    </button>
-                    <button
-                      className="conv-act"
-                      title={t("renameConv")}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setRenamingId(s.id);
-                        setRenameDraft(s.title);
-                      }}
-                    >
-                      <IconEdit size={13} />
-                    </button>
-                    <button
-                      className="conv-del"
-                      title={labels.deleteTitle}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void del(s);
-                      }}
-                    >
-                      <Icon name="x" size={11} strokeWidth={2.2} />
-                    </button>
-                  </div>}
-                </>
-              )}
+          groups.map((g) => (
+            <div key={g.key} className="conv-group">
+              {g.key && <div className="conv-group-label">{t(RECENCY_LABEL[g.key])}</div>}
+              {g.items.map(row)}
             </div>
           ))
         )}

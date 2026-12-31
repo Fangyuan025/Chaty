@@ -28,6 +28,7 @@ pub mod notify;
 pub mod errlog;
 pub mod mcp;
 pub mod ocr;
+mod research;
 pub mod search;
 pub mod pdfexport;
 mod scheme;
@@ -732,6 +733,18 @@ pub fn run() {
             store::music_session_search,
             store::music_track_delete,
             store::music_history_clear,
+            research::research_session_save,
+            research::research_session_list,
+            research::research_session_get,
+            research::research_session_draft,
+            research::research_session_rename,
+            research::research_session_set_pinned,
+            research::research_session_delete,
+            research::research_session_search,
+            research::research_round_save,
+            research::research_round_delete,
+            research::research_material,
+            research::research_history_clear,
             commands::image_thumb,
             commands::save_file,
             commands::transcribe,

@@ -225,7 +225,7 @@ pub async fn call(cmd: &str, args: &Value) -> Result<Value, String> {
         "agent_dl_list" => ok(ag::agent_dl_list()),
         "agent_dl_reap" => ok(ag::agent_dl_reap()),
         "web_search" => match req_s(args, "query") {
-            Ok(q) => res(search::web_search(q).await),
+            Ok(q) => res(search::web_search(q, b_arg(args, "patient")).await),
             Err(e) => Err(e),
         },
         // The agent's `web_fetch` goes through this. Without it every web task

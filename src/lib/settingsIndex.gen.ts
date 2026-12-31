@@ -120,6 +120,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   {"cat":"data","label":"errorLog","hint":"errorLogHint"},
   {"cat":"data","label":"secClear"},
   {"cat":"data","label":"clearAllChats","hint":"clearChatsHint"},
+  {"cat":"data","label":"drClearHistory","hint":"drClearHistoryHint"},
   {"cat":"data","label":"imgClearHistory","hint":"imgClearHistoryHint"},
   {"cat":"data","label":"musClearHistory","hint":"musClearHistoryHint"},
   {"cat":"data","label":"clearKb","hint":"clearKbHint"},

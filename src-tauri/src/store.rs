@@ -164,6 +164,7 @@ CREATE INDEX IF NOT EXISTS idx_music_tracks_session ON music_tracks(session_id, 
 pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
     let conn = Connection::open(path)?;
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(crate::research::SCHEMA)?;
     // Migration for DBs created before v0.9.2: add the `pinned` column. Fresh
     // DBs already have it from SCHEMA, so the duplicate-column error is ignored.
     let _ = conn.execute(
@@ -301,7 +302,7 @@ fn integrity_problems(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     Ok(rows.into_iter().filter(|r| r != "ok").collect())
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -328,7 +329,7 @@ fn lock_connection(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connecti
     })
 }
 
-fn lock(db: &Db) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
+pub(crate) fn lock(db: &Db) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
     Ok(lock_connection(&db.0))
 }
 
@@ -2142,6 +2143,8 @@ pub struct DataStats {
     pub images: i64,
     /// Pieces made in the music studio.
     pub music: i64,
+    /// Sessions of Deep Research.
+    pub research: i64,
     pub db_bytes: u64,
 }
 
@@ -2167,6 +2170,7 @@ pub fn data_stats(app: tauri::AppHandle, db: State<'_, Db>) -> Result<DataStats,
         })
         .unwrap_or(0);
     let music = count("SELECT COUNT(*) FROM music_tracks").unwrap_or(0);
+    let research = crate::research::count(&conn);
     drop(conn);
     // The database is three files in WAL mode, and the log routinely outgrows
     // the main one — reporting only `chaty.db` understated what it occupies.
@@ -2181,7 +2185,7 @@ pub fn data_stats(app: tauri::AppHandle, db: State<'_, Db>) -> Result<DataStats,
                 .sum()
         })
         .unwrap_or(0);
-    Ok(DataStats { conversations, messages, code_sessions, images, music, db_bytes })
+    Ok(DataStats { conversations, messages, code_sessions, images, music, research, db_bytes })
 }
 
 #[cfg(test)]

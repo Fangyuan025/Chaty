@@ -1,53 +1,35 @@
-import { memo, type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AssistantMessage } from "./AssistantMessage";
-import { BarPicker } from "./BarPicker";
+import { type KeyboardEvent, type MutableRefObject, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { BarPicker, type BarOption } from "./BarPicker";
 import { BusyNote } from "./BusyNote";
+import { ConvOutline, type OutlineItem } from "./ConvOutline";
 import { Exit } from "./Exit";
+import { FindBar } from "./FindBar";
 import { Icon } from "./Icon";
-import { IconSearch, IconSendUp, IconStop } from "./icons";
+import { IconSendUp, IconStop } from "./icons";
 import { JumpBottom } from "./JumpBottom";
-import { UserText } from "./UserText";
+import { ResearchRound } from "./ResearchRound";
 import { watchContentHeight } from "../lib/autoGrow";
 import { focusBoxText, useGlide } from "../lib/composerBox";
-import {
-  deepResearch,
-  knowledgeReport,
-  DRSignal,
-  type DRPhase,
-  type DROptions,
-  type DRSource,
-  type KBReportOptions,
-} from "../lib/deepResearch";
+import { DEPTHS, type Depth } from "../lib/deepResearch";
+import { useFindIn } from "../lib/findInPage";
 import { toComposer, useEsc } from "../lib/focus";
 import { BeforeCommit } from "../lib/followEnd";
 import { agentLang, useI18n, type TKey } from "../lib/i18n";
-import { exportTextFile, openHtmlReport, type ModelInfo } from "../lib/ipc";
-import { MOD } from "../lib/modKey";
+import { imeEnter } from "../lib/ime";
+import type { ModelInfo } from "../lib/ipc";
+import { localSave } from "../lib/localSave";
+import { IS_MAC, MOD } from "../lib/modKey";
+import { openResearch, setResearchWords, startResearch, stopResearch, useResearch, type Asked, type Round } from "../lib/researchStore";
+import { partsOf } from "../lib/researchText";
 import { useThreadFollow } from "../lib/threadFollow";
 
-const PHASE_KEY = {
-  planning: "drPhasePlanning",
-  searching: "drPhaseSearching",
-  reasoning: "drPhaseReasoning",
-  writing: "drPhaseWriting",
-  done: "drPhaseDone",
-} as const satisfies Record<DRPhase, string>;
-
-// KB report reads local documents — never the web — so it gets its own phase
-// wording (no "searching the web", no search-round counters).
-const KB_PHASE_KEY = {
-  planning: "kbReportPhasePlan",
-  searching: "kbReportPhaseRead",
-  reasoning: "drPhaseReasoning",
-  writing: "drPhaseWriting",
-  done: "drPhaseDone",
-} as const satisfies Record<DRPhase, string>;
-
-const DEPTHS = [
-  [2, "drDepthQuick"],
-  [3, "drDepthStd"],
-  [4, "drDepthDeep"],
-] as const;
+const DEPTH_KEY = "chaty.researchDepth";
+const DEPTH_NAME: Record<Depth, { name: TKey; desc: TKey; more: TKey }> = {
+  quick: { name: "drDepthQuick", desc: "drDepthQuickDesc", more: "drReportQuick" },
+  standard: { name: "drDepthStd", desc: "drDepthStdDesc", more: "drReportStd" },
+  deep: { name: "drDepthDeep", desc: "drDepthDeepDesc", more: "drReportDeep" },
+};
 
 const IDEAS: { kind: TKey; text: TKey }[] = [
   { kind: "drIdeaTech", text: "drIdeaTechText" },
@@ -56,296 +38,266 @@ const IDEAS: { kind: TKey; text: TKey }[] = [
   { kind: "drIdeaPractice", text: "drIdeaPracticeText" },
 ];
 
-/** One report: what it is on, and all there is of it so far. */
-interface Round {
-  id: number;
-  topic: string;
-  depth: number;
-  state: "running" | "done" | "stopped" | "failed";
-  phase: { phase: DRPhase; round: number; rounds: number } | null;
-  queries: string[];
-  sources: DRSource[];
-  reasoning: string;
-  report: string;
-  error: string;
+/** What a message in a session with a report in it asks for. */
+type Next = "ask" | Depth;
+
+/** Where a heading jumped to is put, below the view's top edge. */
+const JUMP_MARGIN = 64;
+
+/** Why nothing can be asked now, and where that is to be seen. */
+export interface Held {
+  text: string;
+  go?: () => void;
 }
 
-/** A page shows a source over its number: some words of it, not all of it (a
- *  knowledge-base source is a whole document). */
-const SNIPPET = 320;
+/** What the app's own keys do on this page. */
+export interface ResearchActions {
+  find: () => void;
+  /** To the part before or after. */
+  step: (dir: 1 | -1) => void;
+}
 
-const RoundView = memo(function RoundView({ r, kb, busy, onAgain }: {
-  r: Round;
-  kb: boolean;
-  busy: boolean;
-  onAgain: (r: Round) => void;
-}) {
-  const { t, lang } = useI18n();
-  const body = useRef<HTMLDivElement>(null);
-  const [failed, setFailed] = useState("");
-  const running = r.state === "running";
-  const cites = useMemo(
-    () => r.sources.map((s) => ({ title: s.title, url: s.url, snippet: s.snippet.slice(0, SNIPPET) })),
-    [r.sources],
-  );
-  const title = r.topic || t("kbReportTitle");
-  /** The report has a heading of its own at its top: no second one over it. */
-  const headed = /^\s*#{1,2}\s/.test(r.report);
-
-  async function exportMd() {
-    const safe = title.slice(0, 40).replace(/[/\\:*?"<>|]/g, "_");
-    setFailed("");
-    try {
-      await exportTextFile(`${safe}.md`, headed ? r.report : `# ${title}\n\n${r.report}`, "md");
-    } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function exportPdf() {
-    // WKWebView can't print itself, so render the report to a styled HTML file
-    // and open it in the system browser, which auto-fires the print dialog
-    // ("Save as PDF"). System fonts handle CJK, so Chinese reports render fine.
-    const page = body.current?.querySelector(".answer")?.cloneNode(true) as HTMLElement | undefined;
-    if (!page) return;
-    page.querySelectorAll("button, .cite-pop").forEach((n) => n.remove());
-    const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-    const css = `
-      @page { margin: 18mm 16mm; }
-      body { font: 15px/1.75 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: #111; max-width: 760px; margin: 0 auto; padding: 24px; }
-      h1 { font-size: 24px; } h2 { font-size: 19px; margin-top: 1.5em; } h3 { font-size: 16px; }
-      a { color: #1155cc; word-break: break-all; }
-      pre, code { font-family: ui-monospace, Menlo, monospace; background: #f4f4f5; }
-      pre { padding: 10px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-      sup { font-size: 0.7em; }
-      sup.cite::before { content: "["; } sup.cite::after { content: "]"; }
-      img { max-width: 100%; }
-      @media print { .dr-print-hint { display: none; } }`;
-    const hint = `<div class="dr-print-hint" style="background:#fffae6;border:1px solid #f0e0a0;padding:8px 12px;border-radius:8px;margin-bottom:16px;font-size:13px;">${t("drPrintHint", { key: `${MOD}P` })}</div>`;
-    const html = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${css}</style></head><body>${hint}${headed ? "" : `<h1>${esc(title)}</h1>`}${page.innerHTML}<script>window.addEventListener("load",function(){setTimeout(function(){window.print();},400);});<\/script></body></html>`;
-    setFailed("");
-    try {
-      await openHtmlReport(html, "deep-research");
-    } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  const found = kb
-    ? t("kbReportFilesN", { n: r.sources.length })
-    : t("drFoundN", { q: r.queries.length, n: r.sources.length });
-  const p = r.phase;
-  return (
-    <div className="is-round">
-      {r.topic && (
-        <div className="msg user">
-          <div className="bubble" data-copy={r.topic}>
-            <UserText content={r.topic} expandLabel={t("expandAll")} collapseLabel={t("collapseText")} />
-          </div>
-        </div>
-      )}
-      <div className="msg assistant is-reply dr-reply" ref={body}>
-        {/* One line over the report from the first query on: taken away as it
-            ended, it let everything under it up by its height. */}
-        <div className="dr-line">
-          {running ? (
-            p && (
-              <span className="going">
-                {t((kb ? KB_PHASE_KEY : PHASE_KEY)[p.phase])}
-                {!kb && (p.phase === "searching" || p.phase === "reasoning") ? ` · ${t("drRoundN", { n: p.round, of: p.rounds })}` : ""}
-              </span>
-            )
-          ) : r.state === "stopped" ? (
-            <span className="dr-found">{t("replyStopped")}</span>
-          ) : null}
-          {r.sources.length + r.queries.length > 0 && <span className="dr-found">{found}</span>}
-        </div>
-        {running && !r.report && r.queries.length > 0 && (
-          <ul className="dr-queries">
-            {r.queries.map((q, i) => (
-              <li key={i}>
-                <IconSearch size={12} />
-                <span>{q}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {running && r.reasoning && p?.phase === "reasoning" && <div className="think-body dr-reasoning">{r.reasoning}</div>}
-        {r.report && <AssistantMessage content={r.report} streaming={running} sources={cites} hideThinking />}
-        {(r.error || failed) && <div className="setup-err">{r.error || failed}</div>}
-        {!running && (r.state === "done" || !kb) && (
-          <div className="dr-actions">
-            {r.state === "done" && (
-              <>
-                <button className="is-btn" onClick={() => void exportPdf()}>
-                  <Icon name="download" size={13} /> {t("drExportPdf")}
-                </button>
-                <button className="is-btn" onClick={() => void exportMd()}>
-                  <Icon name="download" size={13} /> {t("drExportMd")}
-                </button>
-              </>
-            )}
-            {!kb && (
-              <button className="is-btn" onClick={() => onAgain(r)} disabled={busy}>
-                <Icon name="refresh" size={13} /> {t("drAgain")}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-});
-
-/** Deep Research — rounds of searching the web and thinking over what was
- *  found, then a long report that cites it — and, with `kb`, the report on the
- *  knowledge base, which searches nothing and is asked for whole. A page of
- *  the app's own, laid out as the studios are: the greeting with the box under
- *  it, then the thread with the box at its foot. */
-export function ResearchPage({
-  model,
-  onBack,
-  onLockChange,
-  mode = "web",
-  held = null,
-  shown,
-  ask,
-  sendKey = "enter",
-}: {
+/** Deep Research: sessions of their own, each a report — the topic taken
+ *  apart, searched, looked over and searched again, then written with its
+ *  sources — and what was asked of it afterwards. The report on the knowledge
+ *  base is one too, with nothing searched on the web. */
+export function ResearchPage({ model, shown, held, picks, sendKey, headSlot, actions, notify, onBack }: {
   model: ModelInfo | null;
-  onBack: () => void;
-  onLockChange: (locked: boolean) => void;
-  mode?: "web" | "kb";
-  /** The model is at work elsewhere (a Code turn): a report waits. */
-  held?: string | null;
-  /** Off the screen it keeps its reports, which took minutes to write and are
-   *  kept nowhere else. */
+  /** Off the screen it stays as it is, and so does what it is writing. */
   shown: boolean;
-  /** `kb`: a report asked for, and the documents it is on. Asked for again
-   *  with the same ones, the report there is is shown. */
-  ask?: { n: number; docs: string };
-  sendKey?: "enter" | "modEnter";
+  /** The model is at work elsewhere, or not there yet. */
+  held: Held | null;
+  /** Models to begin with, where none is loaded. */
+  picks: ReactNode;
+  sendKey: "enter" | "modEnter";
+  /** The top row's place for what the page is on. */
+  headSlot: HTMLElement | null;
+  actions: MutableRefObject<ResearchActions | null>;
+  notify: (kind: "warn" | "error", text: string) => void;
+  onBack: () => void;
 }) {
   const { t, lang } = useI18n();
-  const kb = mode === "kb";
-  const [topic, setTopic] = useState("");
-  const [depth, setDepth] = useState(3);
-  const [rounds, setRounds] = useState<Round[]>([]);
-  const last = rounds[rounds.length - 1];
-  const running = last?.state === "running";
+  const sessionId = useResearch((s) => s.sessionId);
+  const kb = useResearch((s) => s.kind === "kb");
+  const rounds = useResearch((s) => s.rounds);
+  const live = useResearch((s) => s.live);
+  const reading = useResearch((s) => s.reading);
+  const due = useResearch((s) => s.due);
+  const opening = useResearch((s) => s.opening);
+  const title = useResearch((s) => s.sessions.find((x) => x.id === s.sessionId)?.title ?? (s.live?.sessionId === s.sessionId ? s.live?.title : undefined) ?? "");
 
-  const signalRef = useRef<DRSignal | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const footRef = useRef<HTMLElement>(null);
-  const seq = useRef(0);
+  /** It is this session's that is under way. */
+  const running = !!live && live.sessionId === sessionId;
+  const free = !!model && !held && !live;
+  /** There is a report to ask about. */
+  const canAsk = rounds.some((r) => r.kind !== "ask" && r.report && r.state !== "running");
 
-  useEffect(() => {
-    onLockChange(running);
-    return () => onLockChange(false);
-  }, [running, onLockChange]);
-  useEffect(() => () => signalRef.current?.cancel(), []);
+  const [depth, setDepth] = useState<Depth>(() => {
+    try {
+      const was = localStorage.getItem(DEPTH_KEY) as Depth;
+      return DEPTHS.includes(was) ? was : "standard";
+    } catch {
+      return "standard";
+    }
+  });
+  const [next, setNext] = useState<Next>("ask");
+  useEffect(() => setNext("ask"), [sessionId]);
 
-  // A knowledge-base report is written as it is asked for, with nothing to
-  // type: once the model is free, where it is at work elsewhere, or loaded.
-  const [asked, setAsked] = useState({ n: 0, docs: "" });
-  const due = kb && !!ask && shown && !held && !!model && asked.n !== ask.n;
+  const begin = useCallback(
+    (asked: Asked) => {
+      if (!model || !free) return;
+      const line = asked.topic.split("\n").find((l) => l.trim())?.trim() ?? "";
+      const name = [...line].length > 60 ? [...line].slice(0, 59).join("") + "…" : line;
+      void startResearch(asked, model, name || t("kbReportTitle"));
+    },
+    [model, free, t],
+  );
+  const beginRef = useRef(begin);
+  beginRef.current = begin;
+  const zh = agentLang(lang) === "zh";
+  const again = useCallback(
+    (r: Round) => beginRef.current(r.kind === "kb" ? { kind: "kb", topic: "", zh } : r.kind === "ask" ? { kind: "ask", topic: r.topic } : { kind: "report", topic: r.topic, depth: r.depth }),
+    [zh],
+  );
+  const fromFound = useCallback((r: Round) => beginRef.current({ kind: "report", topic: r.topic, depth: r.depth, from: r }), []);
+
+  // A report on the knowledge base has nothing to type: it is begun as soon
+  // as the model is free.
+  const goes = shown && due !== null && free;
   useLayoutEffect(() => {
-    if (!due || !ask) return;
-    setAsked(ask);
-    if (last?.state === "done" && asked.docs === ask.docs) return;
-    start("", 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [due]);
+    if (goes) beginRef.current({ kind: "kb", topic: "", zh });
+  }, [goes, zh]);
 
   /** Nothing asked yet: the box stands under the greeting (see composerBox). */
-  const fresh = rounds.length === 0 && !due;
+  const fresh = !sessionId && !goes;
+  const footRef = useRef<HTMLElement>(null);
   const noteFoot = useGlide(footRef, fresh);
-  const { scrollRef, innerRef, showJump, toEnd } = useThreadFollow(last?.id);
 
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    const row = el?.parentElement;
-    if (!el || !row) return;
-    return watchContentHeight(el, row, 200);
-  }, [topic]);
+  const last = rounds[rounds.length - 1];
+  /** Where each session was being read. One opened for the first time is read
+   *  from the start of the last thing asked in it; one being written, and
+   *  what is asked now, from the end. */
+  const readAt = useRef(new Map<string, number>());
+  const drawn = useRef<string | null>(null);
+  const { scrollRef, innerRef, showJump, toEnd, letGo } = useThreadFollow(`${sessionId}/${last?.id ?? ""}`, (el) => {
+    if (drawn.current === sessionId || !last) return null;
+    drawn.current = sessionId;
+    if (last.state === "running") return null;
+    const was = readAt.current.get(sessionId ?? "");
+    if (was !== undefined) return was;
+    const node = el.querySelector<HTMLElement>(`[data-rid="${CSS.escape(last.id)}"]`);
+    return node && rounds.length > 1 ? Math.max(0, el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - JUMP_MARGIN) : 0;
+  });
+  const noteCommit = useCallback(() => {
+    noteFoot();
+    const el = scrollRef.current;
+    if (el?.clientHeight && drawn.current) readAt.current.set(drawn.current, el.scrollTop);
+  }, [noteFoot, scrollRef]);
+  useEffect(() => {
+    if (!sessionId) drawn.current = null;
+  }, [sessionId]);
+
+  const find = useFindIn(scrollRef, shown, rounds, letGo);
+  const { close: closeFind } = find;
+  useEffect(() => closeFind(), [sessionId, closeFind]);
+
+  // ---- the title, and the parts under it ----
+  const items = useMemo<OutlineItem[]>(
+    () =>
+      rounds.flatMap((r) => [
+        { id: r.id, text: r.topic.split("\n").find((l) => l.trim())?.trim() || t("kbReportTitle"), images: 0 },
+        ...partsOf(r.report).parts.map((text, i) => ({ id: `${r.id}/${i}`, text, images: 0, part: true })),
+      ]),
+    [rounds, t],
+  );
+  const marks = (): { id: string; node: HTMLElement }[] => {
+    const el = scrollRef.current;
+    if (!el) return [];
+    return rounds.flatMap((r) => {
+      const box = el.querySelector<HTMLElement>(`[data-rid="${CSS.escape(r.id)}"]`);
+      if (!box) return [];
+      const { level, parts } = partsOf(r.report);
+      const heads = parts.length ? [...box.querySelectorAll<HTMLElement>(`.answer h${level}`)] : [];
+      return [{ id: r.id, node: box.querySelector<HTMLElement>(".msg.user") ?? box }, ...heads.slice(0, parts.length).map((node, i) => ({ id: `${r.id}/${i}`, node }))];
+    });
+  };
+  const jump = (id: string) => {
+    const el = scrollRef.current;
+    const node = marks().find((m) => m.id === id)?.node;
+    if (!el || !node) return;
+    letGo();
+    const top = el.scrollTop + node.getBoundingClientRect().top - el.getBoundingClientRect().top - JUMP_MARGIN;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: Math.max(0, top), behavior: still ? "instant" : "smooth" });
+    if (!node.matches(".msg.user")) return;
+    node.classList.remove("msg-landed");
+    void node.offsetWidth;
+    node.classList.add("msg-landed");
+    window.setTimeout(() => node.classList.remove("msg-landed"), 1700);
+  };
+  const whereAmI = (): string | null => {
+    const el = scrollRef.current;
+    const all = marks();
+    if (!el || !all.length) return null;
+    const box = el.getBoundingClientRect();
+    const line = el.scrollHeight - el.scrollTop - el.clientHeight < 8 ? box.bottom - 40 : box.top + el.clientHeight / 3;
+    let at = all[0];
+    for (const m of all) if (m.node.getBoundingClientRect().top <= line) at = m;
+    return at.id;
+  };
+  actions.current = {
+    find: find.show,
+    step: (dir) => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const rel = (n: HTMLElement) => n.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      const all = marks();
+      const hit = dir < 0 ? all.filter((m) => rel(m.node) < JUMP_MARGIN - 6).pop() : all.find((m) => rel(m.node) > JUMP_MARGIN + 6);
+      if (hit) jump(hit.id);
+    },
+  };
+
   // The page's own box has the keyboard, as each of the others' has.
   useEffect(() => {
     if (shown) toComposer();
-  }, [shown]);
-  useEsc(running ? () => {} : onBack, shown);
+  }, [shown, sessionId]);
+  useEsc(onBack, shown);
 
-  function start(about: string, deep: number) {
-    if (!model || running || held) return;
-    const id = ++seq.current;
-    const round: Round = { id, topic: about, depth: deep, state: "running", phase: null, queries: [], sources: [], reasoning: "", report: "", error: "" };
-    // One that came to nothing gives its place to the one asked for instead.
-    setRounds((all) => (kb ? [round] : [...all.filter((r) => r.topic !== about || r.state === "done" || r.report), round]));
-    const signal = new DRSignal();
-    signalRef.current = signal;
-
-    // One stopped is a while in ending — a page still loading — and must leave
-    // the next one be.
-    const put = (change: Partial<Round> | ((r: Round) => Partial<Round>)) => {
-      if (signalRef.current !== signal || signal.cancelled) return;
-      setRounds((all) => all.map((r) => (r.id === id ? { ...r, ...(typeof change === "function" ? change(r) : change) } : r)));
-    };
-    const think = model.supportsThinking && !model.thinkSwitch ? false : undefined;
-    const common = { lang: agentLang(lang), think, thinkSwitch: model.thinkSwitch, nCtx: model.nCtx ?? undefined, signal, nothing: t(kb ? "kbReportNothing" : "drNothing") };
-    const callbacks = {
-      onPhase: (phase: DRPhase, round: number, of: number) => put({ phase: { phase, round, rounds: of } }),
-      onQuery: (q: string) => put((r) => ({ queries: [...r.queries, q] })),
-      onSources: (sources: DRSource[]) => put({ sources }),
-      onReasoning: (reasoning: string) => put({ reasoning }),
-      onReportToken: (report: string) => put({ report }),
-      onDone: (report: string, sources: DRSource[]) => put({ report, sources, state: "done", phase: null }),
-      onError: (error: string) => put({ error, state: "failed", phase: null }),
-    };
-    const run = kb
-      ? knowledgeReport(common satisfies KBReportOptions, callbacks)
-      : deepResearch({ ...common, topic: about, rounds: deep } satisfies DROptions, callbacks);
-    // Ended with nothing said of it.
-    void run.finally(() => put((r) => (r.state === "running" ? { state: "stopped", phase: null } : {})));
+  function send(words: string) {
+    const topic = words.trim();
+    if (!topic || !free || (kb && !canAsk)) return;
+    setResearchWords("");
+    const how: Next = kb ? "ask" : canAsk ? next : depth;
+    setNext("ask");
+    begin(how === "ask" ? { kind: "ask", topic } : { kind: "report", topic, depth: how });
   }
 
-  function stop() {
-    signalRef.current?.cancel();
-    setRounds((all) => all.map((r) => (r.state === "running" ? { ...r, state: "stopped", phase: null } : r)));
-  }
+  /** Why it cannot start now, and where to see to it. */
+  const waits: Held | null = running
+    ? null
+    : live
+      ? { text: t("busyResearch", { title: live.title }), go: () => void openResearch(live.sessionId) }
+      : (held ?? (model ? null : { text: t(kb && !canAsk ? "kbReportNeedModel" : "drNeedModel") }));
 
-  function send() {
-    const about = topic.trim();
-    if (!about || !model || running || held) return;
-    setTopic("");
-    start(about, depth);
-  }
-  const startRef = useRef(start);
-  startRef.current = start;
-  const again = useRef((r: Round) => startRef.current(r.topic, r.depth)).current;
-
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    // ↑ in an empty box brings the last topic back, as it does in a chat.
-    if (e.key === "ArrowUp" && !topic && last && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
-      e.preventDefault();
-      setTopic(last.topic);
-      return;
-    }
-    // Enter starts it, by the same key that sends a message.
-    if (e.key !== "Enter") return;
-    if (sendKey === "modEnter" ? !(e.metaKey || e.ctrlKey) : e.shiftKey) return;
-    e.preventDefault();
-    send();
+  const pickDepth = (d: Depth) => {
+    setDepth(d);
+    localSave(DEPTH_KEY, d);
   };
-
-  /** Why it cannot start now. */
-  const waits = held ?? (model ? null : t(kb ? "kbReportNeedModel" : "drNeedModel"));
+  const picker = kb ? (
+    <span className="dr-about">{t("kbOffline")}</span>
+  ) : canAsk ? (
+    <BarPicker<Next>
+      title={t("drNext")}
+      hint={t("drNextHint")}
+      icon={next === "ask" ? <Icon name="chat" size={14} /> : <Icon name="research" size={14} />}
+      options={[{ key: "ask", label: t("drAsk"), desc: t("drAskDesc") }, ...DEPTHS.map((d): BarOption<Next> => ({ key: d, label: t(DEPTH_NAME[d].more), desc: t(DEPTH_NAME[d].desc) }))]}
+      value={next}
+      onPick={setNext}
+      wide
+      disabled={running}
+    />
+  ) : (
+    <BarPicker<Depth>
+      title={t("drDepth")}
+      hint={t("drDepthHint")}
+      icon={<Icon name="research" size={14} />}
+      options={DEPTHS.map((d) => ({ key: d, label: t(DEPTH_NAME[d].name), desc: t(DEPTH_NAME[d].desc) }))}
+      value={running && last?.kind === "report" ? last.depth : depth}
+      onPick={pickDepth}
+      wide
+      disabled={running}
+    />
+  );
+  const holder =
+    kb ? t("kbAskPh")
+    : canAsk || running ? t(next === "ask" ? "drAskPh" : "drMorePh")
+    : t(sendKey === "modEnter" ? "drTopicPhMod" : "drTopicPh", { mod: MOD });
 
   return (
     <div className="main" style={shown ? undefined : { display: "none" }}>
+      {shown &&
+        headSlot &&
+        sessionId &&
+        createPortal(
+          <ConvOutline
+            key={sessionId}
+            title={title}
+            items={items}
+            whereAmI={whereAmI}
+            onPick={jump}
+            keysHint={IS_MAC ? "⌥↑ ⌥↓" : "Alt+↑ Alt+↓"}
+            tip={t("drOutlineTip")}
+            head={t("drOutlineHead")}
+          />,
+          headSlot,
+        )}
       <div className="chat-wrap">
+        <Exit>
+          {find.open && <FindBar key={find.key} query={find.q} onQuery={find.ask} index={find.at} count={find.n} counted={find.counted} onStep={find.step} onClose={find.close} />}
+        </Exit>
         <main className="chat is-thread" ref={scrollRef}>
           <div ref={innerRef}>
-            <BeforeCommit onBefore={noteFoot}>
+            <BeforeCommit onBefore={noteCommit}>
               {fresh ? (
                 <div className="empty is-empty">
                   <div className="empty-hero">
@@ -354,84 +306,112 @@ export function ResearchPage({
                   </div>
                 </div>
               ) : (
-                rounds.map((r) => <RoundView key={r.id} r={r} kb={kb} busy={running || !!waits} onAgain={again} />)
+                rounds.map((r) => (
+                  <ResearchRound
+                    key={r.id}
+                    r={r}
+                    live={live?.roundId === r.id ? live : null}
+                    reading={live?.roundId === r.id ? reading : null}
+                    free={free}
+                    onAgain={again}
+                    onFound={fromFound}
+                    notify={notify}
+                  />
+                ))
               )}
             </BeforeCommit>
           </div>
         </main>
-        <JumpBottom shown={showJump && !fresh} title={t("jumpLatest")} onClick={toEnd} />
+        <JumpBottom shown={showJump && !fresh && !opening} title={t("jumpLatest")} onClick={toEnd} />
       </div>
 
       <footer className="composer" ref={footRef}>
         <div className={`cm-above${fresh ? " float" : ""}`}>
           <div className="cm-above-in">
-            <Exit ms={260} collapse>{waits && !running ? <BusyNote dock text={waits} /> : null}</Exit>
+            <Exit ms={260} collapse>
+              {waits ? <BusyNote dock text={waits.text} go={waits.go ? t("busyGo") : undefined} onGo={waits.go} /> : null}
+            </Exit>
           </div>
         </div>
-        <div className={`input-row cbox${kb ? " dr-kb" : ""}`} onMouseDown={kb ? undefined : focusBoxText}>
-          {!kb && (
-            <textarea
-              ref={inputRef}
-              data-composer
-              placeholder={t(sendKey === "modEnter" ? "drTopicPhMod" : "drTopicPh", { mod: MOD })}
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              onKeyDown={onKeyDown}
-              rows={1}
-            />
-          )}
-          <div className="cbar">
-            {kb ? (
-              <span className="dr-about">{t("kbReportAbout")}</span>
-            ) : (
-              <BarPicker
-                title={t("drDepth")}
-                hint={t("drDepthHint")}
-                icon={<IconSearch size={14} />}
-                options={DEPTHS.map(([n, key]) => ({ key: String(n), label: t(key), desc: t("drDepthDesc", { n }) }))}
-                value={String(depth)}
-                onPick={(k) => setDepth(Number(k))}
-                disabled={running}
-              />
-            )}
-            <span className="cbar-gap" />
-            {running ? (
-              <button className="send-btn stop" onClick={stop} title={t("drStop")} aria-label={t("drStop")}>
-                <IconStop size={20} />
-              </button>
-            ) : kb ? (
-              <button className="is-btn dr-write" onClick={() => start("", 0)} disabled={!!waits}>
-                <Icon name="refresh" size={13} /> {t(rounds.length ? "kbReportRegen" : "kbReport")}
-              </button>
-            ) : (
-              <button className="send-btn" onClick={send} disabled={!topic.trim() || !!waits} title={t("drRun")} aria-label={t("drRun")}>
-                <IconSendUp size={20} />
-              </button>
-            )}
-          </div>
-        </div>
+        <Box holder={holder} sendKey={sendKey} before={last?.topic ?? ""} picker={picker} running={running} ready={free && (!kb || canAsk)} onSend={send} />
       </footer>
       {fresh && (
         <div className="fresh-below">
-          {!kb && (
-            <div className="suggestions">
-              {IDEAS.map((i) => (
-                <button
-                  key={i.text}
-                  className="suggestion"
-                  onClick={() => {
-                    setTopic(t(i.text));
-                    inputRef.current?.focus();
-                  }}
-                >
-                  <span className="suggestion-kind">{t(i.kind)}</span>
-                  <span className="suggestion-text">{t(i.text)}</span>
-                </button>
+          {kb
+            ? null
+            : (picks ?? (
+                <div className="suggestions">
+                  {IDEAS.map((i) => (
+                    <button
+                      key={i.text}
+                      className="suggestion"
+                      onClick={() => {
+                        setResearchWords(t(i.text));
+                        toComposer();
+                      }}
+                    >
+                      <span className="suggestion-kind">{t(i.kind)}</span>
+                      <span className="suggestion-text">{t(i.text)}</span>
+                    </button>
+                  ))}
+                </div>
               ))}
-            </div>
-          )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The message box: by itself, so that typing draws nothing but it. */
+function Box({ holder, sendKey, before, picker, running, ready, onSend }: {
+  holder: string;
+  sendKey: "enter" | "modEnter";
+  /** What was asked last: ↑ in an empty box brings it back. */
+  before: string;
+  picker: ReactNode;
+  running: boolean;
+  /** It can be sent now. */
+  ready: boolean;
+  onSend: (words: string) => void;
+}) {
+  const { t } = useI18n();
+  const words = useResearch((s) => s.words);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const row = el?.parentElement;
+    if (!el || !row) return;
+    return watchContentHeight(el, row, 200);
+  }, [words]);
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (imeEnter(e)) return;
+    if (e.key === "ArrowUp" && !words && before && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      setResearchWords(before);
+      return;
+    }
+    // By the same key that sends a message.
+    if (e.key !== "Enter") return;
+    if (sendKey === "modEnter" ? !(e.metaKey || e.ctrlKey) : e.shiftKey) return;
+    e.preventDefault();
+    if (ready) onSend(words);
+  };
+  return (
+    <div className="input-row cbox" onMouseDown={focusBoxText}>
+      <textarea ref={ref} data-composer placeholder={holder} value={words} onChange={(e) => setResearchWords(e.target.value)} onKeyDown={onKeyDown} rows={1} />
+      <div className="cbar">
+        {picker}
+        <span className="cbar-gap" />
+        {running ? (
+          <button className="send-btn stop" onClick={stopResearch} title={t("drStop")} aria-label={t("drStop")}>
+            <IconStop size={20} />
+          </button>
+        ) : (
+          <button className="send-btn" onClick={() => onSend(words)} disabled={!words.trim() || !ready} title={t("drRun")} aria-label={t("drRun")}>
+            <IconSendUp size={20} />
+          </button>
+        )}
+      </div>
     </div>
   );
 }

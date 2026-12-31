@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "../lib/modKey";
+import { useResearch } from "../lib/researchStore";
 import { answers, dialogOpen, toComposer, escTaken } from "../lib/focus";
 import { createPortal, flushSync } from "react-dom";
 import { RECENCY_LABEL, recencyGroups } from "../lib/recency";
@@ -895,6 +896,7 @@ export function CodeMode({
   engineHeld = null,
   onActivity,
   onGoChat,
+  onGoResearch,
   onNotify,
   page,
   paged = false,
@@ -961,14 +963,16 @@ export function CodeMode({
   /** What the command palette does here: "New" is a new Code session; and
    *  where chat's "view" takes you — the session at work. */
   actionsRef?: React.MutableRefObject<CodeActions | null>;
-  /** The model is at work elsewhere — a chat reply ("chat"), a model being
-   *  loaded ("load"): a session can be read, not sent to. */
-  engineHeld?: "chat" | "load" | null;
+  /** The model is at work elsewhere — a chat reply ("chat"), a report
+   *  ("research"), a model being loaded ("load"): a session can be read, not
+   *  sent to. */
+  engineHeld?: "chat" | "research" | "load" | null;
   /** Where Code stands, for the app: the session at work (the rest of the
    *  app waits on it), and the mark the Code tab shows while you are away. */
   onActivity?: (a: CodeActivity) => void;
   /** To the chat whose reply holds the engine. */
   onGoChat?: () => void;
+  onGoResearch?: () => void;
   /** A turn ended, or waits on you: for a notification when Chaty is not in
    *  front — the session, its title and what to say. */
   onNotify?: (sid: string, title: string, body: string) => void;
@@ -1043,6 +1047,7 @@ export function CodeMode({
   const queueHeldRef = useRef<string | null>(null);
   const activeRef = useRef(front);
   activeRef.current = front;
+  const researchTitle = useResearch((s) => s.live?.title ?? "");
   const engineHeldRef = useRef(engineHeld);
   engineHeldRef.current = engineHeld;
   // Each session's permission mode, its own and kept across restarts; a
@@ -2929,6 +2934,8 @@ export function CodeMode({
       ? { text: t(waiting ? "busyCodeWaiting" : "busyCode", { title: runTitle || t("cmUntitled") }), go: () => void openSession(runSid) }
       : engineHeld === "chat"
         ? { text: t("busyChat"), go: () => onGoChat?.() }
+        : engineHeld === "research"
+        ? { text: t("busyResearch", { title: researchTitle }), go: () => onGoResearch?.() }
         : engineHeld === "load"
           ? { text: t("busyLoad"), go: () => {} }
           : null;

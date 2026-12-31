@@ -131,7 +131,7 @@ It runs in a helper process of its own, `chaty-audio` — Metal on a Mac, Vulkan
 Drop in PDFs, Word files, slides, spreadsheets, Markdown or code. Chaty indexes them on your machine, retrieves by meaning and by keyword, and cites the passage behind each claim — or says plainly when your documents don't cover the question.
 
 - **Scans, read page by page** by a vision model; charts inside documents can be described so they're searchable too.
-- **Deep Research** — several rounds of web search and reasoning, written up as a report that cites only what it used; export to PDF or Markdown.
+- **Deep Research** — the topic taken apart into questions, searched in several rounds and written up as a report that cites only what it used. Every report is kept, can be asked about, and exports to PDF or Markdown.
 - **A two-host podcast** from a knowledge base, saved as WAV.
 
 ## Voice

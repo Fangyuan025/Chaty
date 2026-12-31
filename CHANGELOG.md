@@ -39,10 +39,8 @@
   words showing past their edges. The arrow in the top row, or Esc, goes back to
   the conversation, to the line it was read to.
 - **Deep Research begins as a conversation does**, with the box in the middle of
-  the page and what to begin with below it. What it searches for is listed as it
-  goes, the report comes in as a reply does, and a source is shown over its
-  number. Ask for another topic in the same box and its report goes below. It
-  is in ⌘K as well.
+  the page and what to begin with below it, and its report comes in as a reply
+  does. It is under "New chat" in the sidebar, and in ⌘K.
 - **The page you design has the whole height of the window.** Its code is beside
   it with the message box at the foot of the code, the elements you picked in
   it, and the versions are in a column of their own. Code, Changes and Console
@@ -54,6 +52,44 @@
   behind them.
 - **Nothing acts behind them.** Searching in the conversation, stepping through
   your questions, and Enter and Esc for what Code asks went to what was covered.
+
+### Deep Research, made anew
+
+- **Every report is kept.** The sidebar of Deep Research has its own sessions,
+  to search, pin, rename and delete as conversations are, each with its reports,
+  what was searched for them, their sources and what you typed and did not send.
+  Reports were gone when Chaty was closed.
+- **Ask about a report when it is written.** The answer comes from what was read
+  for it, with its sources, and from one more search where that does not say.
+  Ask for it shorter, as a table or in another language, and all of it is.
+  Or have another report written in the same session: it goes on from the one
+  above and does not look up again what is known.
+- **It searches as a person does.** The topic is taken apart into questions, and
+  each has short searches of its own. What is found missing after a round is
+  shown to you above the searches made for it. It was put into the search engine
+  as it was written, whole sentences of it, and found little.
+- **It looks further, and wastes less.** A page that will not open gives its
+  place to the next result, sites that let no program in are not asked again,
+  and pages are read while the next search is made. The model is given the
+  passages that answer the questions, where it had the beginning of each page,
+  and a page about something near the topic comes after those that are about it.
+- **You say when it is enough.** "Write now" ends the searching and writes from
+  what has been read. A report you stop keeps what it found, and can be written
+  from it later without searching again.
+- **It goes on without you.** Go to a conversation, to Code or to another
+  report: the sidebar shows how it stands, and a notification says when it is
+  done.
+- **The report on your knowledge base is one of its sessions**, and you can go on
+  asking about the files, with nothing searched on the web. Asked for again with
+  the same files, the report you have opens.
+- **Finding your way in a long one.** The title in the top row opens the parts of
+  every report, ⌥↑ and ⌥↓ (Alt on Windows and Linux) step through them, and ⌘F
+  (Ctrl+F) searches in them.
+- **A report saves as a PDF at once**, laid out as it is on the page with its
+  sources at the end, where it opened in the browser to be printed.
+- **The number of a source opens its page**, in reports and in chat. Pointed at,
+  it says which site it is as well, and it keeps to the line of the word it
+  follows, where it could stand alone at the start of the next.
 
 ### Asked where you are looking
 
@@ -90,6 +126,9 @@
   Monokai and Nord palettes are where they were, in Settings → Appearance.
 - **Links in replies and reports are one colour**, and one that can be read by
   day too: the light blue of the dark theme was also used on white.
+- **A line break in a table's cell is one.** Models write it as a tag, and the
+  tag was shown. Raised and lowered figures, keys and marked words are drawn as
+  well.
 - **Below a reply there is less to look past**: its speed and length moved into
   the box, in a quieter grey.
 

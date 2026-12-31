@@ -47,8 +47,16 @@ fn build_client() -> Result<reqwest::Client, String> {
 
 /// Just the result list (titles/urls/snippets).
 #[tauri::command]
-pub async fn web_search(query: String) -> Result<Vec<SearchResult>, String> {
+pub async fn web_search(query: String, patient: Option<bool>) -> Result<Vec<SearchResult>, String> {
     let client = build_client()?;
+    let found = ddg_search(&client, &query).await?;
+    if !found.is_empty() || !patient.unwrap_or(false) {
+        return Ok(found);
+    }
+    // Deep Research can wait: with the best source sitting out, "nothing" is
+    // what the others had, and one search too few is a hole in the report.
+    let Some(until) = sitting_out(DDG) else { return Ok(found) };
+    tokio::time::sleep_until((until + Duration::from_millis(500)).into()).await;
     ddg_search(&client, &query).await
 }
 
@@ -98,11 +106,53 @@ pub async fn web_research(query: String) -> Result<WebResearch, String> {
 /// (it now 429s hard); Wikipedia + Instant-Answer are the never-blocked
 /// last resorts. The circuit breaker skips whichever ones are currently
 /// blocked so a single search never re-hits a dead source.
-const PROVIDERS: &[&str] = &["ddg-html", "ddg-lite", "bing", "brave", "wikipedia", "ddg-ia"];
+const PROVIDERS: &[&str] = &["ddg-html", "ddg-lite", "bing", "bing-news", "brave", "wikipedia", "ddg-ia"];
 
-/// Cooldown after a hard block (429 / 202 anomaly / 403 / timeout) — long
-/// enough that the agent stops hammering a source that just rejected it.
+/// DuckDuckGo's two pages are one source that counts what it is asked: a few
+/// searches in as many seconds, and it answers the next with a check for a
+/// person (HTTP 202) and goes on so for most of a minute. Deep Research asks
+/// four at a time. The others that were left then had Wikipedia's articles on
+/// neighbouring words, and Bing's, for a program, on nothing asked. Asked in
+/// turn at this distance it went on answering.
+const DDG: &str = "ddg-html";
+const DDG_SPACING: Duration = Duration::from_millis(4500);
+
+/// Wait for one's turn with DuckDuckGo, in the order asked.
+async fn ddg_turn() {
+    static LAST: std::sync::LazyLock<tokio::sync::Mutex<Option<tokio::time::Instant>>> =
+        std::sync::LazyLock::new(Default::default);
+    let mut last = LAST.lock().await;
+    if let Some(at) = *last {
+        tokio::time::sleep_until(at + DDG_SPACING).await;
+    }
+    *last = Some(tokio::time::Instant::now());
+}
+
+/// Until when a source sits out, if it does.
+fn sitting_out(name: &str) -> Option<std::time::Instant> {
+    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    st.cooldown.get(name).copied().filter(|until| *until > std::time::Instant::now())
+}
+
+/// Have a source sit out. The two DuckDuckGo pages do so together: what one
+/// was refused, the other is too, and asking it only made the wait longer.
+fn sit_out(name: &'static str, how_long: Duration) {
+    let until = std::time::Instant::now() + how_long;
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    st.cooldown.insert(name, until);
+    if name.starts_with("ddg-") && name != "ddg-ia" {
+        st.cooldown.insert("ddg-html", until);
+        st.cooldown.insert("ddg-lite", until);
+    }
+}
+
+/// Cooldown after a hard block (429 / 403 / timeout) — long enough that the
+/// agent stops hammering a source that just rejected it.
 const HARD_COOLDOWN: Duration = Duration::from_secs(90);
+/// …and after DuckDuckGo's 202, which it goes on giving for about this long.
+const CHECK_COOLDOWN: Duration = Duration::from_secs(45);
+/// What a source asking whether one is a person comes back as.
+const ASKED_FOR_A_PERSON: &str = "asked for a person";
 /// Cooldown after a 200 that yielded no usable results (softer — could be a
 /// transient consent page or a genuinely empty query).
 const SOFT_COOLDOWN: Duration = Duration::from_secs(25);
@@ -218,18 +268,15 @@ fn relevance(chunks: &[String], r: &SearchResult) -> f32 {
     let (mut got, mut total) = (0f32, 0f32);
     for chunk in chunks {
         let chars: Vec<char> = chunk.chars().collect();
+        total += weight(chunk);
         if chars.first().is_some_and(|&c| is_cjk(c)) {
             let pairs: Vec<String> = chars.windows(2).map(|p| p.iter().collect()).collect();
             let hit = pairs.iter().filter(|p| text.contains(p.as_str())).count();
             if hit * 3 >= pairs.len() * 2 {
                 got += chars.len() as f32 * hit as f32 / pairs.len() as f32;
             }
-            total += chars.len() as f32;
-        } else {
-            total += 2.0;
-            if text.contains(chunk.as_str()) {
-                got += 2.0;
-            }
+        } else if text.contains(chunk.as_str()) {
+            got += weight(chunk);
         }
     }
     if total == 0.0 {
@@ -246,15 +293,32 @@ fn relevance(chunks: &[String], r: &SearchResult) -> f32 {
 /// serves car dealers or dictionary entries for a Chinese query outright. Such
 /// a set looks like a successful search, so the chain used to stop at it and
 /// the model cited it. A query with no topic words is not judged.
-fn on_topic(query: &str, results: Vec<SearchResult>) -> Vec<SearchResult> {
+///
+/// `strict` for the sources that answer so: one common word out of many is
+/// not the topic. "home NAS power consumption" got the pages of Google Home,
+/// The Home Depot and a clothes shop, each a quarter of it by "home".
+fn on_topic(query: &str, results: Vec<SearchResult>, strict: bool) -> Vec<SearchResult> {
     let chunks = query_chunks(query);
     if chunks.is_empty() {
         return results;
     }
+    let total: f32 = chunks.iter().map(|c| weight(c)).sum();
+    // Two English words, or a Chinese name of four characters.
+    let least = if strict { (4.0f32).min(total / 2.0) / total } else { 0.0 };
     results
         .into_iter()
-        .filter(|r| relevance(&chunks, r) >= MIN_RELEVANCE)
+        .filter(|r| relevance(&chunks, r) >= MIN_RELEVANCE.max(least))
         .collect()
+}
+
+/// What a piece of the topic counts for: a Chinese run by its length, an
+/// English word as a Chinese one of two characters.
+fn weight(chunk: &str) -> f32 {
+    if chunk.chars().next().is_some_and(is_cjk) {
+        chunk.chars().count() as f32
+    } else {
+        2.0
+    }
 }
 
 /// Dispatch by provider name so the chain can be data-driven (cooldown-aware).
@@ -267,6 +331,7 @@ async fn run_provider(
         "ddg-html" => ddg_endpoint(client, "https://html.duckduckgo.com/html/", query, parse_ddg).await,
         "ddg-lite" => ddg_endpoint(client, "https://lite.duckduckgo.com/lite/", query, parse_lite).await,
         "bing" => bing_search(client, query).await,
+        "bing-news" => bing_news(client, query).await,
         "brave" => brave_search(client, query).await,
         "wikipedia" => wikipedia_search(client, query).await,
         "ddg-ia" => ddg_instant_answer(client, query).await,
@@ -300,18 +365,14 @@ async fn ddg_search(client: &reqwest::Client, query: &str) -> Result<Vec<SearchR
 
     for &name in PROVIDERS {
         // Skip a source that's still cooling down from a recent block.
-        let cooling = {
-            let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            st.cooldown.get(name).is_some_and(|until| *until > now)
-        };
-        if cooling {
+        if sitting_out(name).is_some() {
             continue;
         }
         match run_provider(name, client, query).await {
             Ok(r) => {
                 let found = sanitize(r);
                 let answered = !found.is_empty();
-                let r = on_topic(query, found);
+                let r = on_topic(query, found, !name.starts_with("ddg-") && name != "brave");
                 if !r.is_empty() {
                     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
                     st.cache.retain(|(k, _, _)| *k != key);
@@ -325,15 +386,11 @@ async fn ddg_search(client: &reqwest::Client, query: &str) -> Result<Vec<SearchR
                 // has nothing on this query — try the next one, no cooldown.
                 if !answered {
                     // 200 but nothing usable — brief cooldown, try the next source.
-                    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    st.cooldown.insert(name, std::time::Instant::now() + SOFT_COOLDOWN);
+                    sit_out(name, SOFT_COOLDOWN);
                 }
             }
-            Err(_) => {
-                // Hard failure (block / timeout) — sit this source out for a while.
-                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-                st.cooldown.insert(name, std::time::Instant::now() + HARD_COOLDOWN);
-            }
+            // Hard failure (block / timeout) — sit this source out for a while.
+            Err(e) => sit_out(name, if e == ASKED_FOR_A_PERSON { CHECK_COOLDOWN } else { HARD_COOLDOWN }),
         }
     }
 
@@ -486,9 +543,66 @@ fn decode_bing_url(href: &str) -> String {
     String::new()
 }
 
+/// Bing's news feed (RSS, made to be read by programs): where its pages give a
+/// program results on something else, the feed is on what was asked.
+async fn bing_news(client: &reqwest::Client, query: &str) -> Result<Vec<SearchResult>, String> {
+    let enc = utf8_percent_encode(query, NON_ALPHANUMERIC);
+    let resp = client
+        .get(format!("https://www.bing.com/news/search?q={enc}&format=rss"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(trf!("必应搜索返回 HTTP {}", "Bing HTTP {}", resp.status()));
+    }
+    Ok(parse_news(&resp.text().await.map_err(|e| e.to_string())?))
+}
+
+fn parse_news(xml: &str) -> Vec<SearchResult> {
+    let of = |item: &str, tag: &str| -> String {
+        let text = item
+            .split_once(&format!("<{tag}>"))
+            .and_then(|(_, rest)| rest.split_once(&format!("</{tag}>")))
+            .map(|(t, _)| t)
+            .unwrap_or_default();
+        Html::parse_fragment(text).root_element().text().collect::<String>()
+    };
+    xml.split("<item>")
+        .skip(1)
+        .filter_map(|item| {
+            // The article's own address is a parameter of the feed's.
+            let link = of(item, "link");
+            let own = reqwest::Url::parse(&link)
+                .ok()?
+                .query_pairs()
+                .find(|(k, _)| k == "url")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or(link);
+            let snippet = strip_tags(&of(item, "description"));
+            Some(SearchResult { title: of(item, "title").trim().to_string(), url: own, snippet })
+        })
+        .collect()
+}
+
 /// Wikipedia full-text search (official API, no key, never blocked). Used as a
-/// grounding fallback; picks the language edition by script (CJK → zh).
+/// grounding fallback; picks the language edition by script (CJK → zh). It
+/// wants every word there: asked in a sentence it had nothing, so a query it
+/// has no article for is asked once more by its longest pieces.
 async fn wikipedia_search(client: &reqwest::Client, query: &str) -> Result<Vec<SearchResult>, String> {
+    let found = wikipedia_once(client, query).await?;
+    if !found.is_empty() {
+        return Ok(found);
+    }
+    let mut pieces = query_chunks(query);
+    if pieces.len() < 3 {
+        return Ok(found);
+    }
+    pieces.sort_by_key(|c| std::cmp::Reverse(c.chars().count()));
+    pieces.truncate(2);
+    wikipedia_once(client, &pieces.join(" ")).await
+}
+
+async fn wikipedia_once(client: &reqwest::Client, query: &str) -> Result<Vec<SearchResult>, String> {
     let cjk = query.chars().any(|c| matches!(c as u32, 0x3400..=0x9fff | 0xf900..=0xfaff));
     let lang = if cjk { "zh" } else { "en" };
     let enc = utf8_percent_encode(query, NON_ALPHANUMERIC);
@@ -598,6 +712,7 @@ async fn ddg_endpoint(
     parser: fn(&str) -> Vec<SearchResult>,
 ) -> Result<Vec<SearchResult>, String> {
     let body = format!("q={}&kl=wt-wt", utf8_percent_encode(query, NON_ALPHANUMERIC));
+    ddg_turn().await;
     let resp = client
         .post(endpoint)
         .header(reqwest::header::REFERER, endpoint)
@@ -606,6 +721,10 @@ async fn ddg_endpoint(
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    // A success by its number, and a page with a puzzle on it.
+    if resp.status() == reqwest::StatusCode::ACCEPTED {
+        return Err(ASKED_FOR_A_PERSON.into());
+    }
     if !resp.status().is_success() {
         return Err(trf!("服务器返回 HTTP {}", "HTTP {}", resp.status()));
     }
@@ -684,7 +803,7 @@ fn parse_lite(html: &str) -> Vec<SearchResult> {
 }
 
 async fn fetch_page(client: &reqwest::Client, url: &str, title: &str) -> Option<PageContent> {
-    let resp = client.get(url).send().await.ok()?;
+    let resp = client.get(url).header(reqwest::header::ACCEPT_ENCODING, "gzip").send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -945,6 +1064,7 @@ mod tests {
                 res("黑棘星种子 - 星际拓荒wiki", ""),
                 res("Toyota Motor Italia - Auto per privati e professionisti", "Scopri la gamma Toyota."),
             ],
+            true,
         );
         let titles: Vec<&str> = kept.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(titles, vec!["黑棘星 - 萌娘百科 万物皆可萌的百科全书", "黑棘星种子 - 星际拓荒wiki"]);
@@ -956,12 +1076,13 @@ mod tests {
                 res("Asynchronous Programming in Rust", "The async book explains futures and await."),
                 res("VINDICATE Definition & Meaning - Merriam-Webster", "The meaning of VINDICATE is to free from blame."),
             ],
+            true,
         );
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].title, "Asynchronous Programming in Rust");
 
         // No topic words → nothing to judge by, nothing dropped.
-        assert_eq!(on_topic("什么是", vec![res("任意", "")]).len(), 1);
+        assert_eq!(on_topic("什么是", vec![res("任意", "")], true).len(), 1);
     }
 
     // Issue #14, again on v2.1.9: "games like Outer Wilds" came back with six
@@ -984,10 +1105,51 @@ mod tests {
                 res("有没有类似于outer wilds(宇宙拓荒)这类内容深邃的开放世界探索游戏？", "推荐几款和星际拓荒类似的解谜探索游戏。"),
                 res("独立游戏推荐：星际拓荒（Outer Wilds）", ""),
             ],
+            true,
         );
         let titles: Vec<&str> = kept.iter().map(|r| r.title.as_str()).collect();
         assert!(titles.iter().all(|t| !t.contains("星际争霸")), "StarCraft let through: {titles:?}");
         assert_eq!(titles.len(), 3, "every Outer Wilds page stays: {titles:?}");
+    }
+
+    // What Bing gave a program for "home NAS power consumption", each through
+    // on the one word "home"; and what it was asked for.
+    #[test]
+    fn one_common_word_is_not_the_topic() {
+        let q = "home NAS power consumption";
+        let raw = || {
+            vec![
+                res("A Smarter Home App, Built Around You | Google Home", ""),
+                res("The Home Depot", "Shop online for all your home improvement needs"),
+                res("NAS idle power draw, measured", "What a four-bay NAS uses in a year"),
+            ]
+        };
+        let titles = |v: Vec<SearchResult>| v.into_iter().map(|r| r.title).collect::<Vec<_>>();
+        assert_eq!(titles(on_topic(q, raw(), true)), ["NAS idle power draw, measured"]);
+        assert_eq!(on_topic(q, raw(), false).len(), 3, "a source that answers what it is asked is taken at its word");
+        // One Chinese name is a topic; so is a two-word question's one word.
+        assert_eq!(on_topic("固态电池的最新进展与量产时间表", vec![res("固态电池_百度百科", "")], true).len(), 1);
+        assert_eq!(on_topic("toronto weather", vec![res("Toronto, Ontario 7 day forecast", "")], true).len(), 1);
+    }
+
+    #[test]
+    fn a_news_item_is_its_article_not_the_feeds_link() {
+        let xml = r#"<rss><channel><title>Bing: q</title><link>http://www.bing.com/</link><item><title>固态电池 &amp; 量产</title><link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;aid=&amp;url=https%3a%2f%2fnews.qq.com%2frain%2fa%2f1%3fx%3d2&amp;c=7&amp;mkt=en-ca</link><description>先量产 <b>半固态</b></description></item><item><title>plain</title><link>https://a.example/b</link></item></channel></rss>"#;
+        let r = parse_news(xml);
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].title.as_str(), r[0].url.as_str()), ("固态电池 & 量产", "https://news.qq.com/rain/a/1?x=2"));
+        assert_eq!(r[0].snippet, "先量产 半固态");
+        assert_eq!(r[1].url, "https://a.example/b");
+    }
+
+    // The two DuckDuckGo pages are one source: refused by one, the other is
+    // left alone too, and Bing is not.
+    #[test]
+    fn what_one_page_of_a_source_refused_the_other_is_not_asked() {
+        sit_out("ddg-html", Duration::from_secs(5));
+        assert!(sitting_out("ddg-html").is_some() && sitting_out("ddg-lite").is_some());
+        assert!(sitting_out("ddg-ia").is_none() && sitting_out("bing-news").is_none());
+        STATE.lock().unwrap_or_else(|e| e.into_inner()).cooldown.clear();
     }
 
     // Live, issue #14: cargo test --lib search::tests::real_off_topic -- --ignored --nocapture
@@ -999,7 +1161,7 @@ mod tests {
         let q = "星际拓荒中的黑棘星到底有什么恐怖的存在";
         match rt.block_on(bing_search(&client, q)) {
             Ok(raw) => {
-                let kept = on_topic(q, sanitize(raw.clone()));
+                let kept = on_topic(q, sanitize(raw.clone()), true);
                 println!("bing: {} raw, {} on topic", raw.len(), kept.len());
                 for x in raw.iter().take(5) {
                     println!("  raw  {}", x.title);
@@ -1043,7 +1205,7 @@ mod tests {
                 continue;
             };
             let chunks = query_chunks(q);
-            println!("«{q}» {name}: {} raw → {} kept   chunks {chunks:?}", raw.len(), on_topic(q, raw.clone()).len());
+            println!("«{q}» {name}: {} raw → {} kept   chunks {chunks:?}", raw.len(), on_topic(q, raw.clone(), true).len());
             for r in &raw {
                 let s = relevance(&chunks, r);
                 println!("   {} {s:.2} {}", if s >= MIN_RELEVANCE { "keep" } else { "DROP" }, r.title);

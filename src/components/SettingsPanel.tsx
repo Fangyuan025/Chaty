@@ -1,5 +1,6 @@
 import { cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IS_MAC, MOD } from "../lib/modKey";
+import { clearResearch } from "../lib/researchStore";
 import { imeEnter } from "../lib/ime";
 import { createPortal } from "react-dom";
 import { LANGS, agentLang, pick, useI18n } from "../lib/i18n";
@@ -176,6 +177,7 @@ interface StatsView {
   code: number;
   images: number;
   music: number;
+  research: number;
   db: number;
   models: number;
   modelBytes: number;
@@ -623,6 +625,7 @@ export function SettingsPanel({
           code: ds.codeSessions,
           images: ds.images ?? 0,
           music: ds.music ?? 0,
+          research: ds.research ?? 0,
           db: ds.dbBytes,
           models: models.length,
           // sizeMb is mebibytes (bytes / 1024²) — scaling it by 1e6 quietly
@@ -2609,6 +2612,10 @@ export function SettingsPanel({
                   <span className="stat-label">{t("statCodeSessions")}</span>
                 </div>
                 <div className="stat-tile">
+                  <span className="stat-num">{stats ? stats.research : "–"}</span>
+                  <span className="stat-label">{t("statResearch")}</span>
+                </div>
+                <div className="stat-tile">
                   <span className="stat-num">{stats ? stats.images : "–"}</span>
                   <span className="stat-label">{t("statImages")}</span>
                 </div>
@@ -2693,6 +2700,27 @@ export function SettingsPanel({
                   }}
                 >
                   {t("clearAllChats")}
+                </button>
+              </SetRow>
+              <SetRow label={t("drClearHistory")} hint={t("drClearHistoryHint")}>
+                <button
+                  type="button"
+                  className="data-btn danger"
+                  onClick={async () => {
+                    if (
+                      !(await confirm({
+                        message: t("drClearHistoryConfirm"),
+                        title: t("drClearHistory"),
+                        confirmLabel: t("drClearHistory"),
+                        danger: true,
+                      }))
+                    ) {
+                      return;
+                    }
+                    clearResearch().then(refreshStats).catch(console.error);
+                  }}
+                >
+                  {t("drClearHistory")}
                 </button>
               </SetRow>
               <SetRow label={t("imgClearHistory")} hint={t("imgClearHistoryHint")}>

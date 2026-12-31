@@ -64,8 +64,40 @@ pub async fn page_text(resp: reqwest::Response) -> Result<String, String> {
         .and_then(|v| v.to_str().ok())
         .and_then(crate::textenc::charset_param)
         .map(str::to_string);
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = body(resp).await?;
     Ok(crate::textenc::decode_page(&bytes, header.as_deref()))
+}
+
+/// The most a page may unpack to: text is well under it, and a few kilobytes
+/// can be made to unpack to anything.
+const UNPACKED_MAX: u64 = 40 << 20;
+
+/// A response's bytes, unpacked where they came packed. The client here does
+/// not do it (its `gzip` feature would be on for every download too, which
+/// are measured and gone on with by their packed length); some sites pack a
+/// page whether that was asked for or not, and one read as noise.
+pub async fn body(resp: reqwest::Response) -> Result<Vec<u8>, String> {
+    let packed = resp
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "gzip" | "x-gzip"));
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if !packed {
+        return Ok(bytes.to_vec());
+    }
+    unpacked(&bytes, UNPACKED_MAX).map_err(|e| e.to_string())
+}
+
+fn unpacked(bytes: &[u8], max: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::with_capacity(bytes.len() * 4);
+    let read = flate2::read::MultiGzDecoder::new(bytes).take(max).read_to_end(&mut out);
+    // One cut short is as good as it goes, like a page that is.
+    match read {
+        Err(e) if out.is_empty() => Err(e),
+        _ => Ok(out),
+    }
 }
 
 /// Bring `url` to `dest`, telling `progress` (bytes so far, total when the
@@ -94,3 +126,21 @@ pub async fn download_to(
     })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_packed_page_is_unpacked_up_to_a_limit() {
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all("固态电池 ".repeat(1000).as_bytes()).unwrap();
+        let packed = z.finish().unwrap();
+        assert_eq!(unpacked(&packed, 1 << 20).unwrap().len(), "固态电池 ".len() * 1000);
+        assert_eq!(unpacked(&packed, 100).unwrap().len(), 100);
+        let cut = unpacked(&packed[..packed.len() - 10], 1 << 20).unwrap();
+        assert!(cut.starts_with("固态电池".as_bytes()));
+        assert!(unpacked(b"<html>not packed</html>", 100).is_err());
+    }
+}

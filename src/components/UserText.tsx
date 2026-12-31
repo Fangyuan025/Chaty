@@ -23,13 +23,14 @@ export function UserText({ content, expandLabel, collapseLabel }: { content: str
   );
 }
 
-/** Hover copy button on user messages (mirrors the edit pencil). */
-export function UserCopy({ content, title }: { content: string | (() => string); title: string }) {
+/** Hover copy button on user messages (mirrors the edit pencil); with a
+ *  `label`, a button among others. */
+export function UserCopy({ content, title, label }: { content: string | (() => string); title: string; label?: string }) {
   const [ok, setOk] = useState(false);
   return (
     <button
-      className="user-edit user-copy"
-      title={title}
+      className={label ? "is-btn" : "user-edit user-copy"}
+      title={label ? undefined : title}
       onClick={() =>
         void copyToClipboard(typeof content === "string" ? content : content()).then(() => {
           setOk(true);
@@ -47,7 +48,7 @@ export function UserCopy({ content, title }: { content: string | (() => string);
           <path d="M5 15V5a2 2 0 0 1 2-2h8" strokeLinecap="round" />
         </svg>
       )}
+      {label && ` ${label}`}
     </button>
   );
 }
-

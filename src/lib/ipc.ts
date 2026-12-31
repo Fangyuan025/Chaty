@@ -1993,6 +1993,8 @@ export interface DataStats {
   images?: number;
   /** Pieces made in the music studio. */
   music?: number;
+  /** Sessions of Deep Research. */
+  research?: number;
   dbBytes: number;
 }
 /** Aggregate counters for the Settings → Data statistics panel. */
@@ -2109,8 +2111,80 @@ export interface SearchResult {
   snippet: string;
 }
 
-export async function webSearch(query: string): Promise<SearchResult[]> {
-  return await invoke<SearchResult[]>("web_search", { query });
+/** `patient`: the answer can wait, so where a search engine has had enough of
+ *  us for now, wait until it has not. */
+export async function webSearch(query: string, patient?: boolean): Promise<SearchResult[]> {
+  return await invoke<SearchResult[]>("web_search", { query, patient });
+}
+
+// ---------- Deep Research's sessions ----------
+
+export interface ResearchSession {
+  id: string;
+  title: string;
+  /** `kb`: a report on the knowledge base, which the web has no part in. */
+  kind: "web" | "kb";
+  createdAt: number;
+  updatedAt: number;
+  pinned: boolean;
+}
+
+/** One thing asked in a session and what came of it; `data` is the page's
+ *  own (see researchStore). */
+export interface ResearchRoundRow {
+  id: string;
+  sessionId: string;
+  topic: string;
+  report: string;
+  data: string;
+  createdAt: number;
+}
+
+export interface ResearchSessionData {
+  session: ResearchSession;
+  draft: string;
+  rounds: ResearchRoundRow[];
+}
+
+/** A session that is there keeps its name. */
+export async function researchSessionSave(id: string, title: string, kind: "web" | "kb"): Promise<void> {
+  await invoke("research_session_save", { id, title, kind });
+}
+export async function researchSessionList(): Promise<ResearchSession[]> {
+  return (await invoke<ResearchSession[]>("research_session_list")) ?? [];
+}
+export async function researchSessionGet(id: string): Promise<ResearchSessionData | null> {
+  return await invoke<ResearchSessionData | null>("research_session_get", { id });
+}
+export async function researchSessionDraft(id: string, draft: string): Promise<void> {
+  await invoke("research_session_draft", { id, draft });
+}
+export async function researchSessionRename(id: string, title: string): Promise<void> {
+  await invoke("research_session_rename", { id, title });
+}
+export async function researchSessionSetPinned(id: string, pinned: boolean): Promise<void> {
+  await invoke("research_session_set_pinned", { id, pinned });
+}
+export async function researchSessionDelete(id: string): Promise<void> {
+  await invoke("research_session_delete", { id });
+}
+/** Sessions by what was asked and written in them. */
+export async function researchSessionSearch(query: string): Promise<string[]> {
+  return (await invoke<string[]>("research_session_search", { query })) ?? [];
+}
+/** Without `material`, what is kept of it stays. False: the session is gone. */
+export async function researchRoundSave(round: ResearchRoundRow, material?: string): Promise<boolean> {
+  return await invoke<boolean>("research_round_save", { round, material });
+}
+export async function researchRoundDelete(id: string): Promise<void> {
+  await invoke("research_round_delete", { id });
+}
+/** What each round was written from, oldest first. */
+export async function researchMaterial(sessionId: string): Promise<{ id: string; material: string }[]> {
+  return (await invoke<{ id: string; material: string }[]>("research_material", { sessionId })) ?? [];
+}
+export async function researchHistoryClear(): Promise<void> {
+  await invoke("research_history_clear");
 }
 
 export interface PageContent {
@@ -2558,7 +2632,7 @@ export async function conversationDocSet(id: string, data: string): Promise<void
 
 /** What a system notification opens when clicked ("" id for the store). */
 export interface NotifyTarget {
-  kind: "chat" | "code" | "image" | "music" | "store";
+  kind: "chat" | "code" | "image" | "music" | "store" | "research";
   id: string;
 }
 

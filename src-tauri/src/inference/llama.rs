@@ -7244,7 +7244,7 @@ mod agent_e2e {
                 let rt = tokio::runtime::Runtime::new().unwrap();
                 let site = get("site");
                 if site.is_empty() {
-                    match rt.block_on(crate::search::web_search(get("query"))) {
+                    match rt.block_on(crate::search::web_search(get("query"), None)) {
                         Ok(hits) => hits
                             .iter()
                             .take(8)
@@ -9033,7 +9033,7 @@ mod browser_tasks_e2e {
                 }
                 "web_search" => {
                     let q = g("query").unwrap_or_default();
-                    match rt.block_on(crate::search::web_search(q)) {
+                    match rt.block_on(crate::search::web_search(q, None)) {
                         Ok(rs) => {
                             let s = rs.iter().take(5)
                                 .map(|r| format!("- {} — {}\n  {}", r.title, r.url, r.snippet))
@@ -10394,7 +10394,7 @@ mod real_scenarios_e2e {
                     match png { Ok(b)=>{let p=std::env::temp_dir().join(format!("chaty-rs-{}-{step}.png",std::process::id()));std::fs::write(&p,b).unwrap();("(截图已附上)".into(),Some(p.to_string_lossy().to_string()))} Err(e)=>(format!("ERROR: {e}"),None) }
                 }
                 "web_fetch" => match rt.block_on(crate::search::fetch_url(g("url").unwrap_or_default())) { Ok(pc)=>(format!("标题:{}\n正文:\n{}",pc.title,pc.text.chars().take(2000).collect::<String>()),None), Err(e)=>(format!("ERROR: {e}"),None) },
-                "web_search" => match rt.block_on(crate::search::web_search(g("query").unwrap_or_default())) { Ok(rs)=>{let s=rs.iter().take(6).map(|r|format!("- {} — {}\n  {}",r.title,r.url,r.snippet)).collect::<Vec<_>>().join("\n");(if s.is_empty(){"(无结果)".into()}else{s},None)} Err(e)=>(format!("ERROR: {e}"),None) },
+                "web_search" => match rt.block_on(crate::search::web_search(g("query").unwrap_or_default(), None)) { Ok(rs)=>{let s=rs.iter().take(6).map(|r|format!("- {} — {}\n  {}",r.title,r.url,r.snippet)).collect::<Vec<_>>().join("\n");(if s.is_empty(){"(无结果)".into()}else{s},None)} Err(e)=>(format!("ERROR: {e}"),None) },
                 other => (format!("未知工具 {other}"), None),
             };
             messages.push(ChatMessage { images: Vec::new(), role: Role::Assistant, content: strip_think(&raw), reasoning_content: None });
