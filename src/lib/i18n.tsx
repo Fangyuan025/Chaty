@@ -617,6 +617,7 @@ export const T = {
   // canvas (design studio)
   canvas: { zh: "画布", en: "Canvas", pt: "Canvas" },
   openInCanvas: { zh: "在画布中打开", en: "Open in Canvas", pt: "Abrir no Canvas" },
+  attachBehind: { zh: "已附到对话的输入框", en: "Attached to the conversation's message box", pt: "Anexado à caixa de mensagem da conversa" },
   canvasTitle: { zh: "设计画布", en: "Design canvas", pt: "Canvas de Design" },
   canvasCode: { zh: "代码", en: "Code", pt: "Código" },
   canvasReload: { zh: "刷新页面（重新运行脚本）", en: "Reload the page (re-runs scripts)", pt: "Recarregar página (reexecuta os scripts)" },
@@ -648,8 +649,6 @@ export const T = {
     zh: "将丢弃此画布的全部迭代版本，只保留初始版本。此操作不可撤销。",
     en: "All iterations of this canvas will be discarded, keeping only the first version. This cannot be undone.", pt: "Todas as iterações deste canvas serão descartadas, mantendo apenas a primeira versão. Esta ação não pode ser desfeita.",
   },
-  canvasFull: { zh: "全屏", en: "Full screen", pt: "Tela cheia" },
-  canvasExitFull: { zh: "退出全屏", en: "Exit full screen", pt: "Sair da tela cheia" },
   canvasScanning: { zh: "正在逐行修改…", en: "Rewriting line by line…", pt: "Reescrevendo linha por linha…" },
   canvasScanWaiting: { zh: "模型思考中，即将开始修改…", en: "Model is thinking — edits start shortly…", pt: "O modelo está pensando — as edições começarão em breve…" },
   canvasDiff: { zh: "变更", en: "Changes", pt: "Alterações" },
@@ -659,7 +658,11 @@ export const T = {
     zh: "开启后：在预览中悬停/点击元素，右侧代码定位到对应行；点代码行，预览中高亮对应元素。",
     en: "When on: hover/click an element in the preview to jump to its code line; click a code line to flash its element.", pt: "Quando ativado: passe o mouse/clique em um elemento na prévia para pular para a respectiva linha do código; clique numa linha de código para destacar seu elemento.",
   },
-  canvasIterate: { zh: "描述要修改的内容，回车发送…", en: "Describe a change, press Enter…", pt: "Descreva uma alteração, pressione Enter…" },
+  canvasIterate: { zh: "描述要修改的内容，Enter 发送…", en: "Describe a change — Enter to send…", pt: "Descreva uma alteração — Enter para enviar…" },
+  canvasIterateMod: { zh: "描述要修改的内容，{mod}Enter 发送…", en: "Describe a change — {mod}Enter to send…", pt: "Descreva uma alteração — {mod}Enter para enviar…" },
+  canvasIterateShort: { zh: "描述要修改的内容…", en: "Describe a change…", pt: "Descreva uma alteração…" },
+  canvasVersions: { zh: "版本", en: "Versions", pt: "Versões" },
+  canvasBusyOther: { zh: "画布正在修改另一个页面，完成后再打开这一个", en: "The canvas is changing another page — open this one once it is done", pt: "O canvas está alterando outra página — abra esta quando terminar" },
   canvasView: { zh: "显示内容", en: "What is shown", pt: "O que é mostrado" },
   canvasSend: { zh: "发送", en: "Send", pt: "Enviar" },
   canvasExport: { zh: "导出 HTML", en: "Export HTML", pt: "Exportar HTML" },
@@ -1329,12 +1332,7 @@ export const T = {
     zh: "根据知识库内容生成报告（按文件引用，全程不联网）",
     en: "A report on your knowledge base (cited per file, fully offline)", pt: "Um relatório da base de conhecimento (citado por arquivo, totalmente offline)"
   },
-  kbReportRunning: {
-    zh: "正在根据知识库内容智能生成报告（按文件引用，全程不联网）",
-    en: "Generating a report from your knowledge base (cited per file, fully offline)", pt: "Gerando relatório da base de conhecimento (citado por arquivo, totalmente offline)"
-  },
   kbReportRegen: { zh: "重新生成", en: "Regenerate", pt: "Regerar" },
-  kbReportFiles: { zh: "个文件", en: "files", pt: "arquivos" },
   kbReportPhasePlan: { zh: "正在梳理知识库…", en: "Reviewing the knowledge base…", pt: "Revisando a base de conhecimento…" },
   kbReportPhaseRead: { zh: "正在读取文档内容…", en: "Reading the documents…", pt: "Lendo os documentos…" },
   kbReportNeedModel: {
@@ -1377,31 +1375,44 @@ export const T = {
   toolWebGroup: { zh: "联网功能", en: "Web", pt: "Web" },
   // deep research
   toolDeepResearch: { zh: "深度研究", en: "Deep Research", pt: "Pesquisa Profunda (Deep Research)" },
+  pageBack: { zh: "返回（Esc）", en: "Back (Esc)", pt: "Voltar (Esc)" },
   drTitle: { zh: "深度研究", en: "Deep Research", pt: "Pesquisa Profunda" },
   drPrintHint: {
     zh: "如果未自动弹出打印窗口，请按 {key}，然后在「目标」中选择「存储为 PDF」。",
     en: "If the print dialog didn't open, press {key} and choose “Save as PDF”.", pt: "Se a janela de impressão não abrir, pressione {key} e escolha “Salvar como PDF”."
   },
-  drTopicPh: {
-    zh: "输入研究主题，例如：固态电池的最新进展与商业化前景",
-    en: "Enter a topic, e.g. the state of solid-state batteries and commercialization outlook", pt: "Insira um tópico, ex: o estado atual das baterias de estado sólido e perspectivas de mercado"
+  drHero: { zh: "研究一个主题", en: "Research a topic", pt: "Pesquise um tema" },
+  drHeroSub: {
+    zh: "多轮联网检索、边查边想，写成一份带来源的报告",
+    en: "Rounds of searching and thinking, written up as a report with its sources", pt: "Rodadas de busca e raciocínio, reunidas num relatório com as fontes"
   },
+  drTopicPh: { zh: "输入研究主题，Enter 开始…", en: "What to look into — Enter to start…", pt: "O que pesquisar — Enter para começar…" },
+  drTopicPhMod: { zh: "输入研究主题，{mod}Enter 开始…", en: "What to look into — {mod}Enter to start…", pt: "O que pesquisar — {mod}Enter para começar…" },
+  drNeedModel: { zh: "加载一个对话模型后即可开始研究", en: "Load a chat model to start", pt: "Carregue um modelo de chat para começar" },
+  drIdeaTech: { zh: "技术进展", en: "State of the art", pt: "Estado da arte" },
+  drIdeaTechText: { zh: "固态电池的最新进展与量产时间表", en: "Solid-state batteries: where they stand and when they ship", pt: "Baterias de estado sólido: em que ponto estão e quando chegam" },
+  drIdeaCompare: { zh: "对比选择", en: "Compare", pt: "Comparar" },
+  drIdeaCompareText: { zh: "家用 NAS 自己组还是买成品：价格、功耗与省心程度", en: "A home NAS, built or bought: price, power and upkeep", pt: "NAS doméstico, montado ou pronto: preço, consumo e manutenção" },
+  drIdeaTopic: { zh: "来龙去脉", en: "Background", pt: "Contexto" },
+  drIdeaTopicText: { zh: "咖啡因如何影响睡眠：研究结论与争议", en: "How caffeine affects sleep: what studies agree on and what they don't", pt: "Como a cafeína afeta o sono: consensos e controvérsias dos estudos" },
+  drIdeaPractice: { zh: "行动参考", en: "Before deciding", pt: "Antes de decidir" },
+  drIdeaPracticeText: { zh: "远程办公对团队效率的影响，近几年的研究怎么说", en: "Remote work and team output: what recent studies found", pt: "Trabalho remoto e produtividade da equipe: o que mostram estudos recentes" },
   drDepth: { zh: "深度", en: "Depth", pt: "Profundidade" },
-  drDepthQuick: { zh: "快速（2 轮）", en: "Quick (2 rounds)", pt: "Rápida (2 rodadas)" },
-  drDepthStd: { zh: "标准（3 轮）", en: "Standard (3 rounds)", pt: "Padrão (3 rodadas)" },
-  drDepthDeep: { zh: "深入（4 轮）", en: "Deep (4 rounds)", pt: "Profunda (4 rodadas)" },
+  drDepthQuick: { zh: "快速", en: "Quick", pt: "Rápida" },
+  drDepthStd: { zh: "标准", en: "Standard", pt: "Padrão" },
+  drDepthDeep: { zh: "深入", en: "Deep", pt: "Profunda" },
+  drDepthDesc: { zh: "检索 {n} 轮", en: "{n} rounds of searching", pt: "{n} rodadas de busca" },
+  drDepthHint: { zh: "检索多少轮再动笔", en: "How many rounds to search before writing", pt: "Quantas rodadas de busca antes de escrever" },
+  drRoundN: { zh: "第 {n}/{of} 轮", en: "round {n} of {of}", pt: "rodada {n} de {of}" },
+  drFoundN: { zh: "{q} 次检索 · {n} 个来源", en: "Searches {q} · Sources {n}", pt: "Buscas {q} · Fontes {n}" },
+  kbReportFilesN: { zh: "{n} 个文件", en: "Files {n}", pt: "Arquivos {n}" },
+  drNothing: { zh: "没有检索到相关资料，换个说法再试一次", en: "Nothing was found on this. Try putting it another way", pt: "Nada foi encontrado sobre isso. Tente de outra forma" },
+  kbReportNothing: { zh: "知识库里没有可用的内容，请先启用或添加文件", en: "Nothing in the knowledge base to write from: turn on or add files first", pt: "Nada na base de conhecimento para usar: ative ou adicione arquivos primeiro" },
+  drAgain: { zh: "重新研究", en: "Research again", pt: "Pesquisar de novo" },
   drRun: { zh: "开始研究", en: "Research", pt: "Pesquisar" },
   drStop: { zh: "停止", en: "Stop", pt: "Parar" },
-  drEmpty: {
-    zh: "给出一个主题，模型会自动多轮检索网络、边查边推理，最后写成一篇带参考来源的深度报告，可导出 PDF。",
-    en: "Give a topic; the model searches the web over several rounds, reasons as it goes, and writes a cited in-depth report you can export to PDF.", pt: "Informe um tópico; o modelo fará buscas na web em várias rodadas, raciocinará durante o processo e redigirá um relatório aprofundado com citações, que você poderá exportar para PDF."
-  },
-  drRound: { zh: "第", en: "round", pt: "rodada" },
-  drQueries: { zh: "次检索", en: "searches", pt: "buscas" },
-  drSources: { zh: "个来源", en: "sources", pt: "fontes" },
   drExportPdf: { zh: "导出 PDF", en: "Export PDF", pt: "Exportar para PDF" },
   drExportMd: { zh: "导出 Markdown", en: "Export Markdown", pt: "Exportar para Markdown" },
-  drBackToChat: { zh: "返回对话", en: "Back to chat", pt: "Voltar ao chat" },
   drPhasePlanning: { zh: "正在规划检索方向…", en: "Planning the research…", pt: "Planejando a pesquisa…" },
   drPhaseSearching: { zh: "正在联网检索…", en: "Searching the web…", pt: "Pesquisando na web…" },
   drPhaseReasoning: { zh: "正在分析并寻找信息缺口…", en: "Analyzing and finding gaps…", pt: "Analisando e encontrando lacunas…" },
@@ -2065,6 +2076,12 @@ export function lookup(key: TKey, lang: Lang, vars?: Record<string, string | num
   const e: Entry | undefined = T[key];
   let s: string = e?.[lang] ?? e?.en ?? key;
   if (vars) {
+    // "one|many", where a language counts them apart: by the count it is
+    // given. Left to who asked, one asked and showed both forms with the bar.
+    if (typeof vars.n === "number" && s.includes("|")) {
+      const [one, many] = s.split("|");
+      s = vars.n === 1 ? one : many;
+    }
     for (const k of Object.keys(vars)) s = s.split(`{${k}}`).join(String(vars[k]));
   }
   return s;

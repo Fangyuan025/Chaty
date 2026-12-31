@@ -6,7 +6,7 @@ import ReactDOM from "react-dom/client";
 import "../App.css";
 import { LangProvider } from "../lib/i18n";
 import { ConfirmProvider } from "../components/ConfirmModal";
-import { CanvasPanel, type CanvasVersion } from "../components/CanvasPanel";
+import { CanvasPage, type CanvasVersion } from "../components/CanvasPage";
 import { applyCodeTheme } from "../lib/codeTheme";
 
 // A page the model could plausibly have generated — the same demo drives the
@@ -166,7 +166,7 @@ const params = new URLSearchParams(location.search);
 const shotMode = params.get("shot");
 if (shotMode) {
   localStorage.setItem("chaty.lang", params.get("lang") ?? "en");
-  localStorage.setItem("chaty.canvasLayout", JSON.stringify({ railW: 200, codePct: 46, full: true }));
+  localStorage.setItem("chaty.canvasLayout", JSON.stringify({ railW: 200, codePct: 46 }));
   document.documentElement.dataset.os = "macos";
 }
 
@@ -240,8 +240,9 @@ function Harness() {
           明暗切换
         </button>
       </div>
-      <CanvasPanel
+      <CanvasPage
         open={open}
+        shown
         versions={versions}
         index={index}
         busy={busy}
@@ -254,7 +255,7 @@ function Harness() {
         onStop={() => { setBusy(false); setStream(null); }}
         onExport={() => {}}
         onOpenExternal={() => {}}
-        onClose={() => setOpen(false)}
+        onBack={() => setOpen(false)}
       />
     </>
   );
@@ -265,7 +266,7 @@ document.documentElement.dataset.theme = bootLight ? "light" : "dark";
 applyCodeTheme("chaty", bootLight);
 if (params.get("chrome") === "hide") {
   const style = document.createElement("style");
-  style.textContent = "#controls { display: none !important; } .canvas-overlay.full .canvas-head { padding-left: 16px !important; }";
+  style.textContent = "#controls { display: none !important; }";
   document.head.appendChild(style);
 }
 ReactDOM.createRoot(document.getElementById("root")!).render(

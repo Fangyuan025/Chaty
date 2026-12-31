@@ -1,16 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useDialogFocus, useEsc } from "../lib/focus";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { toComposer, useEsc } from "../lib/focus";
 import { imeEnter } from "../lib/ime";
+import { watchContentHeight } from "../lib/autoGrow";
 import { focusBoxText } from "../lib/composerBox";
-import { createPortal } from "react-dom";
+import { MOD } from "../lib/modKey";
+import { useMedia } from "../lib/useMedia";
 import { useI18n } from "../lib/i18n";
 import { useConfirm } from "./ConfirmModal";
 import { Icon } from "./Icon";
 import { STORAGE_SHIM } from "./Markdown";
-import { IconDownload, IconSendUp, IconStop } from "./icons";
+import { IconSendUp, IconStop } from "./icons";
 import { BusyNote } from "./BusyNote";
 import { DiffView } from "./DiffView";
 import { Exit } from "./Exit";
+import VersionNav from "./VersionNav";
 import { annotate, buildFixPayload, highlightLines, INSPECT_SHIM, instrumentHtml, precheckScripts } from "../lib/canvasSource";
 import { diffLines } from "../lib/diff";
 import { buildScanView } from "../lib/canvasStream";
@@ -493,8 +496,13 @@ export function withShims(html: string, nonce: string): string {
   return html.slice(0, at) + shims + html.slice(at);
 }
 
-export function CanvasPanel({
+/** The design canvas: a page written by the model, shown beside its code, and
+ *  changed by asking. A page of the app's own where the conversation was. The
+ *  page being made has all the height there is: the message box is at the
+ *  foot of the code beside it, and never over or under the page. */
+export function CanvasPage({
   open,
+  shown,
   versions,
   index,
   busy,
@@ -508,9 +516,13 @@ export function CanvasPanel({
   onStop,
   onExport,
   onOpenExternal,
-  onClose,
+  onBack,
+  sendKey = "enter",
 }: {
+  /** Closed, it keeps what was typed and chosen, and draws nothing. */
   open: boolean;
+  /** What the window shows now: another mode's page may be up. */
+  shown: boolean;
   versions: CanvasVersion[];
   index: number;
   busy: boolean;
@@ -531,11 +543,13 @@ export function CanvasPanel({
   onStop?: () => void;
   onExport: (html: string) => void;
   onOpenExternal: (html: string) => void;
-  onClose: () => void;
+  onBack: () => void;
+  sendKey?: "enter" | "modEnter";
 }) {
   const { t, lang } = useI18n();
-  const box = useRef<HTMLDivElement>(null);
-  useDialogFocus(box);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  /** No room in the box for the hint about its key. */
+  const narrow = useMedia("(max-width: 1100px)");
   const [instruction, setInstruction] = useState("");
   const [error, setError] = useState<CanvasError | null>(null);
   // How many DISTINCT errors this page generation produced (the banner shows
@@ -574,19 +588,16 @@ export function CanvasPanel({
     try { return JSON.parse(localStorage.getItem("chaty.canvasLayout") ?? "{}").railW ?? 150; } catch { return 150; }
   });
   const [codePct, setCodePct] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("chaty.canvasLayout") ?? "{}").codePct ?? 50; } catch { return 50; }
+    try { return JSON.parse(localStorage.getItem("chaty.canvasLayout") ?? "{}").codePct ?? 44; } catch { return 44; }
   });
   const [dragging, setDragging] = useState<null | "rail" | "split">(null);
-  const [full, setFull] = useState(() => {
-    try { return !!JSON.parse(localStorage.getItem("chaty.canvasLayout") ?? "{}").full; } catch { return false; }
-  });
   const confirmDialog = useConfirm();
   // The whole drag can land inside one JS task (fast hands, automation) —
   // before React commits `dragging`. The ref is the synchronous truth.
   const dragRef = useRef<null | "rail" | "split">(null);
   useEffect(() => {
-    try { localStorage.setItem("chaty.canvasLayout", JSON.stringify({ railW, codePct, full })); } catch { /* ignore */ }
-  }, [railW, codePct, full]);
+    try { localStorage.setItem("chaty.canvasLayout", JSON.stringify({ railW, codePct })); } catch { /* ignore */ }
+  }, [railW, codePct]);
 
   const current = versions[index];
 
@@ -783,7 +794,17 @@ export function CanvasPanel({
     frameRef.current?.contentWindow?.postMessage({ __chatyCvSetSel: selected.map(String) }, "*");
   }, [selected, srcDoc, reloadNonce]);
 
-  useEsc(onClose, open);
+  useEsc(onBack, open && shown);
+  const up = open && shown && !!current;
+  useEffect(() => {
+    if (up) toComposer();
+  }, [up]);
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    const row = el?.parentElement;
+    if (!el || !row) return;
+    return watchContentHeight(el, row, 160);
+  }, [instruction, up]);
 
   if (!open || !current) return null;
 
@@ -853,92 +874,35 @@ export function CanvasPanel({
     }
   };
 
-  return createPortal(
-    <div className={`canvas-overlay ${full ? "full" : ""}`}>
-      <div className="canvas" ref={box} tabIndex={-1}>
-        <div className="canvas-head" data-tauri-drag-region>
-          <span className="canvas-title">{t("canvasTitle")}</span>
-          <span className="canvas-ver-label">
-            v{index + 1}/{versions.length}
-          </span>
-          <div className="canvas-head-actions">
-            <button
-              className="canvas-hbtn"
-              title={t("canvasResetHint")}
-              disabled={versions.length <= 1 || busy}
-              onClick={() => {
-                void (async () => {
-                  if (
-                    await confirmDialog({
-                      title: t("canvasReset"),
-                      message: t("canvasResetConfirm"),
-                      confirmLabel: t("canvasReset"),
-                      danger: true,
-                    })
-                  ) {
-                    onReset();
-                  }
-                })();
-              }}
-            >
-              {t("canvasReset")}
-            </button>
-            <button
-              className="canvas-hbtn icon"
-              title={t("canvasReload")}
-              onClick={() => {
-                setConsoleLog([]);
-                setError(null); setErrorCount(0);
-                setReloadNonce((n) => n + 1);
-              }}
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                <path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
-            <button
-              className="canvas-hbtn icon"
-              title={full ? t("canvasExitFull") : t("canvasFull")}
-              onClick={() => setFull(!full)}
-            >
-              {full ? (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                  <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              ) : (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                  <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              )}
-            </button>
-            <button
-              className="canvas-hbtn"
-              title={t("canvasOpenExt")}
-              onClick={() => onOpenExternal(current.html)}
-            >
-              {t("canvasOpenExt")}
-            </button>
-            <button
-              className="canvas-hbtn"
-              title={t("canvasExport")}
-              onClick={() => onExport(current.html)}
-            >
-              <IconDownload size={13} style={{ marginRight: 5 }} />
-              {t("canvasExport")}
-            </button>
-            <button className="canvas-close" title={t("closePreview")} onClick={onClose}>
-              <Icon name="x" size={12} strokeWidth={2.2} />
-            </button>
-          </div>
-        </div>
+  const reset = async () => {
+    const ok = await confirmDialog({
+      title: t("canvasReset"),
+      message: t("canvasResetConfirm"),
+      confirmLabel: t("canvasReset"),
+      danger: true,
+    });
+    if (ok) onReset();
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== "Enter" || imeEnter(e)) return;
+    if (sendKey === "modEnter" ? !(e.metaKey || e.ctrlKey) : e.shiftKey) return;
+    e.preventDefault();
+    submit();
+  };
 
-        <div
-          className={`canvas-body ${dragging ? "dragging" : ""}`}
-          onPointerMove={onDragMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-        >
-          <div className="canvas-versions" style={{ width: railW, flex: "none" }}>
+  return (
+    <div className="main canvas-page" style={shown ? undefined : { display: "none" }}>
+      <div
+        className={`canvas-body ${dragging ? "dragging" : ""}`}
+        onPointerMove={onDragMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+      >
+        <div className="canvas-rail" style={{ width: railW }}>
+          <div className="cvp-head">
+            <span className="cvp-title">{t("canvasVersions")}</span>
+          </div>
+          <div className="canvas-versions">
             {versions.map((v, i) => (
               <button
                 key={i}
@@ -955,194 +919,213 @@ export function CanvasPanel({
               </button>
             ))}
           </div>
+          {versions.length > 1 && (
+            <button className="cvp-btn canvas-reset" title={t("canvasResetHint")} disabled={busy} onClick={() => void reset()}>
+              {t("canvasReset")}
+            </button>
+          )}
+        </div>
+
+        <div
+          className="cv-divider rail"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("canvasDragHint")}
+          onPointerDown={startDrag("rail")}
+          onDoubleClick={() => setRailW(150)}
+        />
+        <div className="canvas-stage split">
+          <div className="canvas-pane preview" style={{ flex: `1 1 ${100 - codePct}%` }}>
+            <div className="cvp-head">
+              <VersionNav at={index} n={versions.length} disabled={busy} onTurn={onSelectVersion} />
+              <span className="cvp-spacer" />
+              <button
+                className="cvp-btn"
+                title={t("canvasReload")}
+                aria-label={t("canvasReload")}
+                onClick={() => {
+                  setConsoleLog([]);
+                  setError(null); setErrorCount(0);
+                  setReloadNonce((n) => n + 1);
+                }}
+              >
+                <Icon name="refresh" size={13} />
+              </button>
+              <button className="cvp-btn" title={t("canvasOpenExt")} aria-label={t("canvasOpenExt")} onClick={() => onOpenExternal(current.html)}>
+                <Icon name="external-link" size={13} />
+                <span className="cvp-word">{t("canvasOpenExt")}</span>
+              </button>
+              <button className="cvp-btn" title={t("canvasExport")} aria-label={t("canvasExport")} onClick={() => onExport(current.html)}>
+                <Icon name="download" size={13} />
+                <span className="cvp-word">{t("canvasExport")}</span>
+              </button>
+            </div>
+            <div className="canvas-view" style={previewScheme === "dark" ? { background: "#161616" } : undefined}>
+            <iframe
+              key={`${index}-${reloadNonce}`}
+              ref={frameRef}
+              className="canvas-frame"
+              aria-label={t("canvasTitle")}
+              srcDoc={srcDoc}
+              sandbox="allow-scripts allow-modals allow-forms allow-popups allow-pointer-lock"
+              onLoad={() => armInspect(inspect)}
+            />
+            {busy && !scan && (
+              <div className="canvas-busy">
+                <span className="going">{t("canvasGenerating")}</span>
+              </div>
+            )}
+            </div>
+          </div>
 
           <div
-            className="cv-divider rail"
+            className="cv-divider split"
             role="separator"
             aria-orientation="vertical"
             aria-label={t("canvasDragHint")}
-            onPointerDown={startDrag("rail")}
-            onDoubleClick={() => setRailW(150)}
+            onPointerDown={startDrag("split")}
+            onDoubleClick={() => setCodePct(44)}
           />
-          <div
-            className="canvas-stage split"
-            style={previewScheme === "dark" ? { background: "#161616" } : undefined}
-          >
-            <div className="canvas-pane preview" style={{ flex: `1 1 ${100 - codePct}%` }}>
-              <iframe
-                key={`${index}-${reloadNonce}`}
-                ref={frameRef}
-                className="canvas-frame"
-                aria-label={t("canvasTitle")}
-                srcDoc={srcDoc}
-                sandbox="allow-scripts allow-modals allow-forms allow-popups allow-pointer-lock"
-                onLoad={() => armInspect(inspect)}
-              />
-              {busy && !scan && (
-                <div className="canvas-busy">
-                  <span className="going">{t("canvasGenerating")}</span>
-                </div>
+          <div className="canvas-pane codepane" style={{ flex: `1 1 ${codePct}%` }}>
+            <div className="cvp-head">
+              <span className="cvp-spacer" />
+              {scan && (
+                <span className="cvp-scanning">
+                  <span className="going">{t("canvasScanning")}</span>
+                </span>
               )}
+              {diff && (
+                <span className="cvp-diffstat">
+                  <span className="plus">+{diff.added}</span> <span className="minus">−{diff.removed}</span>
+                </span>
+              )}
+              <button
+                className="cvp-btn"
+                disabled={!!scan || busy || editing}
+                title={t("canvasEditCodeHint")}
+                onClick={() => {
+                  setDraft(current.html);
+                  setEditing(true);
+                }}
+              >
+                {t("canvasEditCode")}
+              </button>
+              <div className="cvp-tabs" role="group" aria-label={t("canvasView")}>
+              <button
+                className={`cvp-tab ${view === "code" && !scan ? "active" : ""}`}
+                aria-pressed={view === "code" && !scan}
+                disabled={!!scan}
+                onClick={() => setView("code")}
+              >
+                {t("canvasCode")}
+              </button>
+              <button
+                className={`cvp-tab ${view === "diff" && !scan ? "active" : ""}`}
+                aria-pressed={view === "diff" && !scan}
+                disabled={!diff || !!scan}
+                title={diff ? "" : t("canvasNoDiff")}
+                onClick={() => diff && setView("diff")}
+              >
+                {t("canvasDiff")}
+              </button>
+              <button
+                className={`cvp-tab ${view === "console" && !scan ? "active" : ""}`}
+                aria-pressed={view === "console" && !scan}
+                disabled={!!scan}
+                onClick={() => setView("console")}
+              >
+                {t("canvasConsole")}
+                {(() => {
+                  // A console.error() PRINT is an error-level log, not a fault — pages that
+                  // work fine must not light the red badge (owner call).
+                  const errs = consoleLog.filter((c) => c.fault).length + precheckErrs.length;
+                  // Warnings never badge either (owner call): the badge is a
+                  // "the page is broken" signal, nothing softer.
+                  return errs > 0 ? <span className="cvp-conbadge err">{errs}</span> : null;
+                })()}
+              </button>
+              </div>
             </div>
 
-            <div
-              className="cv-divider split"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={t("canvasDragHint")}
-              onPointerDown={startDrag("split")}
-              onDoubleClick={() => setCodePct(50)}
-            />
-            <div className="canvas-pane codepane" style={{ flex: `1 1 ${codePct}%` }}>
-              <div className="cvp-head">
-                <button
-                  className={`cvp-inspect ${inspect ? "active" : ""}`}
-                  title={t("canvasInspectHint")}
-                  aria-label={t("canvasInspect")}
-                  onClick={() => setInspect(!inspect)}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-                    <path d="M3 3l8 19 2.5-7.5L21 12z" strokeLinejoin="round" />
-                  </svg>
-                  <span className="cvp-word">{t("canvasInspect")}</span>
-                </button>
-                <span className="cvp-spacer" />
-                {scan && (
-                  <span className="cvp-scanning">
-                    <span className="going">{t("canvasScanning")}</span>
-                  </span>
-                )}
-                {diff && (
-                  <span className="cvp-diffstat">
-                    <span className="plus">+{diff.added}</span> <span className="minus">−{diff.removed}</span>
-                  </span>
-                )}
-                <button
-                  className="cvp-inspect"
-                  disabled={!!scan || busy || editing}
-                  title={t("canvasEditCodeHint")}
-                  onClick={() => {
-                    setDraft(current.html);
-                    setEditing(true);
-                  }}
-                >
-                  {t("canvasEditCode")}
-                </button>
-                <div className="cvp-tabs" role="group" aria-label={t("canvasView")}>
-                <button
-                  className={`cvp-tab ${view === "code" && !scan ? "active" : ""}`}
-                  aria-pressed={view === "code" && !scan}
-                  disabled={!!scan}
-                  onClick={() => setView("code")}
-                >
-                  {t("canvasCode")}
-                </button>
-                <button
-                  className={`cvp-tab ${view === "diff" && !scan ? "active" : ""}`}
-                  aria-pressed={view === "diff" && !scan}
-                  disabled={!diff || !!scan}
-                  title={diff ? "" : t("canvasNoDiff")}
-                  onClick={() => diff && setView("diff")}
-                >
-                  {t("canvasDiff")}
-                </button>
-                <button
-                  className={`cvp-tab ${view === "console" && !scan ? "active" : ""}`}
-                  aria-pressed={view === "console" && !scan}
-                  disabled={!!scan}
-                  onClick={() => setView("console")}
-                >
-                  {t("canvasConsole")}
-                  {(() => {
-                    // A console.error() PRINT is an error-level log, not a fault — pages that
-                    // work fine must not light the red badge (owner call).
-                    const errs = consoleLog.filter((c) => c.fault).length + precheckErrs.length;
-                    // Warnings never badge either (owner call): the badge is a
-                    // "the page is broken" signal, nothing softer.
-                    return errs > 0 ? <span className="cvp-conbadge err">{errs}</span> : null;
-                  })()}
-                </button>
-                </div>
-              </div>
-
-              {editing ? (
-                <div className="cvp-editwrap">
-                  {/* Highlight lives in a backdrop <pre>; the textarea floats
-                      transparent on top (text invisible, caret kept) so hand
-                      edits stay syntax-colored. Oversized docs fall back to
-                      the plain editor rather than re-highlighting per keystroke. */}
-                  {draft.length <= 60000 ? (
-                    <div className="cvp-editstack">
-                      <pre className="cvp-edit-hl hljs" ref={editHlRef} aria-hidden="true">
-                        {highlightLines(draft).map((h, i) => (
-                          <div
-                            key={i}
-                            className={i === editLine ? "cvp-edit-line active" : "cvp-edit-line"}
-                            dangerouslySetInnerHTML={{ __html: h || "&nbsp;" }}
-                          />
-                        ))}
-                      </pre>
-                      {/* wrap="off": WKWebView soft-wraps textareas regardless
-                          of white-space:pre — one wrapped long line shifts
-                          every later line off its highlight (the reported
-                          selection drift). */}
-                      <textarea
-                        className="cvp-editor overlay"
-                        value={draft}
-                        wrap="off"
-                        spellCheck={false}
-                        onChange={(e) => {
-                          setDraft(e.target.value);
-                          setEditLine(caretLine(e.currentTarget));
-                        }}
-                        onSelect={(e) => setEditLine(caretLine(e.currentTarget))}
-                        onKeyUp={(e) => setEditLine(caretLine(e.currentTarget))}
-                        onClick={(e) => setEditLine(caretLine(e.currentTarget))}
-                        onScroll={(e) => {
-                          const el = editHlRef.current;
-                          if (el) {
-                            el.scrollTop = e.currentTarget.scrollTop;
-                            el.scrollLeft = e.currentTarget.scrollLeft;
-                          }
-                        }}
-                      />
-                    </div>
-                  ) : (
+            {editing ? (
+              <div className="cvp-editwrap">
+                {/* Highlight lives in a backdrop <pre>; the textarea floats
+                    transparent on top (text invisible, caret kept) so hand
+                    edits stay syntax-colored. Oversized docs fall back to
+                    the plain editor rather than re-highlighting per keystroke. */}
+                {draft.length <= 60000 ? (
+                  <div className="cvp-editstack">
+                    <pre className="cvp-edit-hl hljs" ref={editHlRef} aria-hidden="true">
+                      {highlightLines(draft).map((h, i) => (
+                        <div
+                          key={i}
+                          className={i === editLine ? "cvp-edit-line active" : "cvp-edit-line"}
+                          dangerouslySetInnerHTML={{ __html: h || "&nbsp;" }}
+                        />
+                      ))}
+                    </pre>
+                    {/* wrap="off": WKWebView soft-wraps textareas regardless
+                        of white-space:pre — one wrapped long line shifts
+                        every later line off its highlight (the reported
+                        selection drift). */}
                     <textarea
-                      className="cvp-editor"
+                      className="cvp-editor overlay"
                       value={draft}
                       wrap="off"
                       spellCheck={false}
-                      onChange={(e) => setDraft(e.target.value)}
-                    />
-                  )}
-                  <div className="cvp-editbar">
-                    <button className="cvp-tab" onClick={() => setEditing(false)}>
-                      {t("cancel")}
-                    </button>
-                    <button
-                      className="cvp-tab primary"
-                      disabled={!draft.trim() || draft === current.html}
-                      onClick={() => {
-                        setEditing(false);
-                        onManualEdit(draft);
+                      onChange={(e) => {
+                        setDraft(e.target.value);
+                        setEditLine(caretLine(e.currentTarget));
                       }}
-                    >
-                      {t("canvasSaveEdit")}
-                    </button>
+                      onSelect={(e) => setEditLine(caretLine(e.currentTarget))}
+                      onKeyUp={(e) => setEditLine(caretLine(e.currentTarget))}
+                      onClick={(e) => setEditLine(caretLine(e.currentTarget))}
+                      onScroll={(e) => {
+                        const el = editHlRef.current;
+                        if (el) {
+                          el.scrollTop = e.currentTarget.scrollTop;
+                          el.scrollLeft = e.currentTarget.scrollLeft;
+                        }
+                      }}
+                    />
                   </div>
+                ) : (
+                  <textarea
+                    className="cvp-editor"
+                    value={draft}
+                    wrap="off"
+                    spellCheck={false}
+                    onChange={(e) => setDraft(e.target.value)}
+                  />
+                )}
+                <div className="cvp-editbar">
+                  <button className="cvp-tab" onClick={() => setEditing(false)}>
+                    {t("cancel")}
+                  </button>
+                  <button
+                    className="cvp-tab primary"
+                    disabled={!draft.trim() || draft === current.html}
+                    onClick={() => {
+                      setEditing(false);
+                      onManualEdit(draft);
+                    }}
+                  >
+                    {t("canvasSaveEdit")}
+                  </button>
                 </div>
-              ) : scan ? (
-                <div
-                  className="cvp-code cvp-scanview"
-                  ref={scanRef}
-                  onWheel={onScanUserScroll}
-                  onTouchMove={onScanUserScroll}
-                  onScroll={onScanScroll}
-                >
-                  {scan.mode === "waiting" && (
-                    <div className="cvp-scan-note">{t("canvasScanWaiting")}</div>
-                  )}
+              </div>
+            ) : scan ? (
+              <div
+                className="cvp-code cvp-scanview"
+                ref={scanRef}
+                onWheel={onScanUserScroll}
+                onTouchMove={onScanUserScroll}
+                onScroll={onScanScroll}
+              >
+                {scan.mode === "waiting" && (
+                  <div className="cvp-scan-note">{t("canvasScanWaiting")}</div>
+                )}
+                <div className="cm-rows">
                   {scanWin > 0 && <div style={{ height: scanWin * SCAN_ROW_H }} aria-hidden="true" />}
                   {scan.rows.slice(scanWin, scanWin + SCAN_OVERSCAN * 2).map((r, k) => {
                     const i = scanWin + k;
@@ -1171,159 +1154,163 @@ export function CanvasPanel({
                     </button>
                   )}
                 </div>
-              ) : view === "console" ? (
-                <div className="cvp-code cvp-console">
-                  {import.meta.env.DEV && (
-                    <div className="cvp-scan-note">
-                      [diag] gen={frameNonce} raw={conDiag.raw} kept={consoleLog.length}
-                      {conDiag.dropped ? ` lastDrop=${conDiag.dropped}` : ""}
+              </div>
+            ) : view === "console" ? (
+              <div className="cvp-code cvp-console">
+                {import.meta.env.DEV && (
+                  <div className="cvp-scan-note">
+                    [diag] gen={frameNonce} raw={conDiag.raw} kept={consoleLog.length}
+                    {conDiag.dropped ? ` lastDrop=${conDiag.dropped}` : ""}
+                  </div>
+                )}
+                {precheckErrs.map((p, i) => (
+                  <div key={`pc${i}`} className="cvp-con-row error">
+                    <span className="cvp-con-lv">error</span>
+                    {p}
+                  </div>
+                ))}
+                {consoleLog.length === 0 && precheckErrs.length === 0 ? (
+                  <div className="cvp-scan-note">{t("canvasConsoleEmpty")}</div>
+                ) : consoleLog.length === 0 ? null : (
+                  consoleLog.map((c, i) => (
+                    <div key={i} className={`cvp-con-row ${c.level}`}>
+                      <span className="cvp-con-lv">{c.level}</span>
+                      {(c.count ?? 1) > 1 && <span className="cvp-con-count">×{c.count}</span>}
+                      {c.text}
                     </div>
-                  )}
-                  {precheckErrs.map((p, i) => (
-                    <div key={`pc${i}`} className="cvp-con-row error">
-                      <span className="cvp-con-lv">error</span>
-                      {p}
-                    </div>
-                  ))}
-                  {consoleLog.length === 0 && precheckErrs.length === 0 ? (
-                    <div className="cvp-scan-note">{t("canvasConsoleEmpty")}</div>
-                  ) : consoleLog.length === 0 ? null : (
-                    consoleLog.map((c, i) => (
-                      <div key={i} className={`cvp-con-row ${c.level}`}>
-                        <span className="cvp-con-lv">{c.level}</span>
-                        {(c.count ?? 1) > 1 && <span className="cvp-con-count">×{c.count}</span>}
-                        {c.text}
-                      </div>
-                    ))
-                  )}
-                </div>
-              ) : view === "code" ? (
-                <div className="cvp-code hljs" ref={codeRef}>
-                  {codeLines.map((h, ln) => (
-                    <div
-                      key={ln}
-                      data-ln={ln}
-                      className={`cvp-line ${ln === hotLine ? "hot" : ""}`}
-                      onClick={() => flashLine(ln)}
-                    >
-                      <span className="cvp-ln">{ln + 1}</span>
-                      <span className="cvp-src" dangerouslySetInnerHTML={{ __html: h || " " }} />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="cvp-code cvp-diffview">
-                  {diff && current && (
-                    <DiffView key={index} before={versions[index - 1].html} after={current.html} total={diff.added + diff.removed} />
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {error && !muted && (
-          <div className="canvas-heal">
-            <span className="canvas-heal-msg">
-              {t("canvasHealMsg")}
-              <code>{error.message}</code>
-              {errorCount > 1 && <span className="canvas-heal-more">{t("canvasErrMore", { n: errorCount })}</span>}
-            </span>
-            <div className="canvas-heal-actions">
-              <button
-                className="canvas-heal-fix"
-                disabled={busy || !!held}
-                onClick={() => {
-                  // One click hands the model EVERY current error, not just
-                  // the banner's — fixing them one round-trip at a time was
-                  // the reported multi-error grind.
-                  onFix(
-                    buildFixPayload(
-                      `${error.message}${error.detail ? ` (${error.detail})` : ""}`,
-                      [...precheckErrs, ...consoleLog.filter((c) => c.fault).map((c) => c.text)],
-                      lang as "zh" | "en",
-                    ),
-                  );
-                  setError(null); setErrorCount(0);
-                }}
-              >
-                {t("canvasFixBtn")}
-              </button>
-              <button className="canvas-heal-ghost" onClick={() => { setError(null); setErrorCount(0); }}>
-                {t("canvasIgnore")}
-              </button>
-              <button
-                className="canvas-heal-ghost"
-                onClick={() => {
-                  setMuted(true);
-                  setError(null); setErrorCount(0);
-                }}
-              >
-                {t("canvasMute")}
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="canvas-foot">
-        <Exit ms={220} collapse>
-          {held && !busy ? (
-            <div className="canvas-held">
-              <BusyNote text={held} />
-            </div>
-          ) : null}
-        </Exit>
-        <div className="canvas-composer" onMouseDown={focusBoxText}>
-          {selected.length > 0 && annotated && (
-            <div className="canvas-selbar">
-              <span className="canvas-selhint">
-                {t("canvasSelHint").replace("{n}", String(selected.length))}
-              </span>
-              {selected.map((id) => (
-                <button
-                  key={id}
-                  className="canvas-selchip"
-                  onClick={() => setSelected((prev) => prev.filter((x) => x !== id))}
-                >
-                  {"<" + (annotated.tagOf[id] ?? "?") + ">"} · L{(annotated.lineOf[id] ?? 0) + 1}
-                  <span className="canvas-selx"><Icon name="x" size={9} strokeWidth={2.4} /></span>
-                </button>
-              ))}
-              <button className="canvas-selclear" onClick={() => setSelected([])}>
-                {t("canvasSelClear")}
-              </button>
-            </div>
-          )}
-          <div className="canvas-line">
-            <input
-              className="canvas-input"
-              data-boxtext=""
-              placeholder={editing ? t("canvasComposerEditing") : t("canvasIterate")}
-              aria-label={t("canvasIterate")}
-              value={instruction}
-              disabled={busy || editing}
-              onChange={(e) => setInstruction(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !imeEnter(e)) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-            />
-            {busy && onStop ? (
-              <button className="send-btn stop" onClick={onStop} title={t("stopTitle")} aria-label={t("stopTitle")}>
-                <IconStop size={20} />
-              </button>
+                  ))
+                )}
+              </div>
+            ) : view === "code" ? (
+              <div className="cvp-code hljs" ref={codeRef}>
+                {codeLines.map((h, ln) => (
+                  <div
+                    key={ln}
+                    data-ln={ln}
+                    className={`cvp-line ${ln === hotLine ? "hot" : ""}`}
+                    onClick={() => flashLine(ln)}
+                  >
+                    <span className="cvp-ln">{ln + 1}</span>
+                    <span className="cvp-src" dangerouslySetInnerHTML={{ __html: h || " " }} />
+                  </div>
+                ))}
+              </div>
             ) : (
-              <button className="send-btn" disabled={busy || editing || !instruction.trim() || !!held} onClick={submit} title={t("canvasSend")} aria-label={t("canvasSend")}>
-                <IconSendUp size={20} />
-              </button>
+              <div className="cvp-code cvp-diffview">
+                {diff && current && (
+                  <DiffView key={index} before={versions[index - 1].html} after={current.html} total={diff.added + diff.removed} />
+                )}
+              </div>
             )}
+
+            <footer className="composer">
+              <div className="cm-above">
+                <div className="cm-above-in">
+                  {error && !muted && (
+                    <div className="canvas-heal">
+                      <span className="canvas-heal-msg">
+                        {t("canvasHealMsg")}
+                        <code>{error.message}</code>
+                        {errorCount > 1 && <span className="canvas-heal-more">{t("canvasErrMore", { n: errorCount })}</span>}
+                      </span>
+                      <div className="canvas-heal-actions">
+                        <button
+                          className="canvas-heal-fix"
+                          disabled={busy || !!held}
+                          onClick={() => {
+                            // One click hands the model EVERY current error, not just
+                            // the banner's — fixing them one round-trip at a time was
+                            // the reported multi-error grind.
+                            onFix(
+                              buildFixPayload(
+                                `${error.message}${error.detail ? ` (${error.detail})` : ""}`,
+                                [...precheckErrs, ...consoleLog.filter((c) => c.fault).map((c) => c.text)],
+                                lang as "zh" | "en",
+                              ),
+                            );
+                            setError(null); setErrorCount(0);
+                          }}
+                        >
+                          {t("canvasFixBtn")}
+                        </button>
+                        <button className="canvas-heal-ghost" onClick={() => { setError(null); setErrorCount(0); }}>
+                          {t("canvasIgnore")}
+                        </button>
+                        <button
+                          className="canvas-heal-ghost"
+                          onClick={() => {
+                            setMuted(true);
+                            setError(null); setErrorCount(0);
+                          }}
+                        >
+                          {t("canvasMute")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <Exit ms={260} collapse>{held && !busy ? <BusyNote dock text={held} /> : null}</Exit>
+                </div>
+              </div>
+              <div className="input-row cbox" onMouseDown={focusBoxText}>
+                {selected.length > 0 && annotated && (
+                  <div className="canvas-selbar">
+                    <span className="canvas-selhint">
+                      {t("canvasSelHint").replace("{n}", String(selected.length))}
+                    </span>
+                    {selected.map((id) => (
+                      <button
+                        key={id}
+                        className="canvas-selchip"
+                        onClick={() => setSelected((prev) => prev.filter((x) => x !== id))}
+                      >
+                        {"<" + (annotated.tagOf[id] ?? "?") + ">"} · L{(annotated.lineOf[id] ?? 0) + 1}
+                        <span className="canvas-selx"><Icon name="x" size={9} strokeWidth={2.4} /></span>
+                      </button>
+                    ))}
+                    <button className="canvas-selclear" onClick={() => setSelected([])}>
+                      {t("canvasSelClear")}
+                    </button>
+                  </div>
+                )}
+                <textarea
+                  ref={inputRef}
+                  data-composer
+                  rows={1}
+                  placeholder={editing ? t("canvasComposerEditing") : t(narrow ? "canvasIterateShort" : sendKey === "modEnter" ? "canvasIterateMod" : "canvasIterate", { mod: MOD })}
+                  value={instruction}
+                  disabled={editing}
+                  onChange={(e) => setInstruction(e.target.value)}
+                  onKeyDown={onKeyDown}
+                />
+                <div className="cbar">
+                  <button
+                    type="button"
+                    className={`is-bar-btn${inspect ? " on" : ""}`}
+                    title={t("canvasInspectHint")}
+                    aria-pressed={inspect}
+                    onClick={() => setInspect(!inspect)}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <path d="M4 4l7 17 2.5-7.5L21 11z" strokeLinejoin="round" />
+                    </svg>
+                    {t("canvasInspect")}
+                  </button>
+                  <span className="cbar-gap" />
+                  {busy && onStop ? (
+                    <button className="send-btn stop" onClick={onStop} title={t("stopTitle")} aria-label={t("stopTitle")}>
+                      <IconStop size={20} />
+                    </button>
+                  ) : (
+                    <button className="send-btn" disabled={busy || editing || !instruction.trim() || !!held} onClick={submit} title={t("canvasSend")} aria-label={t("canvasSend")}>
+                      <IconSendUp size={20} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </footer>
           </div>
-        </div>
         </div>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
 }

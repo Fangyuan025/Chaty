@@ -74,12 +74,14 @@ export function DiffView({
   };
   return (
     <pre ref={preRef} className={`cm-diff${className ? ` ${className}` : ""}`}>
-      {rows.map((r, i) => (r.kind === "gap" ? <Gap key={i} rows={r.rows} /> : <Row key={i} row={r} />))}
-      {more && (
-        <button type="button" className="cm-dl ctx cm-dl-more" onClick={() => void expand()} disabled={loading}>
-          {loading ? "…" : t("cmDiffMore").replace("{n}", String(total))}
-        </button>
-      )}
+      <div className="cm-rows">
+        {rows.map((r, i) => (r.kind === "gap" ? <Gap key={i} rows={r.rows} /> : <Row key={i} row={r} />))}
+        {more && (
+          <button type="button" className="cm-dl ctx cm-dl-more" onClick={() => void expand()} disabled={loading}>
+            {loading ? "…" : t("cmDiffMore").replace("{n}", String(total))}
+          </button>
+        )}
+      </div>
     </pre>
   );
 }

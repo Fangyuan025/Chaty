@@ -431,8 +431,16 @@ jobs:
             base, what Code may do, a picture's size, a song's length, the microphone, the context ring
             and Send, in one row at its foot. How hard it thinks is a menu of the model's own levels, or
             on and off; a model that cannot think has none. A picture you attach is shown as a picture,
-            and in the conversation it stands over your words, not in a frame with them. The design
-            canvas has the same box for the change you ask for, with the elements you picked in it.
+            and in the conversation it stands over your words, not in a frame with them.
+
+            ## Pages of their own
+
+            Deep Research, the report on a knowledge base and the design canvas are pages in the
+            conversation's place, where they lay over it. Research begins as a conversation does, with
+            the box in the middle of the page, and its report comes in as a reply does. On the canvas,
+            the page you design has the whole height of the window, with its code beside it and the
+            message box at the foot of the code. The arrow in the top row goes back to the conversation,
+            to the line it was read to.
 
             ## Asked where you are looking
 

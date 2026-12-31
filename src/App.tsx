@@ -75,12 +75,12 @@ import { SelectBar, SelectToggle, selectClick, useMultiSelect } from "./componen
 import { keepRows } from "./lib/keepRows";
 import { ConvRow, useLive, type RowActions } from "./components/SideRow";
 import { isVoiceDownloadCancelled } from "./lib/voiceError";
-import { CanvasPanel, type CanvasVersion } from "./components/CanvasPanel";
+import { CanvasPage, type CanvasVersion } from "./components/CanvasPage";
 import { fixInstruction } from "./lib/canvasSource";
 import { CanvasOpenContext, CodeCollapseContext } from "./components/Markdown";
 import { useConfirm } from "./components/ConfirmModal";
 import { PodcastPanel } from "./components/PodcastPanel";
-import { DeepResearchPanel } from "./components/DeepResearchPanel";
+import { ResearchPage } from "./components/ResearchPage";
 import { CodeMode, type CodeActions, type CodeActivity } from "./components/CodeMode";
 import { BusyNote } from "./components/BusyNote";
 import { dlOverall, onDownloadDone, useDownloads } from "./lib/downloads";
@@ -231,7 +231,7 @@ const MOD = IS_MACOS ? "⌘" : "Ctrl+";
 const KATEX_VERSION = "0.19.0";
 /** Whatever lies over the app and has its own Esc: a dialog, a panel, a menu. */
 const OVERLAYS =
-  ".preview-overlay, .popover-backdrop, .settings-overlay, .confirm-overlay, .cmdk-overlay, .canvas-overlay, .dl-backdrop, .live-overlay, [role=dialog]";
+  ".preview-overlay, .popover-backdrop, .settings-overlay, .confirm-overlay, .cmdk-overlay, .dl-backdrop, .live-overlay, [role=dialog]";
 
 const uid = () => Math.random().toString(36).slice(2);
 
@@ -817,7 +817,6 @@ export default function App() {
 
   const [showSettings, setShowSettings] = useState(false);
   const [showCmdk, setShowCmdk] = useState(false);
-  const [canvasOpen, setCanvasOpen] = useState(false);
   const [canvasVersions, setCanvasVersions] = useState<CanvasVersion[]>([]);
   const [canvasIndex, setCanvasIndex] = useState(0);
   // Canvas iterations survive closing: sessions are keyed by the reply's
@@ -921,20 +920,17 @@ export default function App() {
   const [showKb, setShowKb] = useState(false);
   const [showPodcast, setShowPodcast] = useState(false);
   const [podcasted, setPodcasted] = useState(false);
-  const [showDeepResearch, setShowDeepResearch] = useState(false);
-  const [showKbReport, setShowKbReport] = useState(false);
-  // Each stays in the page once opened, with what it wrote.
+  /** A page of its own in the working area, where the conversation was: they
+   *  lay over it, with its words showing past their edges, its box taking
+   *  what was typed and all of it laid out behind them. */
+  const [chatPage, setChatPage] = useState<"" | "research" | "kbreport">("");
+  // Each stays in the app once opened, with what it wrote.
   const [researched, setResearched] = useState(false);
   const [kbAsk, setKbAsk] = useState<{ n: number; docs: string } | null>(null);
-  /** Over the conversation and its message box: what was typed went into the
-   *  box behind, and Enter sent it. */
-  const covered = showDeepResearch || showKbReport;
-  /** Out of the way of the conversation that was asked for: it changed behind
-   *  them, with nothing to see. */
-  const hidePanels = () => {
-    setShowDeepResearch(false);
-    setShowKbReport(false);
-  };
+  /** The mode the design canvas is the page of: a page can be opened in it
+   *  from a reply in either, and it is left for the one it came from. */
+  const [canvasAt, setCanvasAt] = useState<"chat" | "code">("chat");
+  const [canvasOpen, setCanvasOpen] = useState(false);
   // Persisted: the webview reloads on its own (a renderer crash, a devtools
   // reload, an OOM) and the backend is written to survive it — see the model
   // hand-back below. The mode was not, so a reload silently dropped you back
@@ -947,6 +943,19 @@ export default function App() {
   useEffect(() => {
     localSave("chaty.appMode", appMode);
   }, [appMode]);
+  /** What page is up in place of the conversation, or Code's session. */
+  const page: "" | "research" | "kbreport" | "canvas" = studioMode ? "" : canvasOpen && canvasAt === appMode ? "canvas" : appMode === "chat" ? chatPage : "";
+  /** Back to what the page stood in place of. One being written on holds the
+   *  engine, and stays; the canvas can be left while it works. */
+  const leavePage = () => {
+    if (page === "canvas") setCanvasOpen(false);
+    else if (!panelRunRef.current) setChatPage("");
+  };
+  /** All of chat's pages, for the conversation that was asked for. */
+  const showChat = () => {
+    setChatPage("");
+    if (canvasAt === "chat") setCanvasOpen(false);
+  };
   /** A reply that was finished while its conversation was not on screen:
    *  its row is bold until you open it. Only a reply counts (a canvas page
    *  is written with its conversation open), and not one whose conversation
@@ -1019,7 +1028,7 @@ export default function App() {
   // picked: ready to be typed in.
   useEffect(() => {
     if (!showModelMenu) toComposer();
-  }, [conversationId, appMode, studioMode, showModelMenu, showDeepResearch, showKbReport]);
+  }, [conversationId, appMode, studioMode, showModelMenu, page]);
   useEffect(() => {
     window.addEventListener("mousedown", keepComposer, true);
     window.addEventListener("keydown", noteTyping, true);
@@ -1152,11 +1161,18 @@ export default function App() {
     if (hit?.dataset.mid) jumpToMessage(hit.dataset.mid);
     return true;
   };
+  /** Where the transcript was read to, last it was on the page: out of it —
+   *  another mode or a page of its own up — it has no place to be asked for. */
+  const lastPlace = useRef({ top: 0, fromEnd: 0 });
+  const notePlace = (el: HTMLElement) => {
+    if (el.clientHeight) lastPlace.current = { top: el.scrollTop, fromEnd: el.scrollHeight - el.scrollTop - el.clientHeight };
+  };
   const keepReadingPlace = () => {
     const el = scrollRef.current;
     if (!el || !conversationId) return;
-    const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (fromEnd > 240) readAt.current.set(conversationId, el.scrollTop);
+    notePlace(el);
+    const { top, fromEnd } = lastPlace.current;
+    if (fromEnd > 240) readAt.current.set(conversationId, top);
     else readAt.current.delete(conversationId);
   };
   /** When the last wheel-up released following, and until when a smooth
@@ -1185,7 +1201,9 @@ export default function App() {
   const fresh = messages.length === 0;
   const noteFoot = useGlide(footRef, fresh);
   const noteCommit = useCallback(() => {
-    commitTop.current = scrollRef.current ? scrollRef.current.scrollTop : null;
+    const el = scrollRef.current;
+    commitTop.current = el ? el.scrollTop : null;
+    if (el) notePlace(el);
     noteFoot();
   }, [noteFoot]);
   /** The running chat turn's stop state — see handleStop. */
@@ -2359,6 +2377,8 @@ export default function App() {
   function openInCanvas(raw: string) {
     const html = extractHtml(raw) || raw.trim();
     if (!html) return;
+    // What is being written goes to the canvas it was asked for in.
+    if (canvasBusy && html !== canvasKey) return showNotice("warn", t("canvasBusyOther"));
     const prior = canvasSessions.current.get(html);
     if (prior) {
       setCanvasVersions(prior.versions);
@@ -2382,6 +2402,7 @@ export default function App() {
         .catch(() => {});
     }
     setCanvasKey(html);
+    setCanvasAt(appMode);
     setCanvasOpen(true);
   }
   // One function for good: every code block in the conversation reads it, and
@@ -2466,7 +2487,7 @@ export default function App() {
           ? `当前页面的完整 HTML：\n\`\`\`html\n${base}\n\`\`\`\n${fixInstruction(payload, "zh", how)}`
           : `Current full HTML:\n\`\`\`html\n${base}\n\`\`\`\n${fixInstruction(payload, "en", how)}`;
     const note =
-      (kind === "edit" ? `${t("canvasEdit")}：${payload}` : `${t("canvasFix")}：${payload}`).slice(
+      `${t(kind === "edit" ? "canvasEdit" : "canvasFix")}${lang === "zh" ? "：" : ": "}${payload}`.slice(
         0,
         48,
       );
@@ -2929,7 +2950,7 @@ export default function App() {
 
   function handleNewChat() {
     if (busy && !chatRunRef.current) return;
-    hidePanels();
+    showChat();
     if (imageMode) {
       studio.startNew();
       return;
@@ -3233,9 +3254,13 @@ ${pdf ? ready : ""}
   attachDropped.current = (path: string, more: number) => {
     if (imageDropRef.current) imageDropRef.current(path);
     else if (appMode === "code" && codeActions.current) {
+      // To the message box, which is where it is seen.
+      leavePage();
       codeActions.current.attachPath(path);
       return true;
     } else {
+      if (panelRunRef.current) showNotice("info", t("attachBehind"));
+      else showChat();
       void loadAttachmentPath(path);
       if (more > 0) showNotice("info", t("attachOnlyOne", { n: more }));
     }
@@ -3249,8 +3274,7 @@ ${pdf ? ready : ""}
     // A reply being written does not hold the sidebar — the canvas's or a
     // panel's run still does.
     if (busy && !chatRunRef.current) return;
-    hidePanels();
-    if (id === conversationId) return;
+    if (id === conversationId) return showChat();
     // Opened from a search: shown at the first place it matched.
     if (convQuery.trim().length >= 2) findJumpRef.current = id;
     keepReadingPlace();
@@ -3291,6 +3315,8 @@ ${pdf ? ready : ""}
           ? rows.map((m) => (m.id === run.asstId ? { ...m, ...live } : m))
           : [...rows, live];
       }
+      // Not before it is read: the one there was came up for a moment.
+      showChat();
       setMessages(rows);
       setBranchState({ conv: id, b: parseBranches(versions) });
       if (doc) docKept.current.set(id, doc);
@@ -4507,10 +4533,26 @@ ${pdf ? ready : ""}
     ragStatus().then((st) => (st.modelReady && st.docs > 0 ? setRagEnabled(true) : open()), open);
   }
 
+  function openResearch() {
+    setShowToolsMenu(false);
+    setAppMode("chat");
+    if (canvasAt === "chat") setCanvasOpen(false);
+    setResearched(true);
+    // Over a report being written there is only that one.
+    if (!panelRunRef.current) setChatPage("research");
+  }
+
+  /** The mode's own tab, pressed while a page of it is up, goes back to what
+   *  the page stood in place of. */
+  const goMode = (m: "chat" | "code") => {
+    if (m === appMode) leavePage();
+    else setAppMode(m);
+  };
+
   // Command-palette actions: static commands + load-model + jump-to-conversation.
   // The image studio keeps only what applies to it (no chat/code mode, no
   // knowledge base, web search or voice), and jumps to generations instead.
-  const chatOnly = new Set(["mode", "live", "kb", "kb-open", "web"]);
+  const chatOnly = new Set(["mode", "live", "kb", "kb-open", "web", "research"]);
   const commands: Command[] = [
     // Code mode's "New" is a new Code session: a new chat behind it changed
     // nothing that could be seen.
@@ -4570,6 +4612,12 @@ ${pdf ? ready : ""}
       label: webEnabled ? t("cmdkWebOff") : t("cmdkWebOn"),
       keywords: "web search 联网 搜索",
       run: () => setWebEnabled(!webEnabled),
+    },
+    {
+      id: "research", icon: "search", group: "action" as const,
+      label: t("drTitle"),
+      keywords: "deep research report 深度研究 报告 调研",
+      run: openResearch,
     },
     {
       id: "models-dir", icon: "folder", group: "action" as const,
@@ -4678,20 +4726,22 @@ ${pdf ? ready : ""}
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [lang, settingsMode],
   );
+  /** The conversation is what is on the page. */
+  const talking = appMode === "chat" && !studioMode && !page;
   shortcutsRef.current = {
     side: toggleSide,
     keys: () => setShowKeys((v) => !v),
     find: () => {
-      if (appMode !== "chat" || studioMode || !conversationId) return false;
+      if (!talking || !conversationId) return false;
       setFind((f) => ({ ...f, open: true }));
       setFindKey((k) => k + 1);
       return true;
     },
     newItem: commands.find((c) => c.id === "new")?.run ?? (() => {}),
     settings: () => setShowSettings(true),
-    mode: (m) => setAppMode(m),
-    stop: streamingId && appMode === "chat" && !studioMode && chatHere ? () => void handleStop() : null,
-    own: (dir) => appMode === "chat" && !studioMode && !!conversationId && stepOwn(dir),
+    mode: goMode,
+    stop: streamingId && talking && chatHere ? () => void handleStop() : null,
+    own: (dir) => talking && !!conversationId && stepOwn(dir),
     conv: (dir) => {
       if (appMode !== "chat" || studioMode || !sideOrder.length) return false;
       const i = conversationId ? sideOrder.indexOf(conversationId) : -1;
@@ -4719,39 +4769,45 @@ ${pdf ? ready : ""}
       />
     );
 
+  // Kept once opened, as it was left; drawn where it was opened from.
+  const canvas = canvasKey && (
+    <CanvasPage
+      versions={canvasVersions}
+      index={canvasIndex}
+      busy={canvasBusy}
+      held={canvasHeld}
+      streamText={canvasStream}
+      onSelectVersion={setCanvasIndex}
+      onIterate={(instr) => void generateCanvasVersion("edit", instr)}
+      onReset={() => {
+        setCanvasVersions((vs) => (vs.length ? [vs[0]] : vs));
+        setCanvasIndex(0);
+      }}
+      onManualEdit={(html) => {
+        const at = canvasVersions.length;
+        setCanvasVersions((vs) => [...vs, { html, note: t("canvasManualNote") }]);
+        setCanvasIndex(at);
+      }}
+      onFix={(err) => void generateCanvasVersion("fix", err)}
+      onStop={() => {
+        canvasCancelRef.current = true;
+        void cancelGeneration().catch(console.error);
+      }}
+      onExport={(html) => void exportHtmlFile("design.html", html).catch(console.error)}
+      onOpenExternal={(html) => void openHtmlReport(html, "canvas").catch(console.error)}
+      onBack={() => setCanvasOpen(false)}
+      open={canvasOpen}
+      sendKey={settings.sendKey}
+      shown={page === "canvas"}
+    />
+  );
+
   return (
     <CanvasOpenContext.Provider value={openCanvas}>
     <CodeCollapseContext.Provider value={settings.chatCollapseCode}>
     <div className="app">
       <CommandPalette open={showCmdk} onClose={() => setShowCmdk(false)} commands={commands} searchSettings={paletteSettings} />
       <Exit>{showKeys && <ShortcutsSheet mac={IS_MACOS} onClose={() => setShowKeys(false)} />}</Exit>
-      <CanvasPanel
-        open={canvasOpen}
-        versions={canvasVersions}
-        index={canvasIndex}
-        busy={canvasBusy}
-        held={canvasHeld}
-        streamText={canvasStream}
-        onSelectVersion={setCanvasIndex}
-        onIterate={(instr) => void generateCanvasVersion("edit", instr)}
-        onReset={() => {
-          setCanvasVersions((vs) => (vs.length ? [vs[0]] : vs));
-          setCanvasIndex(0);
-        }}
-        onManualEdit={(html) => {
-          const at = canvasVersions.length;
-          setCanvasVersions((vs) => [...vs, { html, note: t("canvasManualNote") }]);
-          setCanvasIndex(at);
-        }}
-        onFix={(err) => void generateCanvasVersion("fix", err)}
-        onStop={() => {
-          canvasCancelRef.current = true;
-          void cancelGeneration().catch(console.error);
-        }}
-        onExport={(html) => void exportHtmlFile("design.html", html).catch(console.error)}
-        onOpenExternal={(html) => void openHtmlReport(html, "canvas").catch(console.error)}
-        onClose={() => setCanvasOpen(false)}
-      />
       {dragging && (
         <div className="drop-overlay">
           <div className="drop-card">
@@ -4771,6 +4827,11 @@ ${pdf ? ready : ""}
         onExportable={onCodeExportable}
         actionsRef={codeActions}
         headSlot={headSlot}
+        page={canvasAt === "code" ? canvas : null}
+        paged={canvasOpen && canvasAt === "code"}
+        onLeavePage={() => {
+          if (canvasAt === "code") setCanvasOpen(false);
+        }}
         railW={shownSidebarW}
         railHidden={sideHidden}
         onRailResize={startSidebarResize}
@@ -4854,7 +4915,7 @@ ${pdf ? ready : ""}
                 <ConvRow
                   key={c.id}
                   row={c}
-                  active={c.id === conversationId && !convSel.selecting}
+                  active={c.id === conversationId && !convSel.selecting && (!page || page === "canvas")}
                   selecting={convSel.selecting}
                   picked={convSel.selected.has(c.id)}
                   state={c.id === chatGen ? "busy" : c.id === chatUnseen ? "done" : null}
@@ -4882,7 +4943,7 @@ ${pdf ? ready : ""}
           />
         </aside>
 
-        <div className="main">
+        <div className="main" style={page && appMode === "chat" ? { display: "none" } : undefined}>
           {imageMode && model ? (
             <ImageStudio
               model={model}
@@ -4912,28 +4973,7 @@ ${pdf ? ready : ""}
             />
           ) : (
           <>
-          {researched && (
-            <DeepResearchPanel
-              shown={showDeepResearch}
-              sendKey={settings.sendKey}
-              model={model}
-              onClose={() => setShowDeepResearch(false)}
-              onLockChange={lockForPanel}
-              held={codeHeldPanel}
-            />
-          )}
-          {kbAsk && (
-            <DeepResearchPanel
-              mode="kb"
-              shown={showKbReport}
-              ask={kbAsk}
-              model={model}
-              onClose={() => setShowKbReport(false)}
-              onLockChange={lockForPanel}
-              held={codeHeldPanel}
-            />
-          )}
-          <div className="chat-wrap" inert={covered}>
+          <div className="chat-wrap">
           <Exit>{find.open && appMode === "chat" && conversationId && (
             <FindBar
               key={findKey}
@@ -5108,7 +5148,7 @@ ${pdf ? ready : ""}
           />
           </div>
 
-          <footer className="composer" ref={footRef} inert={covered}>
+          <footer className="composer" ref={footRef}>
             {/* A Code turn or a load has the engine: the box takes typing,
                 sending waits — and the tab on the box's top edge says where
                 the turn is, or that a model is loading. */}
@@ -5309,11 +5349,7 @@ ${pdf ? ready : ""}
                         <div className="tool-submenu">
                           <button
                             className="tool-item"
-                            onClick={() => {
-                              setShowToolsMenu(false);
-                              setResearched(true);
-                              setShowDeepResearch(true);
-                            }}
+                            onClick={openResearch}
                           >
                             <svg className="ti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
                               <circle cx="11" cy="11" r="7" />
@@ -5550,7 +5586,7 @@ ${pdf ? ready : ""}
             </div>
           </footer>
           {fresh && (
-            <div className="fresh-below" inert={covered}>
+            <div className="fresh-below">
               {picks}
               {model && (
                 <>
@@ -5602,6 +5638,28 @@ ${pdf ? ready : ""}
           </>
           )}
         </div>
+        {researched && (
+          <ResearchPage
+            shown={page === "research"}
+            sendKey={settings.sendKey}
+            model={model}
+            onBack={leavePage}
+            onLockChange={lockForPanel}
+            held={codeHeldPanel}
+          />
+        )}
+        {kbAsk && (
+          <ResearchPage
+            mode="kb"
+            shown={page === "kbreport"}
+            ask={kbAsk}
+            model={model}
+            onBack={leavePage}
+            onLockChange={lockForPanel}
+            held={codeHeldPanel}
+          />
+        )}
+        {canvasAt === "chat" && canvas}
       </div>
       {/* The top row belongs to the columns under it: over the sidebar, the
           window's own controls and the mode switch, sized with the sidebar;
@@ -5647,10 +5705,10 @@ ${pdf ? ready : ""}
               <button
                 // Away from chat: a reply being written there, or finished
                 // while you were away — the same hairline as the Code tab's.
-                className={`mode-tab ${appMode === "chat" ? "active" : ""} ${appMode !== "chat" && chatMark ? `tab-${chatMark}` : ""}`}
+                className={`mode-tab ${appMode === "chat" ? "active" : ""} ${(appMode !== "chat" || page) && chatMark ? `tab-${chatMark}` : ""}`}
                 role="tab"
                 aria-selected={appMode === "chat"}
-                onClick={() => setAppMode("chat")}
+                onClick={() => goMode("chat")}
                 title={t("modeChat")}
                 aria-label={t("modeChat")}
               >
@@ -5659,10 +5717,10 @@ ${pdf ? ready : ""}
               <button
                 // Away from Code: a turn running there, waiting on you, or
                 // finished while you were here — a hairline under the tab.
-                className={`mode-tab ${appMode === "code" ? "active" : ""} ${appMode !== "code" && codeAct.mark ? `tab-${codeAct.mark}` : ""}`}
+                className={`mode-tab ${appMode === "code" ? "active" : ""} ${(appMode !== "code" || page) && codeAct.mark ? `tab-${codeAct.mark}` : ""}`}
                 role="tab"
                 aria-selected={appMode === "code"}
-                onClick={() => setAppMode("code")}
+                onClick={() => goMode("code")}
                 title={t("modeCode")}
                 aria-label={t("modeCode")}
               >
@@ -5675,7 +5733,19 @@ ${pdf ? ready : ""}
         <div className={`tb-main ${tbFit}`} ref={tbMainRef} data-tauri-drag-region>
         {/* What's open, as the panel's title: the conversation, the image or
             music session. Code puts its workspace here instead (headSlot). */}
-        {!(appMode === "code" && !studioMode) && (
+        {page ? (
+          // A page of its own says what it is, and is the way back.
+          <button
+            type="button"
+            className="tb-title tb-title-btn tb-back"
+            onClick={leavePage}
+            disabled={panelRun && page !== "canvas"}
+            title={t("pageBack")}
+          >
+            <Icon name="chevron-left" size={14} strokeWidth={2} />
+            <span className="tb-title-text">{t(page === "canvas" ? "canvasTitle" : page === "research" ? "drTitle" : "kbReportTitle")}</span>
+          </button>
+        ) : !(appMode === "code" && !studioMode) && (
           (() => {
             const title = imageMode
               ? studio.session?.title ?? ""
@@ -5955,7 +6025,7 @@ ${pdf ? ready : ""}
           )}</Exit>
         </div>
 
-        {!studioMode && (appMode === "code" ? codeExport !== null : messages.length > 0) && (
+        {!studioMode && !page && (appMode === "code" ? codeExport !== null : messages.length > 0) && (
           <div className="settings-wrap">
             <button
               className={`icon-btn ${showExport ? "active" : ""}`}
@@ -6258,7 +6328,9 @@ ${pdf ? ready : ""}
           onReport={(docs) => {
             setShowKb(false);
             setKbAsk((was) => ({ n: (was?.n ?? 0) + 1, docs }));
-            setShowKbReport(true);
+            setAppMode("chat");
+            if (canvasAt === "chat") setCanvasOpen(false);
+            setChatPage("kbreport");
           }}
         />
       )}

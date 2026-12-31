@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type ConsoleEntry, foldConsoleEntry, PREVIEW_SHIMS, withShims } from "../components/CanvasPanel";
+import { type ConsoleEntry, foldConsoleEntry, PREVIEW_SHIMS, withShims } from "../components/CanvasPage";
 
 /** The generated shim code must PARSE. A template-escape slip ('\n' in the
  *  TS source becomes a real newline inside the shim's single-quoted string)

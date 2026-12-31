@@ -6,6 +6,7 @@
 // (markdown showcase, thinking, code-agent steps with diffs/plan, models,
 // hardware) so screenshots represent real-world density.
 
+import { CAFE_EVENING, CAFE_PAGE } from "./canvasDemo";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
@@ -1334,6 +1335,22 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       (w.__ragAdded ??= []).push(`${String(args?.path)}${args?.root ? ` @${String(args.root)}` : ""}`);
       return true;
     }
+    case "rag_corpus_docs":
+      return [
+        { name: "Product requirements v3.pdf", text: "Offline first: every feature works with the network off. Import of folders, citations per file, reports in one click." },
+        { name: "architecture-notes.md", text: "Two engines behind one protocol. The index keeps vectors and words side by side and merges the two rankings." },
+      ];
+    case "web_research": {
+      const q = String(args?.query ?? "");
+      const at = [...q].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % 900;
+      const zh = /[一-龥]/.test(q);
+      const hit = (i: number) => ({
+        title: zh ? `${q.slice(0, 18)}：第 ${i + 1} 份资料` : `${q.slice(0, 40)}, source ${i + 1}`,
+        url: `https://example.org/${at + i}`,
+        snippet: zh ? "试产线良率、界面阻抗与成本的最新数据，附测试条件与样本量。" : "Pilot-line yield, interface resistance and cost, with test conditions and sample sizes.",
+      });
+      return new Promise((r) => setTimeout(() => r({ results: [hit(0), hit(1), hit(2)], pages: [{ title: hit(3).title, url: hit(3).url, text: hit(3).snippet }] }), 700));
+    }
     case "rag_list_documents":
       return [
         { id: 1, name: "Product requirements v3.pdf", chunks: 84, enabled: true },
@@ -1644,6 +1661,12 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
         Array.from({ length: 24 }, (_, i) => `第 ${i + 1} 步:读一点、想一点、再决定下一步该做什么。`).join("\n") +
         "\n</think>\n\n" +
         "收到。这是浏览器预览的模拟输出 — the mock stream after a simulated prompt-processing phase.";
+      // Deep Research and the knowledge-base report: their queries, what is
+      // still missing, and the report itself, by the prompt that asks.
+      const zhAsk = /[一-龥]/.test(sysAll);
+      const wantsPlan = /网络搜索查询词|web search queries covering/.test(sysAll);
+      const wantsGaps = /你在做深度调研|You are doing deep research/.test(sysAll);
+      const wantsReport = /撰写一篇结构清晰|生成一篇结构清晰|long-form English report|clear, objective (English|overview) report/.test(sysAll);
       const demoStep = msgs.filter((m) => m.role !== "system" && /<tool_result/.test(m.content)).length;
       const call = (name: string, a: Record<string, unknown>) => `<tool_call>${JSON.stringify({ name, arguments: a })}</tool_call>`;
       const DEMO = [
@@ -1683,7 +1706,14 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       // 回显网页 / echo page: the page a probe put in window.__chatyEchoPage,
       // as a model's reply — any page's picture tried in the app's own view.
       const echoPage = (globalThis as { __chatyEchoPage?: string }).__chatyEchoPage;
-      if (wantsDemo && !isTitleReq) reply = longThink ? thinkLong(DEMO[Math.min(demoStep, DEMO.length - 1)]) : DEMO[Math.min(demoStep, DEMO.length - 1)];
+      // The design canvas: a café's page asked for, and moved to the evening.
+      const cafe = /咖啡馆|café page/i.test(last);
+      if (/正在修改一个单文件 HTML|editing a single-file HTML/.test(sysAll) && last.includes("Aurora Roasters")) reply = CAFE_EVENING;
+      else if (cafe && !isTitleReq) reply = `${zhAsk ? "一个单文件页面，配色取自烘焙的暖调：" : "One file, in the warm tones of a roast:"}\n\n${"```"}html\n${CAFE_PAGE}\n${"```"}\n\n${zhAsk ? "在画布里可以边看边改。" : "Open it in the canvas to change it as you look at it."}`;
+      else if (wantsPlan) reply = zhAsk ? "固态电池 量产 时间表 2027\n硫化物电解质 界面阻抗 进展\n固态电池 成本 每千瓦时" : "solid-state battery mass production timeline 2027\nsulfide electrolyte interface resistance progress\nsolid-state battery cost per kWh";
+      else if (wantsGaps) reply = zhAsk ? "半固态电池 装车 车型\n固态电池 低温 循环寿命 实测" : "semi-solid batteries cars shipping today\nsolid-state battery cycle life cold weather tests";
+      else if (wantsReport) reply = mockReport(zhAsk, /综述报告|overview report/.test(sysAll));
+      else if (wantsDemo && !isTitleReq) reply = longThink ? thinkLong(DEMO[Math.min(demoStep, DEMO.length - 1)]) : DEMO[Math.min(demoStep, DEMO.length - 1)];
       else if (/回显网页|echo page/i.test(last) && echoPage && !isTitleReq) reply = "做好了:\n\n```html\n" + echoPage + "\n```\n\n完成。";
       else if (wantsLongPage && !isTitleReq) {
         const items = Array.from({ length: 600 }, (_, i) => `    <li class="item"><b>第 ${i + 1} 项</b> <span>说明文字 ${i}</span></li>`).join("\n");
@@ -2014,6 +2044,17 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       console.warn(`[devMock] unhandled command: ${cmd}`, args);
       return null;
   }
+}
+
+/** The report a research, or the knowledge base, comes to in the preview. */
+function mockReport(zh: boolean, kb: boolean): string {
+  if (kb)
+    return zh
+      ? "# 离线优先的产品，两套引擎，一个索引\n\n## 整体概览\n\n知识库由两份文档组成：产品需求定下离线优先的边界，架构笔记说明它怎么落地 [1][2]。\n\n## 关键要点\n\n- **断网可用**：每项功能都不依赖网络，导入、引用、报告都在本机完成 [1]。\n- **两套引擎一个协议**：上层不需要知道模型由谁在跑 [2]。\n- **向量与关键词并存**：两种排序合并后再取片段 [2]。\n\n## 文件之间的关联\n\n需求里的“逐文件引用”，对应架构中索引按文件保存片段的做法 [1][2]。\n\n## 结论\n\n两份文档互相印证，暂无冲突之处。"
+      : "# An offline-first product on two engines and one index\n\n## Overview\n\nThe knowledge base holds two documents: the requirements draw the line at offline first, and the architecture notes say how it is met [1][2].\n\n## Key points\n\n- **Works with the network off**: importing, citing and reporting all happen on the machine [1].\n- **Two engines, one protocol**: nothing above them knows which one runs a model [2].\n- **Vectors and words side by side**: the two rankings are merged before a passage is taken [2].\n\n## How the files relate\n\nThe citations per file asked for in the requirements rest on an index that keeps its passages by file [1][2].\n\n## Conclusion\n\nThe two agree, and nothing in them is at odds.";
+  return zh
+    ? "# 固态电池离量产还有多远\n\n全固态电池已走出实验室，进入小批量试产。真正的分水岭在 2027 年前后：届时能否把良率和成本压到可以装车的水平 [1][3]。\n\n## 现在走到哪一步\n\n半固态方案已经装车，全固态仍以样品和试产线为主 [2]。三条技术路线的进度并不一致：\n\n| 路线 | 优势 | 主要难点 | 进度 |\n|---|---|---|---|\n| 硫化物 | 离子电导率高 | 对空气敏感、界面阻抗 | 试产 |\n| 氧化物 | 稳定、耐高温 | 脆、难以成型 | 半固态已装车 |\n| 聚合物 | 易加工 | 室温电导率低 | 小规模应用 |\n\n## 卡在哪里\n\n- **界面**：固体与固体之间贴合不紧，充放电几百次后阻抗明显上升 [4]。\n- **成本**：目前每千瓦时的成本是液态电池的数倍，主要来自电解质和干燥环境 [3]。\n- **良率**：试产线的良率还不足以支撑大规模装车 [5]。\n\n## 时间表\n\n多家厂商把小批量装车定在 2027 年，规模化则普遍指向 2030 年之后 [1][5]。这些日期来自厂商自己的说法，历史上多次推迟。\n\n## 结论\n\n近两年能买到的“固态”大多是半固态。如果现在就要换车，没有必要为它等待。"
+    : "# How far solid-state batteries are from mass production\n\nAll-solid-state cells have left the lab for pilot lines. The turning point comes around 2027, when yield and cost either reach what a car needs or do not [1][3].\n\n## Where things stand\n\nSemi-solid packs are already in cars, while all-solid cells are still samples and pilot runs [2]. The three routes are not at the same point:\n\n| Route | Strength | Main difficulty | Stage |\n|---|---|---|---|\n| Sulfide | High conductivity | Air-sensitive, interface resistance | Pilot line |\n| Oxide | Stable, takes heat | Brittle, hard to form | Semi-solid in cars |\n| Polymer | Easy to process | Low conductivity when cool | Small scale |\n\n## What holds it back\n\n- **The interface**: solid against solid does not stay in contact, and resistance climbs after a few hundred cycles [4].\n- **Cost**: several times a liquid cell per kWh, most of it in the electrolyte and the dry rooms [3].\n- **Yield**: pilot lines do not yet turn out enough good cells for a car programme [5].\n\n## The timetable\n\nSeveral makers put small series in cars in 2027 and volume after 2030 [1][5]. The dates are the makers' own, and have slipped before.\n\n## Conclusion\n\nWhat is sold as solid-state in the next two years is mostly semi-solid. For a car needed now, it is no reason to wait.";
 }
 
 export function installDevMock() {

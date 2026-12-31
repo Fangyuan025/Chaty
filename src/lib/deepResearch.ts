@@ -54,6 +54,9 @@ export interface DROptions {
   /** Loaded context window, to size how much source text we feed the writer. */
   nCtx?: number;
   signal: DRSignal;
+  /** What to say where there is nothing to write from, in the language the
+   *  app is in: `lang` is the one asked of the model, which has two. */
+  nothing: string;
 }
 
 function stripThink(s: string): string {
@@ -274,7 +277,7 @@ export async function deepResearch(opts: DROptions, cb: DRCallbacks): Promise<vo
 
     if (opts.signal.cancelled) return;
     if (sources.length === 0) {
-      cb.onError(zh ? "未能检索到相关资料。" : "No sources could be retrieved.");
+      cb.onError(opts.nothing);
       return;
     }
 
@@ -292,6 +295,9 @@ export interface KBReportOptions {
   /** Loaded context window, to size how much source text we feed the writer. */
   nCtx?: number;
   signal: DRSignal;
+  /** What to say where there is nothing to write from, in the language the
+   *  app is in: `lang` is the one asked of the model, which has two. */
+  nothing: string;
 }
 
 /** Render an indented file tree from relative-path document names (folder import
@@ -339,7 +345,6 @@ function buildFileTree(names: string[]): string {
  *  the Deep Research writer; grounds on per-file document text (one citation per
  *  file) plus the folder structure, entirely offline. */
 export async function knowledgeReport(opts: KBReportOptions, cb: DRCallbacks): Promise<void> {
-  const zh = opts.lang === "zh";
   try {
     // ---- 1. read the knowledge base (file tree for structure context) ----
     cb.onPhase("planning", 0, 1);
@@ -368,7 +373,7 @@ export async function knowledgeReport(opts: KBReportOptions, cb: DRCallbacks): P
       .filter((d) => d.text.trim())
       .map((d, i) => ({ n: i + 1, title: d.name, url: "", snippet: d.text }));
     if (sources.length === 0) {
-      cb.onError(zh ? "知识库为空。" : "The knowledge base is empty.");
+      cb.onError(opts.nothing);
       return;
     }
     cb.onSources([...sources]);

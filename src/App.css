@@ -754,6 +754,23 @@ body {
 .tb-title-btn.open .tb-title-caret {
   transform: rotate(180deg);
 }
+/* A page's title, and the way back from it. */
+.tb-back {
+  flex: 0 1 auto;
+  margin-left: -4px;
+  padding-left: 5px;
+}
+.tb-back svg {
+  flex: none;
+  color: var(--text-dim);
+}
+.tb-back:disabled {
+  background: transparent;
+  cursor: default;
+}
+.tb-back:disabled svg {
+  opacity: 0.4;
+}
 .outline-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -1562,7 +1579,7 @@ body.resizing-x {
 
 /* ---------- Main / chat ---------- */
 .main {
-  position: relative; /* anchors the docked Deep Research view */
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -4314,139 +4331,54 @@ html[data-motion="reduce"] .sw.quick {
 .cmdk-foot kbd:last-of-type {
   margin-right: 3px;
 }
-
-/* ---------- Canvas design studio ---------- */
-.canvas-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 180;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  /* Clear of the window's top row: its buttons (the traffic lights on a Mac,
-     minimize / maximize / close elsewhere) stay above every overlay, and in
-     a short or narrow window the studio's own top-right buttons sat under
-     them, both clickable (issue #25). */
-  padding: max(3vh, 52px) 3vw 3vh;
-  background: var(--scrim);
+/* ---------- Design canvas ----------
+   A page of its own in the working area: the versions, the page and its code
+   from edge to edge under the top row, each column under a head of one height
+   and down to the window's foot. The message box is the code column's: under
+   all three it took the page's height, whose end was behind it. */
+.canvas-page {
+  padding-top: 44px;
 }
-/* Fullscreen: the studio takes the whole window, no margins or rounding.
-   The transition animates padding/max-width/radius both ways (100vw instead
-   of `none` so max-width interpolates). */
-.canvas-overlay {
-  transition: padding 0.28s ease;
+.codepane > .composer {
+  flex: none;
+  padding: 12px;
+  background: none;
+  border-top: 1px solid var(--border);
 }
-.canvas-overlay.full {
-  padding: 0;
-}
-.canvas-overlay.full .canvas {
-  max-width: 100vw;
-  border-radius: 0;
-  border-color: transparent;
-}
-/* macOS traffic lights sit over the window's top-left — keep clear of them. */
-:root[data-os="macos"] .canvas-overlay.full .canvas-head {
-  padding-left: 84px;
-}
-/* Elsewhere the window's own buttons (three of .win-btn's 44 px) stay over
-   the top-right, above the canvas: its buttons went under them. */
-:root:not([data-os="macos"]) .canvas-overlay.full .canvas-head {
-  padding-right: calc(3 * 44px + 14px);
-}
-.canvas {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  max-width: 1200px;
-  transition: max-width 0.28s ease, border-radius 0.28s ease, border-color 0.28s ease;
-  height: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-4);
-  overflow: hidden;
-}
-.canvas-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
-  transition: padding 0.28s ease;
-}
-.canvas-title {
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--text);
-}
-.canvas-ver-label {
-  font-size: 11.5px;
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
-.canvas-head-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-}
-.canvas-hbtn {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 10px;
-  font-size: 12.5px;
-  white-space: nowrap;
-  color: var(--text-dim);
-  background: transparent;
-  border: none;
-  border-radius: var(--r-md);
-  cursor: pointer;
-  transition: background var(--t-fast), color var(--t-fast);
-}
-.canvas-hbtn.icon {
-  width: 28px;
-  justify-content: center;
-  padding: 0;
-}
-.canvas-hbtn:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--ink-soft);
-}
-.canvas-hbtn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.canvas-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  font-size: 20px;
-  line-height: 1;
-  color: var(--text-dim);
-  background: transparent;
-  border: none;
-  border-radius: var(--r-md);
-  cursor: pointer;
-}
-.canvas-close:hover {
-  background: var(--surface-2);
-  color: var(--text);
+/* Nothing passes under it here. */
+.codepane > .composer::before {
+  display: none;
 }
 .canvas-body {
   display: flex;
   flex: 1;
   min-height: 0;
+  border-top: 1px solid var(--border);
+  container: canvas-body / inline-size;
+}
+.canvas-rail {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
 .canvas-versions {
-  width: 168px;
-  flex-shrink: 0;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 8px;
-  border-right: 1px solid var(--border);
-  background: var(--bg-elev);
+}
+.canvas-reset {
+  flex: none;
+  justify-content: center;
+  margin: 0 8px 8px;
+}
+/* With little room the versions are turned beside the page (VersionNav). */
+@container canvas-body (max-width: 680px) {
+  .canvas-rail,
+  .cv-divider.rail {
+    display: none;
+  }
 }
 .canvas-ver {
   display: flex;
@@ -4496,21 +4428,34 @@ html[data-motion="reduce"] .sw.quick {
   flex-direction: column;
 }
 .canvas-pane.codepane {
+  /* The message box wants this much, however far the divider is taken. */
+  min-width: min(280px, 56%);
   border-left: 1px solid var(--border);
   background: var(--code-bg, var(--bg-elev));
 }
 .cvp-head {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 4px;
+  box-sizing: border-box;
+  height: 38px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border);
-  background: var(--panel);
+}
+.cvp-title {
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.cvp-head .version-nav {
+  margin-top: 0;
 }
 .cvp-spacer {
   flex: 1;
 }
-.cvp-inspect,
+.cvp-btn,
 .cvp-tab {
   display: inline-flex;
   align-items: center;
@@ -4526,19 +4471,19 @@ html[data-motion="reduce"] .sw.quick {
   cursor: pointer;
   transition: background var(--t-fast), color var(--t-fast);
 }
-.cvp-inspect:hover:not(:disabled),
+.cvp-btn:hover:not(:disabled),
 .cvp-tab:hover:not(:disabled) {
   color: var(--text);
 }
-.cvp-inspect:hover:not(:disabled) {
+.cvp-btn:hover:not(:disabled) {
   background: var(--ink-faint);
 }
-.cvp-inspect.active,
+.cvp-btn.active,
 .cvp-tab.active {
   color: var(--text);
   background: var(--ink-soft);
 }
-.cvp-inspect:disabled,
+.cvp-btn:disabled,
 .cvp-tab:disabled {
   opacity: 0.45;
   cursor: default;
@@ -4550,14 +4495,14 @@ html[data-motion="reduce"] .sw.quick {
 }
 /* A narrow pane keeps the ways into it, and lets go of the count and the
    word beside the arrow. */
-.canvas-pane.codepane {
-  container: codepane / inline-size;
+.canvas-pane {
+  container: canvas-pane / inline-size;
 }
 .cvp-head {
   overflow-x: auto;
   scrollbar-width: none;
 }
-@container codepane (max-width: 400px) {
+@container canvas-pane (max-width: 400px) {
   .cvp-diffstat,
   .cvp-word {
     display: none;
@@ -4566,13 +4511,13 @@ html[data-motion="reduce"] .sw.quick {
     gap: 2px;
     padding: 6px;
   }
-  .cvp-inspect,
+  .cvp-btn,
   .cvp-tab {
     padding: 0 7px;
   }
 }
 @media (max-width: 900px) {
-  .canvas-versions {
+  .canvas-rail {
     max-width: 128px;
   }
 }
@@ -4652,15 +4597,16 @@ html[data-motion="reduce"] .sw.quick {
      (frozen solid in throttled background tabs) and drag on user wheel; the
      follow effect passes behavior:"smooth" itself. */
 }
-/* Resume-following pill: sticky at the container's bottom edge so it stays
-   visible wherever the user scrolled to. */
+/* Resume-following pill: sticky at the container's bottom right corner, so it
+   stays visible wherever the user scrolled to, the rows being as wide as the
+   longest. */
 .cvp-follow {
   position: sticky;
   bottom: 10px;
+  right: 12px;
   display: block;
   width: fit-content;
   margin-left: auto;
-  margin-right: 12px;
   padding: 4px 12px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -4680,9 +4626,36 @@ html[data-motion="reduce"] .sw.quick {
   outline: 1px solid var(--border-strong);
   outline-offset: -1px;
 }
+/* Whole, or not there: in a narrow pane it wraps below a line of nothing, out
+   of its one line's height, where it was cut down to a letter. */
 .cvp-scanning {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 19px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  overflow: hidden;
+  white-space: nowrap;
   font-size: 12px;
+  line-height: 19px;
   margin-right: 6px;
+}
+.cvp-scanning::before {
+  content: "";
+  flex: none;
+  width: 1px;
+  height: 19px;
+}
+.cvp-spacer:has(+ .cvp-scanning) {
+  display: none;
+}
+.cvp-scan-note {
+  padding: 0 4px 6px;
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  white-space: normal;
+  color: var(--text-dim);
 }
 
 /* Inspect selection: chips above the composer naming the target elements */
@@ -4883,6 +4856,11 @@ html[data-motion="reduce"] .sw.quick {
   position: relative;
   flex: 1;
   min-width: 0;
+}
+.canvas-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
   background: #ffffff;
 }
 .canvas-frame {
@@ -4905,13 +4883,29 @@ html[data-motion="reduce"] .sw.quick {
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(2px);
 }
+/* What went wrong on the page stands on the message box, as what Code asks
+   does. */
 .canvas-heal {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-elev);
+  max-width: 768px;
+  margin: 0 auto 8px;
+  padding: 8px 8px 8px 16px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+}
+@container composer (max-width: 560px) {
+  .canvas-heal {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .canvas-heal-actions {
+    justify-content: flex-end;
+  }
 }
 .canvas-heal-msg {
   flex: 1;
@@ -4970,51 +4964,6 @@ html[data-motion="reduce"] .sw.quick {
   color: var(--text);
   background: var(--ink-soft);
 }
-.canvas-foot {
-  flex: none;
-  border-top: 1px solid var(--border);
-}
-/* Why an iteration waits: centred over the box, under the same rule. */
-.canvas-held {
-  padding: 10px 14px 0;
-}
-/* The box a change is asked for in: the elements chosen for it, the words,
-   Send. One line high, for the page above it needs the room. */
-.canvas-composer {
-  margin: 10px 12px 12px;
-  padding: 6px 6px 6px 14px;
-  background: var(--composer-bg);
-  border: 1px solid var(--border);
-  border-radius: var(--composer-radius);
-  cursor: text;
-  transition: border-color var(--t-slow) var(--ease);
-}
-.canvas-composer:focus-within {
-  border-color: var(--border-strong);
-}
-.canvas-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.canvas-line .send-btn {
-  width: 32px;
-  height: 32px;
-}
-.canvas-input {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 0;
-  font-size: 13.5px;
-  color: var(--text);
-  background: transparent;
-  border: none;
-  outline: none;
-}
-.canvas-input:disabled {
-  opacity: 0.6;
-}
-
 /* ---------- Accessibility ---------- */
 /* Keyboard users get a clear focus ring on controls that lack their own
    (inputs/textareas already show an accent ring on focus). */
@@ -7428,247 +7377,77 @@ body:has(.live-overlay) .win-btn.close:hover {
 }
 
 /* Web-design mode chip in the composer */
-/* ---------- Deep Research (docked into the chat area) ---------- */
-.dr-view {
-  position: absolute;
-  inset: 44px 0 0 0;
-  z-index: 6;
+/* ---------- Deep Research, the knowledge-base report ----------
+   The studios' page: the thread and the box are theirs. What is its own is
+   how a search goes, over the report it ends in. */
+.dr-line {
   display: flex;
-  flex-direction: column;
-  background: var(--bg);
-  overflow: hidden;
-}
-.dr-panel {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  max-width: 880px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  padding: 22px 28px 16px;
-  box-sizing: border-box;
-}
-.dr-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 18px;
-}
-.dr-head .setup-title {
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-/* input card */
-.dr-input-row {
-  display: flex;
-  flex-direction: column;
+  align-items: baseline;
   gap: 12px;
-  padding: 14px 16px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  transition: border-color var(--t-slow) var(--ease);
-}
-/* KB report needs no topic box — a slim status line + the action button. */
-.dr-input-row.kb {
-  flex-direction: row;
-  align-items: center;
-  gap: 12px;
-}
-.dr-kb-hint {
-  flex: 1;
-  font-size: 12.5px;
-  color: var(--text-dim);
-  line-height: 1.5;
-}
-.dr-input-row:focus-within {
-  border-color: var(--border-strong);
-}
-.dr-input {
-  width: 100%;
-  resize: none;
-  min-height: 44px;
-  padding: 2px;
-  font: inherit;
-  font-size: 15px;
-  line-height: 1.55;
-  color: var(--text);
-  background: transparent;
-  border: none;
-  outline: none;
-  box-sizing: border-box;
-}
-.dr-input::placeholder {
-  color: var(--text-dim);
-}
-.dr-controls {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.dr-depth {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  color: var(--text-dim);
-}
-.dr-depth-select .csel-trigger {
-  font-size: 12.5px;
-  padding: 5px 8px;
-  background: var(--surface-2);
-  border-radius: var(--r-md);
-}
-.dr-controls .setup-dl {
-  margin-left: auto;
-  width: auto;
-  padding: 9px 24px;
-  border-radius: var(--r-md);
-  font-weight: 600;
-}
-.dr-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  /* Level with the box above; the scrollbar stands outside of it. */
-  margin: 18px -10px 0 0;
-  padding-right: 10px;
-}
-.dr-empty {
-  margin: 7vh auto 0;
-  max-width: 440px;
-  text-align: center;
+  min-height: 21px;
+  margin-bottom: 14px;
   font-size: 14px;
-  line-height: 1.75;
+  line-height: 21px;
+}
+.dr-found {
+  font-size: 12.5px;
   color: var(--text-dim);
-}
-/* progress pill */
-.dr-status {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 14px;
-  margin-bottom: 16px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  font-size: 13px;
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  backdrop-filter: blur(6px);
-}
-.dr-status-text {
-  font-weight: 600;
-  color: var(--text);
-}
-.dr-status-meta {
-  margin-left: auto;
-  color: var(--text-dim);
-  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .dr-queries {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 18px;
-}
-.dr-query {
-  max-width: 100%;
-  padding: 4px 11px;
-  font-size: 12px;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  font-size: 13.5px;
+  line-height: 1.5;
   color: var(--text-dim);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-full);
+}
+.dr-queries li {
+  display: flex;
+  gap: 9px;
+  min-width: 0;
+  animation: pane-in var(--t-med) var(--ease-out) both;
+}
+.dr-queries svg {
+  flex: none;
+  margin-top: 4px;
+  color: var(--text-faint);
+}
+.dr-queries span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .dr-reasoning {
-  margin-bottom: 18px;
-  padding: 12px 15px;
-  font-size: 12.5px;
-  line-height: 1.65;
+  margin: 0 0 16px;
   white-space: pre-wrap;
-  color: var(--text-dim);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-left: 3px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  border-radius: var(--r-md);
 }
-/* report — a comfortable centered reading column */
-.dr-report {
-  max-width: 700px;
-  margin: 0 auto;
-  font-size: 15.5px;
-  line-height: 1.8;
-  color: var(--text);
-}
-.dr-report > :first-child {
-  margin-top: 0;
-}
-.dr-report h1 {
-  font-size: 25px;
-  line-height: 1.3;
-}
-.dr-report h2 {
-  font-size: 19px;
-  margin-top: 1.7em;
-  padding-bottom: 0.3em;
-  border-bottom: 1px solid var(--border);
-}
-.dr-report h3 {
-  font-size: 16px;
-  margin-top: 1.4em;
-}
-.dr-report p {
-  margin: 0.85em 0;
-}
-.dr-report ul,
-.dr-report ol {
-  padding-left: 1.4em;
-}
-.dr-report li {
-  margin: 0.35em 0;
-}
-.dr-report a {
-  color: var(--link);
-  text-decoration: none;
-  word-break: break-word;
-}
-.dr-report a:hover {
-  text-decoration: underline;
-}
-.dr-export {
+.dr-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
+  gap: 8px;
+  margin-top: 16px;
 }
-.dr-export-meta {
-  margin-right: auto;
-  font-size: 12.5px;
+/* Nothing to type on a knowledge-base report: the box is its bar. */
+.input-row.cbox.dr-kb {
+  padding: 8px 8px 8px 18px;
+  cursor: default;
+}
+.dr-about {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
   color: var(--text-dim);
 }
-.dr-export .setup-dl {
-  width: auto;
-  padding: 9px 18px;
-  border-radius: var(--r-md);
-}
-
-/* Off-screen container; its innerHTML is copied into a print iframe for PDF. */
-.dr-print-root {
-  position: absolute;
-  left: -10000px;
-  top: 0;
-  width: 720px;
-  pointer-events: none;
+.dr-write {
+  flex: none;
 }
 
 /* ======================= Code mode (agentic coding) ======================= */
@@ -8603,6 +8382,12 @@ html[data-motion="reduce"] .prefill-label {
 .cm-diff {
   white-space: pre;
   overflow-x: auto;
+}
+/* Every row as wide as the longest: scrolled sideways, a change kept its
+   colour only as far as the pane had been wide. */
+.cm-rows {
+  width: max-content;
+  min-width: 100%;
 }
 .cm-dl {
   display: block;
@@ -10295,7 +10080,6 @@ html[data-motion="reduce"] .prefill-label {
 /* One close-button language across every panel. */
 .dl-close,
 .preview-close,
-.canvas-close,
 .settings-close {
   width: 28px;
   height: 28px;
@@ -10312,7 +10096,6 @@ html[data-motion="reduce"] .prefill-label {
 }
 .dl-close:hover,
 .preview-close:hover,
-.canvas-close:hover,
 .settings-close:hover {
   background: var(--surface-2);
   color: var(--text);
@@ -13094,9 +12877,6 @@ html[data-motion="reduce"] :is(.cm-session.is-busy .cm-session-title, .conv-item
 }
 .busy-note:not(.busy-dock) .busy-note-text {
   white-space: normal;
-}
-.dr-held {
-  padding-top: 10px;
 }
 
 /* Over a composer, a tab tucked behind the box's top edge: centred on it

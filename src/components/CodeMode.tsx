@@ -240,20 +240,22 @@ function LiveScanView({ scan }: { scan: LiveScan }) {
       onScroll={onScroll}
     >
       <div className="cm-diff">
-        {win > 0 && <div style={{ height: win * LIVE_ROW_H }} aria-hidden="true" />}
-        {scan.rows.slice(win, end).map((r, k) => {
-          const i = win + k;
-          return (
-            <div
-              key={i}
-              className={`cm-dl ${r.kind === "pending" ? "ctx cvp-pending" : r.kind}${r.found ? " cm-dl-found" : ""}${i === scan.head ? " cvp-scanhead" : ""}`}
-            >
-              <span className="cm-dl-mark">{r.kind === "add" ? "+" : r.kind === "del" ? "-" : " "}</span>
-              {r.text}
-            </div>
-          );
-        })}
-        {scan.rows.length > end && <div style={{ height: (scan.rows.length - end) * LIVE_ROW_H }} aria-hidden="true" />}
+        <div className="cm-rows">
+          {win > 0 && <div style={{ height: win * LIVE_ROW_H }} aria-hidden="true" />}
+          {scan.rows.slice(win, end).map((r, k) => {
+            const i = win + k;
+            return (
+              <div
+                key={i}
+                className={`cm-dl ${r.kind === "pending" ? "ctx cvp-pending" : r.kind}${r.found ? " cm-dl-found" : ""}${i === scan.head ? " cvp-scanhead" : ""}`}
+              >
+                <span className="cm-dl-mark">{r.kind === "add" ? "+" : r.kind === "del" ? "-" : " "}</span>
+                {r.text}
+              </div>
+            );
+          })}
+          {scan.rows.length > end && <div style={{ height: (scan.rows.length - end) * LIVE_ROW_H }} aria-hidden="true" />}
+        </div>
       </div>
       {!follow && (
         <button className="cvp-follow" onClick={() => setFollow(true)}>
@@ -542,13 +544,6 @@ const SUM_KEY: Record<WorkKind, TKey> = {
   other: "sumOther",
 };
 
-/** One kind of work as its words: the count, singular or plural (en carries
- *  both, "one|many"). */
-function sumPhrase(t: (k: TKey, v?: Record<string, string | number>) => string, kind: WorkKind, n: number): string {
-  const forms = t(SUM_KEY[kind], { n }).split("|");
-  return forms.length > 1 && n !== 1 ? forms[1] : forms[0];
-}
-
 /** A run of tool calls folded to one line (Settings → Code → collapse tool
  *  calls). While it is the run going on, the line says what its latest call
  *  is doing; once the model has spoken again, or the turn is over, what the
@@ -625,7 +620,7 @@ function ToolRun({
     label = (
       <span className="cm-run-label">
         {items.map((it, i) => {
-          let words = sumPhrase(t, it.kind, it.n);
+          let words = t(SUM_KEY[it.kind], { n: it.n });
           if (i > 0 && lang !== "zh") words = words.charAt(0).toLowerCase() + words.slice(1);
           return (
             <span key={it.kind}>
@@ -901,6 +896,9 @@ export function CodeMode({
   onActivity,
   onGoChat,
   onNotify,
+  page,
+  paged = false,
+  onLeavePage,
 }: {
   model: ModelInfo | null;
   /** With no model up, the ones to pick from (none while one is coming). */
@@ -974,7 +972,16 @@ export function CodeMode({
   /** A turn ended, or waits on you: for a notification when Chaty is not in
    *  front — the session, its title and what to say. */
   onNotify?: (sid: string, title: string, body: string) => void;
+  /** A page of the app's own in the session's place (the design canvas), and
+   *  whether it is up. */
+  page?: React.ReactNode;
+  paged?: boolean;
+  /** A session was asked for: the page makes way. */
+  onLeavePage?: () => void;
 }) {
+  /** The session itself is what is on screen: a page in its place takes no
+   *  answer for it, and what ends behind one has not been seen. */
+  const front = active && !paged;
   const { t, lang } = useI18n();
   const confirm = useConfirm();
   const choose = useChoice();
@@ -1034,8 +1041,8 @@ export function CodeMode({
   const queueSidRef = useRef(queueSid);
   queueSidRef.current = queueSid;
   const queueHeldRef = useRef<string | null>(null);
-  const activeRef = useRef(active);
-  activeRef.current = active;
+  const activeRef = useRef(front);
+  activeRef.current = front;
   const engineHeldRef = useRef(engineHeld);
   engineHeldRef.current = engineHeld;
   // Each session's permission mode, its own and kept across restarts; a
@@ -1354,18 +1361,18 @@ export function CodeMode({
 
   // Looked at: what its row said happened while you were away is seen.
   useEffect(() => {
-    if (!active || !(sid in marks)) return;
+    if (!front || !(sid in marks)) return;
     setMarks(({ [sid]: _seen, ...rest }) => rest);
-  }, [active, sid, marks]);
+  }, [front, sid, marks]);
   // The tab's hairline is a notice of its own: being back in Code mode is
   // seeing it, whichever session is open — the rows keep theirs until
   // opened. It stayed up, from chat, for a session you had not opened yet.
   const [doneSeen, setDoneSeen] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
-    if (!active) return;
+    if (!front) return;
     const done = Object.keys(marks).filter((k) => marks[k] === "done");
     setDoneSeen((cur) => (cur.size === done.length && done.every((k) => cur.has(k)) ? cur : new Set(done)));
-  }, [active, marks]);
+  }, [front, marks]);
 
   // Messages queued in a session whose turn ended while another was on
   // screen: sent once you are back in it.
@@ -1576,7 +1583,7 @@ export function CodeMode({
     if (asked) askedAt.current = performance.now();
   }, [asked]);
   useEffect(() => {
-    if (!active || !asked || (running && runSid !== null && runSid !== sid)) return;
+    if (!front || !asked || (running && runSid !== null && runSid !== sid)) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || dialogOpen() || (e.key === "Escape" && escTaken())) return;
       // A menu open in the box has these keys: Enter in it allowed the command.
@@ -1628,9 +1635,9 @@ export function CodeMode({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, asked, approval, ask, dirAsk, sudoAsk, running, runSid, sid]);
+  }, [front, asked, approval, ask, dirAsk, sudoAsk, running, runSid, sid]);
   useEffect(() => {
-    if (!active || asked || !running || (runSid !== null && runSid !== sid)) return;
+    if (!front || asked || !running || (runSid !== null && runSid !== sid)) return;
     const onKey = (e: KeyboardEvent) => {
       // Esc closes what is open over the session, and a search has its own:
       // the settings closed with it, and the turn behind them was stopped too.
@@ -1642,13 +1649,13 @@ export function CodeMode({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, asked, running, runSid, sid]);
+  }, [front, asked, running, runSid, sid]);
 
   // A session opened is ready to be typed in.
   const canType = !!model && !!workspace;
   useEffect(() => {
-    if (active && canType) toComposer();
-  }, [active, canType, sid]);
+    if (front && canType) toComposer();
+  }, [front, canType, sid]);
 
   /** Model-generated session titles by session id — once one exists it wins
    *  over the first-message fallback on every later persist. */
@@ -1896,6 +1903,7 @@ export function CodeMode({
   }
 
   function newSession() {
+    onLeavePage?.();
     // A pause belongs to the session it happened in (stuckRef is by session):
     // carried over, the next session's first turn opened with "the previous
     // attempt was paused after N identical calls…" and hotter sampling — the
@@ -1923,7 +1931,7 @@ export function CodeMode({
     };
 
   async function openSession(id: string) {
-    if (id === sid) return;
+    if (id === sid) return onLeavePage?.();
     // A session a turn is writing to opens as the turn has it, newer than
     // what was last saved.
     let parsed = boxOf(id)?.msgs;
@@ -1946,6 +1954,7 @@ export function CodeMode({
       parsed = boxOf(id)?.msgs ?? parsed;
       sidRef.current = id;
       setSid(id);
+      onLeavePage?.();
       // The draft survives a switch, but a reference to the session now open
       // would only quote it back to itself.
       setRefSessions((cur) => cur.filter((r) => r.id !== id));
@@ -3175,8 +3184,9 @@ export function CodeMode({
         />
       </aside>
 
-      <main className="code-main">
-        {active &&
+      {page}
+      <main className="code-main" style={paged ? { display: "none" } : undefined}>
+        {front &&
           headSlot &&
           createPortal(
             <div className="code-head" data-tauri-drag-region>

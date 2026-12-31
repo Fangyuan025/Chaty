@@ -28,6 +28,20 @@ describe("i18n locale contract", () => {
     }
   });
 
+  test("a count takes the form for one or for many, never both with the bar", () => {
+    expect(lookup("cmDiffSame", "en", { n: 1 })).toBe("1 unchanged line");
+    expect(lookup("cmDiffSame", "en", { n: 22 })).toBe("22 unchanged lines");
+    expect(lookup("cmDiffSame", "pt", { n: 22 })).toBe("22 linhas inalteradas");
+    for (const key of Object.keys(T) as TKey[]) {
+      for (const lang of ["zh", "en", "pt"] as const) {
+        const raw = lookup(key, lang);
+        if (!/\|/.test(raw) || !raw.includes("{n}")) continue;
+        expect(raw.split("|"), `${key} (${lang})`).toHaveLength(2);
+        expect(lookup(key, lang, { n: 3 }), `${key} (${lang})`).not.toContain("|");
+      }
+    }
+  });
+
   test("LANGS drives the switch: unique ids, native pair first", () => {
     const ids = LANGS.map((l) => l.id);
     expect(new Set(ids).size).toBe(ids.length);

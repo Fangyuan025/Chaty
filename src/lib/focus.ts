@@ -107,7 +107,8 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, open = true):
     if (at && at !== document.body && !ref.current?.contains(at)) return;
     const back = was.before as HTMLElement | null;
     const give = () => {
-      if (back && back !== document.body && back.isConnected) back.focus({ preventScroll: true });
+      // Gone from the screen with the page it was on, it cannot have it.
+      if (back && back !== document.body && back.getClientRects().length) back.focus({ preventScroll: true });
       else if (!dialogs.length) composer()?.focus({ preventScroll: true });
     };
     give();

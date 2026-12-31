@@ -71,6 +71,15 @@ describe("buildScanView — patch mode", () => {
     expect(v.rows.some((r) => r.kind === "add" && r.text.includes("Half"))).toBe(true);
   });
 
+  test("a marker being written is never a line of the page", () => {
+    const base = "<a>\n<b>one</b>\n<i>\n";
+    const whole = "<<<<<<< SEARCH\n<b>one</b>\n=======\n<b>two</b>\n>>>>>>> REPLACE\n";
+    for (let n = 1; n <= whole.length; n++) {
+      const rows = buildScanView(base, whole.slice(0, n)).rows.map((r) => r.text);
+      expect(rows.filter((r) => /^[>=]+/.test(r) || /REPL/.test(r)), JSON.stringify(whole.slice(0, n))).toEqual([]);
+    }
+  });
+
   test("mid-SEARCH stream anchors the scan on the matching source line", () => {
     const acc = "<<<<<<< SEARCH\n<button>Go</button>";
     const v = buildScanView(BASE, acc);

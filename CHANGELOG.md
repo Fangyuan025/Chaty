@@ -29,12 +29,31 @@
 - **A picture you attach is shown as a picture**, large enough to tell which it
   is, in chat and in Code. In the conversation it stands over your words, larger
   than it was, and not in a frame with them.
-- **The design canvas asks for a change in the same box**, with the elements you
-  picked in it. Code, Changes and Console are one switch, the versions and the
-  buttons above have no frames of their own, and in a small window every one of
-  them can be reached, where two were outside it.
 - **A menu stays in the window.** In a small one, the menus of the box open to
   the side that has room for them, and scroll if neither has.
+
+### Pages of their own
+
+- **Deep Research, the report on a knowledge base and the design canvas are
+  pages now**, in the conversation's place, where they lay over it with its
+  words showing past their edges. The arrow in the top row, or Esc, goes back to
+  the conversation, to the line it was read to.
+- **Deep Research begins as a conversation does**, with the box in the middle of
+  the page and what to begin with below it. What it searches for is listed as it
+  goes, the report comes in as a reply does, and a source is shown over its
+  number. Ask for another topic in the same box and its report goes below. It
+  is in ⌘K as well.
+- **The page you design has the whole height of the window.** Its code is beside
+  it with the message box at the foot of the code, the elements you picked in
+  it, and the versions are in a column of their own. Code, Changes and Console
+  are one switch, and in a small window every button can be reached. Full screen
+  is gone: the canvas fills the window, and more so with the sidebar folded.
+- **They take less work.** With a long conversation open, a report took 0.9
+  seconds of the window's time from start to end, where it took 2, and typing
+  its topic a quarter of what it did: the conversation is no longer kept up
+  behind them.
+- **Nothing acts behind them.** Searching in the conversation, stepping through
+  your questions, and Enter and Esc for what Code asks went to what was covered.
 
 ### Asked where you are looking
 
@@ -102,7 +121,9 @@
 - In the settings, the numbers of the sliders are in one column at the right,
   and in a narrow window a row's control goes under its words where it squeezed
   them.
-- Deep research shows how far it is in plain grey, without a red button.
+- A change being written on the canvas showed the marks that end it as lines of
+  the page.
+- A changed line keeps its colour to its end when a diff is scrolled sideways.
 - The microphone turns red while it records and does not pulse any more.
 - A model that lacks a file says "Incomplete", where it had an orange "!".
 - In a narrow window Code's model menu keeps its name with no folder open; it

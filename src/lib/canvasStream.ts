@@ -25,6 +25,11 @@ interface StreamPatch {
 
 const norm = (s: string) => s.replace(/\r/g, "").replace(/[ \t]+$/gm, "");
 
+/** The end of a side still being written, where the marker that closes it has
+ *  begun: `>>>>>` is no line of the page, and stood in it as one until the
+ *  rest of the marker had come. Nor is a line that has only been begun. */
+const MARK_BEGUN = /(?:^|\r?\n)(?:>+[ \t]*(?:R(?:E(?:P(?:L(?:A(?:CE?)?)?)?)?)?)?|={1,2})?$/;
+
 /** Parse completed SEARCH/REPLACE blocks plus the one still streaming in. */
 export function parseStreamPatches(text: string): StreamPatch {
   const done: StreamPatch["done"] = [];
@@ -42,10 +47,10 @@ export function parseStreamPatches(text: string): StreamPatch {
   const body = rest.slice(start.index + start[0].length);
   const sep = /\r?\n={3,}[^\n]*(?:\r?\n|$)/.exec(body);
   if (!sep || sep.index === undefined) {
-    return { done, active: { search: body, replace: null } };
+    return { done, active: { search: body.replace(MARK_BEGUN, ""), replace: null } };
   }
   const search = body.slice(0, sep.index);
-  const replace = body.slice(sep.index + sep[0].length);
+  const replace = body.slice(sep.index + sep[0].length).replace(MARK_BEGUN, "");
   return { done, active: { search, replace } };
 }
 
