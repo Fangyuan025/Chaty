@@ -76,7 +76,7 @@ import {
   rawMessageTokens,
 } from "./ctxBudget";
 import { failedOnPictures, withoutGonePictures } from "./gonePictures";
-import { dropOrphanThought, lastTextBlock, normalizeChannels, withoutToolCallSpans } from "./voiceText";
+import { dropOrphanThought, lastTextBlock, normalizeChannels, withoutHeaderStart, withoutToolCallSpans } from "./voiceText";
 import { asksAboutThePast, jitHintFor, missingArgLadder, type HintKey } from "./jitHints";
 import {
   argsExample,
@@ -92,6 +92,7 @@ import {
   callTag,
   closeOpenCalls,
   formatOf,
+  NAMELESS_CALL,
   oneCall,
   renderCall,
   setCallFormat,
@@ -133,6 +134,7 @@ import {
   XML_SCAFFOLD,
   xmlOpenTag,
   opensTheArgs,
+  thoughtEnd,
   xmlValueEnd,
   type LiveView,
 } from "./liveCall";
@@ -665,7 +667,12 @@ export function withoutNoteTags(text: string): string {
 }
 
 /** Prose outside every think block and before any tool call. */
-function proseAfter(raw: string): string {
+export function proseAfter(raw: string): string {
+  // An ATEM call is known by its recipient, which normalising takes out: the
+  // words end where its span begins.
+  const from = Math.max(0, thoughtEnd(raw));
+  const atem = atemCall(raw.slice(from));
+  if (atem) raw = raw.slice(0, from + atem.at);
   let t = normalizeChannels(withoutToolCallSpans(raw));
   const o = t.indexOf("<think>");
   const c0 = t.indexOf("</think>");
@@ -674,7 +681,9 @@ function proseAfter(raw: string): string {
   const open = t.indexOf("<think>");
   if (open !== -1) t = t.slice(0, open); // still thinking → prose so far only
   const tc = callStart(t);
-  return withoutNoteTags((tc === -1 ? t : t.slice(0, tc)).trim());
+  if (tc !== -1) t = t.slice(0, tc);
+  const nameless = t.search(NAMELESS_CALL);
+  return withoutNoteTags((nameless === -1 ? t : t.slice(0, nameless)).trim());
 }
 
 /** The first characters every call opener shares — see callStart. */
@@ -683,8 +692,12 @@ const CALL_OPENERS = ["<note>", "</note>", "<tool_call>", "<|tool_call>", "<|too
 /** The words so far, as the answer box shows them while they stream: a call
  *  whose opener is only partly written (`<tool_`, `<|tool`) is not words —
  *  held back, it no longer flashes up as text for a token or two. */
-function streamingProse(raw: string): string {
-  const t = proseAfter(raw);
+export function streamingProse(raw: string): string {
+  const t = proseAfter(withoutHeaderStart(raw));
+  // `<function>` with nothing after it yet: a call that names no tool, or not
+  // (see NAMELESS_CALL) — held back until the next tag says.
+  const shell = t.lastIndexOf("<function>");
+  if (shell !== -1 && "<param".startsWith(t.slice(shell + "<function>".length).trim())) return t.slice(0, shell).trimEnd();
   const lt = t.lastIndexOf("<");
   if (lt === -1) return t;
   const tail = t.slice(lt);
@@ -1792,6 +1805,9 @@ export function parseAionCall(text: string): ToolCall | null {
  *  same long call again, breaking it again. Exported for tests. */
 export function describeInvalidCall(raw: string, streak: number, lang: "zh" | "en"): string {
   const zh = lang === "zh";
+  // Muse-Glimmer's is told what is wrong with the call its span holds.
+  const span = atemCall(raw);
+  if (span) raw = atemAsCall(raw.slice(span.at)) ?? raw;
   const tag = raw.indexOf("<tool_call>");
   let body = tag === -1 ? raw : raw.slice(tag + "<tool_call>".length);
   const closeAt = body.indexOf("</tool_call>");
@@ -1835,6 +1851,10 @@ export function describeInvalidCall(raw: string, streak: number, lang: "zh" | "e
     what = zh
       ? "它用了 <ifm|tool_call> 写法但格式不对或没写完整:工具名紧跟在 <ifm|tool_call> 后面、单独一行;每个参数写成 <ifm|arg_key>参数名</ifm|arg_key> 加 <ifm|arg_value>值</ifm|arg_value>;最后以 </ifm|tool_call> 结束。"
       : "it uses the <ifm|tool_call> form but is malformed or unfinished: the tool name follows <ifm|tool_call> on its own line; each argument is <ifm|arg_key>name</ifm|arg_key> followed by <ifm|arg_value>value</ifm|arg_value>; and the call ends with </ifm|tool_call>.";
+  } else if (NAMELESS_CALL.test(body) && !/<function=/.test(body)) {
+    what = zh
+      ? "它的 <function> 没写工具名:要写成 <function=工具名>,每个参数写成 <parameter=参数名>值</parameter>,最后以 </function> 结束。"
+      : "its <function> names no tool: write <function=tool_name>, each argument as <parameter=argument_name>value</parameter>, and end with </function>.";
   } else if (/<function=/.test(body)) {
     what = zh
       ? "它用了 <function=…> 写法但没写完整:每个 <parameter=名字> 都要有对应的 </parameter>,最后要有 </function>。"
@@ -3883,6 +3903,19 @@ export function compactionStub(
  * of twenty thousand.
  */
 export function stubWrittenBodies(turn: string, lang: "zh" | "en"): string {
+  // An ATEM call is its span — no markers of its own around it. Passed over,
+  // every file Muse-Glimmer wrote stayed in the window whole. Its header is
+  // kept, and what follows it is written as the model writes it.
+  const span = atemCall(turn);
+  if (span && callAt(turn) === span.at) {
+    const call = turn.slice(span.at);
+    const end = /<\|eo[mt]\|>|(?=<\|start\|>)/.exec(turn.slice(span.body));
+    const inner = atemAsCall(call) ?? "";
+    const whole = inner.startsWith("<tool_call>") ? inner : `<tool_call>\n${inner.replace(/<\/tool_call>\s*$/, "").trimEnd()}\n</tool_call>`;
+    const slim = stubWrittenBodies(whole, lang);
+    if (slim === whole) return turn;
+    return `${turn.slice(0, span.body)}${slim.replace(/^<tool_call>\s*(?=<function=)/, "")}${end ? turn.slice(span.body + end.index) : ""}`;
+  }
   return turn.replace(CALL_BLOCK, (whole, body: string | undefined) => {
     // Re-written in the format it was written in: a native call turned into
     // JSON here would be a JSON call in the model's own history.
@@ -3951,6 +3984,9 @@ const TRAILING_CLOSERS = /(?:<\/[A-Za-z_][\w-]*>\s*){4,}(?:<\/?[\w-]*)?$/;
  * Exported for tests.
  */
 export function xmlRunsOn(raw: string): boolean {
+  // A call named by its recipient alone has no `<function=…>` to be found by.
+  const span = atemCall(raw);
+  if (span) raw = atemAsCall(raw.slice(span.at)) ?? raw;
   const fns = [...raw.matchAll(new RegExp(xmlOpenTag("function"), "g"))];
   if (!fns.length) return false;
   const body = raw.slice(fns[fns.length - 1].index);
@@ -5582,7 +5618,7 @@ export async function runAgentTurn(
         // Any of the formats a model may write a call in — Gemma's
         // `<|tool_call>` holds no `<tool_call>`, so looking for that alone
         // passed a broken Gemma call off as a final answer.
-        if (/<tool_call>|<\|tool_call>|<\|tool_call\|>|<\|tool_call_start\|>|<function=|<ifm\|tool_call|<function\s+name\s*=|<｜GCML｜/.test(callRegion(raw)) && step < maxSteps - 1) {
+        if ((atemCall(callRegion(raw)) || NAMELESS_CALL.test(callRegion(raw)) || /<tool_call>|<\|tool_call>|<\|tool_call\|>|<\|tool_call_start\|>|<function=|<ifm\|tool_call|<function\s+name\s*=|<｜GCML｜/.test(callRegion(raw))) && step < maxSteps - 1) {
           // Verbatim, like the tool-call path. Recording `proseOnly(raw)` here
           // stripped the very markup the nudge below is about — the model was
           // asked to fix a call it could no longer see — and it also made the

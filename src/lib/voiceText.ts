@@ -1,5 +1,7 @@
 // Text helpers shared by the composer's read-aloud and the live voice mode.
 
+import { withoutAtemCalls } from "./callFormat";
+
 const SOURCE_RE = /[【[（(]\s*来源\s*[\d０-９,，、\s]+[】\])）]/g;
 
 const THINK = "\x00THINK\x00";
@@ -24,7 +26,24 @@ const MARKER_WORDS = [
 ];
 const CHANNEL_NAMES = ["analysis", "thought", "thinking", "final"];
 function trimPartialMarker(s: string): string {
-  return trimPartialOlalaHeader(trimPartialInklingHeader(trimPartialRecipient(trimPartialTag(s))));
+  return trimPartialOlalaHeader(trimPartialInklingHeader(trimPartialRecipient(trimPartialStart(trimPartialTag(s)))));
+}
+
+/// `<|start|>` opens a message, and `assistant to=…` comes after it a token at
+/// a time: until the recipient has begun (trimPartialRecipient's part), the
+/// words between are protocol. Shown, a `to` stood at the end of the text for
+/// a moment at every span.
+function trimPartialStart(s: string): string {
+  const m = /<[|｜]start[|｜]>[ \t]*([a-z]*[ \t]*[a-z]*)$/.exec(s.slice(-32));
+  if (!m || !m[1] || !"assistant to".startsWith(m[1].replace(/[ \t]+/, " "))) return s;
+  return s.slice(0, s.length - m[1].length);
+}
+
+/// The first token of an ATEM reply is ` to`, before anything says that it is
+/// one. While a reply streams it waits for the next; a finished reply of that
+/// one word is the word.
+export function withoutHeaderStart(s: string): string {
+  return /^[ \t]+to?$/.test(s) ? "" : s;
 }
 
 /// Inkling opens a block with `<|message_model|>` and only then says what it
@@ -95,7 +114,7 @@ function trimPartialTag(s: string): string {
  *  the reply; the whole span goes, an unfinished one included. Display only —
  *  the recorded turn keeps every token of it. */
 export function withoutToolCallSpans(s: string): string {
-  return s
+  return withoutAtemCalls(s)
     // Inkling's call block: the tool's name, its marker and the JSON.
     .replace(/(?:<\|message_model\|>)?[\w.-]*<\|content_invoke_tool_(?:json|text)\|>[\s\S]*?(?:<\|end_message\|>|$)/g, "")
     // Olala's tools channel: `<toolcalls><call …>…</call></toolcalls>`.

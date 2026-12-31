@@ -190,15 +190,49 @@ export function atemAsCall(text: string): string | null {
       .replace(/<atem:parameter\s+name\s*=\s*"([^"]*)"\s*>/g, "<parameter=$1>")
       .replace(/<\/atem:parameter>/g, "</parameter>");
   }
-  const t = body.trimStart();
-  if (t.startsWith("<tool_call>") || /<function(?:\s*[=:]|\s+name\s*=)/.test(body)) return body;
+  // What stands around the arguments may name nothing — `<function>` alone,
+  // `<tool_call>` with the arguments right in it: the recipient does. A name
+  // is looked for ahead of the arguments only: one inside them is text, and a
+  // file about tool calls is not a call.
+  const lead = /^\s*<tool_call>\s*/.exec(body)?.[0] ?? "";
+  let t = body.slice(lead.length).trimStart();
+  const args = t.startsWith("{") ? 0 : t.search(/<(?:parameter|param)\b/);
+  if (/<function(?:\s*[=:]|\s+name\s*=)/.test(args === -1 ? t : t.slice(0, args))) return body;
   if (t.startsWith("{")) {
+    if (lead) t = t.replace(/\s*<\/tool_call>\s*$/, "");
     if (/^\{\s*"name"\s*:/.test(t)) return `<tool_call>${t}</tool_call>`;
     const closed = end !== -1 || t.trimEnd().endsWith("}");
     return `<tool_call>{"name":${JSON.stringify(c.name)},"arguments":${t}${closed ? "}</tool_call>" : ""}`;
   }
-  return `<function=${c.name}>\n${body.replace(/^\n/, "")}`;
+  if (lead && !/^<(?:function>|parameter\b|param\b)/.test(t)) return body;
+  return `<function=${c.name}>\n${(lead ? t : body).replace(/^\s*<function>/, "").replace(/^\n/, "")}`;
 }
+
+/** `text` without the spans addressed to a tool, header and arguments and all;
+ *  one still being written runs to the end. For what a person reads: the
+ *  recipient is the only thing that marks such a span as a call, and once the
+ *  headers are taken out for display its arguments read as the reply —
+ *  Muse-Glimmer 1.5's `<function><parameter name=note>…` stood under its
+ *  words, and a whole file would have. */
+export function withoutAtemCalls(text: string): string {
+  if (!text.includes("to=")) return text;
+  let out = "";
+  let rest = text;
+  for (;;) {
+    const c = atemCall(rest);
+    if (!c) return out + rest;
+    out += rest.slice(0, c.at);
+    const body = rest.slice(c.body);
+    const end = /<\|eo[mt]\|>|(?=<\|start\|>)/.exec(body);
+    if (!end) return out;
+    rest = body.slice(end.index + end[0].length);
+  }
+}
+
+/** An XML call whose `<function>` names no tool. Not a call by itself, and not
+ *  words either: it is left out of the text, and a turn with nothing else in
+ *  it is sent back as a broken call. */
+export const NAMELESS_CALL = /<function>\s*<(?:parameter|param)\b/;
 
 /** Where the first tool call in a model's output begins, in any format; -1
  *  when there is none. */
@@ -278,6 +312,9 @@ export function formatOf(text: string): CallFormat {
   if (/<function\s+name\s*=/.test(text)) return "minicpm";
   if (text.includes("<|tool_call>")) return "gemma";
   if (text.includes("<|tool_call_start|>")) return "lfm";
+  // An ATEM call is the XML one whether or not it names its tool itself.
+  const atem = atemCall(text);
+  if (atem) text = atemAsCall(text.slice(atem.at)) ?? text;
   const at = text.indexOf("<tool_call>");
   const body = at === -1 ? text : text.slice(at + "<tool_call>".length);
   return !/^\s*\{/.test(body) && body.includes("<function=") ? "xml" : "json";

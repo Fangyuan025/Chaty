@@ -1706,11 +1706,15 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       // 回显网页 / echo page: the page a probe put in window.__chatyEchoPage,
       // as a model's reply — any page's picture tried in the app's own view.
       const echoPage = (globalThis as { __chatyEchoPage?: string }).__chatyEchoPage;
+      // Turns a probe put in window.__chatyReplies, one a step — a model's own
+      // output, looked at in the app.
+      const scripted = (globalThis as { __chatyReplies?: string[] }).__chatyReplies;
       // The design canvas: a café's page asked for, and moved to the evening.
       const cafe = /咖啡馆|café page/i.test(last);
       if (/正在修改一个单文件 HTML|editing a single-file HTML/.test(sysAll) && last.includes("Aurora Roasters")) reply = CAFE_EVENING;
       else if (cafe && !isTitleReq) reply = `${zhAsk ? "一个单文件页面，配色取自烘焙的暖调：" : "One file, in the warm tones of a roast:"}\n\n${"```"}html\n${CAFE_PAGE}\n${"```"}\n\n${zhAsk ? "在画布里可以边看边改。" : "Open it in the canvas to change it as you look at it."}`;
       else if (researched !== null) reply = researched;
+      else if (scripted && !isTitleReq) reply = scripted[Math.min(demoStep, scripted.length - 1)];
       else if (wantsDemo && !isTitleReq) reply = longThink ? thinkLong(DEMO[Math.min(demoStep, DEMO.length - 1)]) : DEMO[Math.min(demoStep, DEMO.length - 1)];
       else if (/回显网页|echo page/i.test(last) && echoPage && !isTitleReq) reply = "做好了:\n\n```html\n" + echoPage + "\n```\n\n完成。";
       else if (wantsLongPage && !isTitleReq) {

@@ -4,7 +4,7 @@ import { Markdown, StreamingContext } from "./Markdown";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./Icon";
 import { PrefillLeft, PrefillRing, usePrefill } from "./PrefillRing";
-import { dropOrphanThought, normalizeChannels, withoutToolCallSpans } from "../lib/voiceText";
+import { dropOrphanThought, normalizeChannels, withoutHeaderStart, withoutToolCallSpans } from "../lib/voiceText";
 import { parseThinking } from "../lib/reasoning";
 import { readsInCjk } from "../lib/cjk";
 
@@ -69,7 +69,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   if (streaming) streamedHere.current = true;
   const blocks = streamedHere.current;
 
-  const { reasoning, answer, thinking: open, hasThink } = parseThinking(withoutToolCallSpans(content));
+  const text = withoutToolCallSpans(streaming ? withoutHeaderStart(content) : content);
+  const { reasoning, answer, thinking: open, hasThink } = parseThinking(text);
   // An unclosed think block is "thinking" only while the reply streams. One
   // that was stopped, or ended by an error, is finished reasoning — it kept a
   // "Thinking" label and its dots running forever after (issue #18).
@@ -101,7 +102,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   // <think> block and any stray tags so a buggy/empty panel can never appear.
   if (hideThinking) {
     const answer = prepareCitations(
-      dropOrphanThought(normalizeChannels(withoutToolCallSpans(content)))
+      dropOrphanThought(normalizeChannels(text))
         .replace(/<think>[\s\S]*?<\/think>/g, "")
         .replace(/<think>[\s\S]*$/, "")
         .replace(/<\/?think>/g, ""),

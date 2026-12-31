@@ -151,6 +151,10 @@
 - A button's hint no longer lies over the menu it has opened.
 - The line of a running turn, an attachment taken off and the bar of a loading
   model go smoothly, where they were gone in one frame.
+- What Muse Glimmer writes to a tool in Code stays out of its message: a page it
+  was writing could stand there whole, next to the card that counted its lines.
+  Such a call that comes out broken is sent back to it, where the turn ended
+  there, and the files it wrote make room when the context fills.
 - A small file attached in Code could be read so fast that it was dropped with
   nothing said.
 - The line over Code's folded steps also names questions asked, skills used and
