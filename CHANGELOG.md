@@ -155,6 +155,9 @@
   was writing could stand there whole, next to the card that counted its lines.
   Such a call that comes out broken is sent back to it, where the turn ended
   there, and the files it wrote make room when the context fills.
+- While a model writes a file in Code, what it says first comes in as it is
+  said, and the line names the file from the moment it says it is writing one:
+  with a slow model it said "Writing" and nothing else for seconds at a time.
 - A small file attached in Code could be read so fast that it was dropped with
   nothing said.
 - The line over Code's folded steps also names questions asked, skills used and

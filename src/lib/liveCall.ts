@@ -8,7 +8,7 @@
 // screen, and tolerant of output that ends anywhere — mid-key, mid-escape,
 // mid-marker.
 
-import { atemAsCall, callStart, withoutCalls } from "./callFormat";
+import { atemAsCall, atemCall, callStart, withoutCalls } from "./callFormat";
 import { changeCounts, diffLines } from "./diff";
 
 export type LiveTool = "write_file" | "edit_file" | "multi_edit";
@@ -89,7 +89,8 @@ export function callingName(raw: string): string | null {
     OLALA_CALL_HEAD.exec(s) ??
     GCML_CALL_HEAD.exec(s) ??
     /^<tool_call>\s*([A-Za-z_][\w.-]*)\s*(?:<arg_key>|<\/tool_call>)/.exec(s);
-  return m ? m[1] : "";
+  // An ATEM call's recipient names it while its `<function=…` is coming in.
+  return m ? m[1] : (atemCall(raw.slice(callAt(raw)))?.name ?? "");
 }
 
 /** Where a turn's reasoning ends: past its last closing think marker — any
@@ -267,7 +268,9 @@ export function opensTheArgs(key: string, tool: string, after: string): boolean 
 }
 
 /** Tags that are the call's own scaffolding, never an argument. */
-export const XML_SCAFFOLD = new Set(["function", "tool_call", "parameter", "param"]);
+export const XML_SCAFFOLD = new Set([
+  "function", "tool_call", "parameter", "param", "function_call", "function_calls", "tool_calls", "invoke",
+]);
 
 /** `<path=a.ts>` — an argument written in the shape of the opener around it,
  *  name and value in one tag. A Qwen2.5 32B tune wrote read_file this way and
@@ -672,16 +675,16 @@ function gcmlArgs(body: string): Arg[] {
   return args;
 }
 
-/** The file write or edit being written at the end of `raw`, as far as it has
- *  got; null when the output is not (yet) such a call. */
-export function liveFileCall(raw: string): LiveView | null {
+/** The call being written at the end of `raw` and its arguments, as far as
+ *  they have arrived; null until its tool is named. */
+function callSoFar(raw: string): { name: string; args: Arg[] } | null {
   const s = callText(raw);
   if (s === null) return null;
   let name: string | undefined;
   let args: Arg[] = [];
   if (s.startsWith("<|tool_call>")) {
     const head = /^<\|tool_call>call:([\w.-]+)\s*\{/.exec(s);
-    if (!head || !LIVE_TOOLS.has(head[1])) return null;
+    if (!head) return null;
     name = head[1];
     args = gemmaArgs(s.slice(head[0].length));
   } else if (s.startsWith("<ifm|tool_call")) {
@@ -698,12 +701,12 @@ export function liveFileCall(raw: string): LiveView | null {
       name = nm[1];
       args = argKeyArgs(body.slice(nm[0].length));
     }
-    if (!name || !LIVE_TOOLS.has(name)) return null;
+    if (!name) return null;
   } else if (INKLING_CALL_HEAD.test(s)) {
     // Inkling: `<|message_model|>NAME<|content_invoke_tool_json|>` and
     // `{"name":"NAME","args":{…}}`.
     const head = INKLING_CALL_HEAD.exec(s);
-    if (!head || !LIVE_TOOLS.has(head[1])) return null;
+    if (!head) return null;
     name = head[1];
     const end = s.indexOf("<|end_message|>", head[0].length);
     args = jsonArgs(s.slice(head[0].length, end === -1 ? undefined : end).trimStart()).args;
@@ -711,7 +714,7 @@ export function liveFileCall(raw: string): LiveView | null {
     // GigaChat 4: `<｜GCML｜invoke name="NAME">` and its parameters, text
     // written as is (string="true"), the rest as JSON.
     const head = GCML_CALL_HEAD.exec(s);
-    if (!head || !LIVE_TOOLS.has(head[1])) return null;
+    if (!head) return null;
     name = head[1];
     const end = s.indexOf("</｜GCML｜invoke>", head[0].length);
     args = gcmlArgs(s.slice(head[0].length, end === -1 ? undefined : end));
@@ -721,18 +724,18 @@ export function liveFileCall(raw: string): LiveView | null {
     const j = jsonArgs(s.slice("<|tool_call|>".length, end === -1 ? undefined : end).trimStart());
     name = j.name;
     args = j.args;
-    if (!name || !LIVE_TOOLS.has(name)) return null;
+    if (!name) return null;
   } else if (OLALA_CALL_HEAD.test(s)) {
     // Olala: `<toolcalls><call …><name>NAME</name><arguments>{…}` in its tools
     // channel, the arguments a JSON object of their own.
     const head = OLALA_CALL_HEAD.exec(s);
-    if (!head || !LIVE_TOOLS.has(head[1])) return null;
+    if (!head) return null;
     name = head[1];
     const end = s.indexOf("</arguments>", head[0].length);
     args = jsonArgs(s.slice(head[0].length, end === -1 ? undefined : end).trimStart()).args;
   } else if (s.startsWith("<|tool_call_start|>")) {
     const head = /^<\|tool_call_start\|>\s*\[?\s*([\w.-]+)\s*\(/.exec(s);
-    if (!head || !LIVE_TOOLS.has(head[1])) return null;
+    if (!head) return null;
     name = head[1];
     args = lfmArgs(s.slice(head[0].length));
   } else {
@@ -754,8 +757,45 @@ export function liveFileCall(raw: string): LiveView | null {
       const end = body.indexOf("</function>", fn.index + fn[0].length);
       args = xmlArgs(body.slice(fn.index + fn[0].length, end === -1 ? undefined : end), end !== -1, fn[1].trim());
     }
-    if (!name || !LIVE_TOOLS.has(name)) return null;
+    if (!name) return null;
   }
+  return name ? { name, args } : null;
+}
+
+/** How a call being written begins: its tool ("" until named), what it says
+ *  to the user, and whether that is all there is of it yet — its `note` comes
+ *  ahead of its other arguments, and a file call's path is no name until it is
+ *  whole. Null when no call is being written. */
+export interface CallOpening {
+  name: string;
+  note: string;
+  pending: boolean;
+}
+export function callOpening(raw: string): CallOpening | null {
+  const s = callText(raw);
+  if (s === null) return null;
+  const c = callSoFar(raw);
+  // With no argument read, it has only begun — or is written in no way known
+  // here, and then its name is all there will be.
+  if (!c?.args.length) return { name: c?.name ?? "", note: "", pending: s.length < 160 };
+  const arg = c.args.find((a) => a.key === "note");
+  // Its closing tag comes in a piece at a time, and is not a word of it.
+  const said = (arg?.done ? arg.text : arg?.text?.replace(/<[^<>]*$/, "")) ?? "";
+  const file = LIVE_TOOLS.has(c.name);
+  return {
+    name: c.name,
+    // `…` is what a call sent back for a note was shown (see takeNote).
+    note: /\p{L}/u.test(said) ? said.trim() : "",
+    pending: c.args.every((a) => a.key === "note" || (file && PATH_KEYS.includes(a.key) && !a.done)),
+  };
+}
+
+/** The file write or edit being written at the end of `raw`, as far as it has
+ *  got; null when the output is not (yet) such a call. */
+export function liveFileCall(raw: string): LiveView | null {
+  const c = callSoFar(raw);
+  if (!c || !LIVE_TOOLS.has(c.name)) return null;
+  const { name, args } = c;
   const pick = (keys: string[]) => args.find((a) => keys.includes(a.key));
   const view: LiveView = { name: name as LiveTool };
   const path = pick(PATH_KEYS);

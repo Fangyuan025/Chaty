@@ -127,7 +127,9 @@ import {
   compactValue,
   callAt,
   callRegion,
+  callOpening,
   callingName,
+  type CallOpening,
   liveFileCall,
   unCdata,
   XML_COMPACT,
@@ -1843,7 +1845,7 @@ export function describeInvalidCall(raw: string, streak: number, lang: "zh" | "e
     what = zh
       ? '它用了 <function name="…"> 写法但格式不对或没写完整:每个参数写成 <param name="参数名">值</param>(值里有 <、& 或换行就用 <![CDATA[ … ]]> 包住),最后以 </function> 结束。'
       : 'it uses the <function name="…"> form but is malformed or unfinished: each argument is <param name="argument_name">value</param> (a value holding <, & or a line break goes inside <![CDATA[ … ]]>), and the call ends with </function>.';
-  } else if (/<tool_call>\s*[A-Za-z_][\w.-]*\s*<arg_key>/.test(raw) || raw.includes("<arg_key>")) {
+  } else if (/<\/?arg_(?:key|value)>/.test(raw)) {
     what = zh
       ? "它用了 <tool_call>工具名<arg_key>…</arg_key><arg_value>…</arg_value></tool_call> 写法但格式不对或没写完整:工具名紧跟在 <tool_call> 后面;每个参数写成 <arg_key>参数名</arg_key> 加 <arg_value>值</arg_value>;最后以 </tool_call> 结束。"
       : "it uses the <tool_call>tool_name<arg_key>…</arg_key><arg_value>…</arg_value></tool_call> form but is malformed or unfinished: the tool name follows <tool_call> directly; each argument is <arg_key>name</arg_key> followed by <arg_value>value</arg_value>; and the call ends with </tool_call>.";
@@ -4674,6 +4676,7 @@ export async function runAgentTurn(
    *  nothing, is dropped and the transcript left as it was. `ran`: what the
    *  call came back with, where it is one that was run. */
   const sayWhatBlocks = async (tool: string, ran?: string): Promise<string> => {
+    notCalling();
     if (opts.signal.cancelled) return "";
     const before = messages.length;
     pushUser(
@@ -4916,6 +4919,16 @@ export async function runAgentTurn(
   };
   let live: Live | null = null;
   let liveShownAt = 0;
+  /** The tool the host was told is being called: not until the call has more
+   *  to it than its words (see callOpening), and then until its step is up —
+   *  taken back as the writing ended, the words the call came with were what
+   *  was going on again, for a moment, before it ran. */
+  let callingShown: string | null = null;
+  const notCalling = () => {
+    if (callingShown === null) return;
+    callingShown = null;
+    cb.onCalling?.(null);
+  };
   const hostOnStep = cb.onStep;
   cb = {
     ...cb,
@@ -4927,6 +4940,7 @@ export async function runAgentTurn(
       // What a finished card needs is its diff and result; the arguments as
       // written, and the file they were written against, go no further.
       hostOnStep(st.live && st.status !== "running" ? { ...st, live: undefined } : st);
+      notCalling();
     },
   };
   const emitLive = (cur: Live) => {
@@ -4944,6 +4958,8 @@ export async function runAgentTurn(
     if (!cb.onLiveStep) return;
     const view = liveFileCall(raw);
     if (!view) return;
+    // A card says which file, or what goes in it: not before there is either.
+    if (!live && !view.path && view.content === undefined && !view.edits?.length) return;
     if (!live) live = { id: uid(), view, thinking: shownThought(raw), said: "", claimed: false, settled: false };
     const cur = live;
     cur.view = view;
@@ -4981,6 +4997,7 @@ export async function runAgentTurn(
 
   try {
     for (let step = 0; step < maxSteps; step++) {
+      notCalling();
       if (opts.signal.cancelled) return;
       // A card from the last round whose call never ran.
       withdrawLive();
@@ -5101,6 +5118,7 @@ export async function runAgentTurn(
       let overflowAt = 0;
       let liveTokens = 0;
       let calling: string | null = null;
+      let begun: CallOpening | null = null;
       /** The call stopped as soon as its name showed it would not run. */
       let blockedCall: string | null = null;
       let blockedWhy: Blocked = "plan";
@@ -5227,13 +5245,27 @@ export async function runAgentTurn(
             // Once a live card is up, the reasoning that led to it rides on
             // the card, above it, as it does on every finished step.
             if (!live) cb.onThinking(shownThought(raw));
+            // What a call says to the user comes first in it, and is shown as
+            // it is said: words, until there is more to the call than them.
+            // Muse-Glimmer took five seconds over a note, and the line said
+            // "Writing" with no file beside it for as long.
+            if (!begun || begun.pending) begun = callOpening(raw);
             // Words a live card already carries are shown there, not here too.
-            cb.onAssistantText(live?.said ? "" : streamingProse(raw));
+            cb.onAssistantText(live?.said ? "" : streamingProse(raw) || (begun?.note ?? ""));
             if (cb.onCalling || opts.blocked || noChange || owed) {
               const name = callingName(raw);
+              const named = begun?.pending ? null : name;
+              if (named !== callingShown) {
+                // A file's card comes up with its name, not at the next turn
+                // of its clock: between the two the line had no file.
+                if (named && !blockedCall) {
+                  liveShownAt = performance.now();
+                  showLive(raw);
+                }
+                cb.onCalling?.((callingShown = named));
+              }
               if (name !== calling) {
                 calling = name;
-                cb.onCalling?.(name);
                 // A change while planning: stopped here, before its content —
                 // a whole file written out only to be sent back.
                 const why = name && !blockedCall ? stopped(name) : null;
@@ -5365,7 +5397,6 @@ export async function runAgentTurn(
         return;
       }
       cb.onTrace?.({ kind: "raw", text: raw });
-      if (calling !== null) cb.onCalling?.(null);
       // The call as it finished, and the file it is shown against, before
       // anything can take the card over.
       if (cb.onLiveStep && !opts.signal.cancelled) {
@@ -5549,6 +5580,7 @@ export async function runAgentTurn(
         !currentPlan.some((t) => t.status !== "done") && saysDone(thinking)
       ) {
         doneAsks++;
+        notCalling();
         told = await tellDone(thinking);
         if (opts.signal.cancelled) return;
         if (told) {
@@ -5618,7 +5650,9 @@ export async function runAgentTurn(
         // Any of the formats a model may write a call in — Gemma's
         // `<|tool_call>` holds no `<tool_call>`, so looking for that alone
         // passed a broken Gemma call off as a final answer.
-        if ((atemCall(callRegion(raw)) || NAMELESS_CALL.test(callRegion(raw)) || /<tool_call>|<\|tool_call>|<\|tool_call\|>|<\|tool_call_start\|>|<function=|<ifm\|tool_call|<function\s+name\s*=|<｜GCML｜/.test(callRegion(raw))) && step < maxSteps - 1) {
+        // A GLM one that has lost its openers too — flint wrote a whole page as
+        // `write_file\npath</arg_key> index.html\n…`, and that was its answer.
+        if ((atemCall(callRegion(raw)) || NAMELESS_CALL.test(callRegion(raw)) || (callFormat() === "glm" && /<\/?arg_(?:key|value)>/.test(callRegion(raw))) || /<tool_call>|<\|tool_call>|<\|tool_call\|>|<\|tool_call_start\|>|<function=|<ifm\|tool_call|<function\s+name\s*=|<｜GCML｜/.test(callRegion(raw))) && step < maxSteps - 1) {
           // Verbatim, like the tool-call path. Recording `proseOnly(raw)` here
           // stripped the very markup the nudge below is about — the model was
           // asked to fix a call it could no longer see — and it also made the

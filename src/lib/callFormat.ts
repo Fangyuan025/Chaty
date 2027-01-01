@@ -155,7 +155,8 @@ const ATEM_TEXT = new Set(["self", "user", "commentary", "all"]);
 export function atemCall(text: string): { at: number; name: string; body: number } | null {
   const re = new RegExp(ATEM_HEAD, "g");
   for (let m: RegExpExecArray | null; (m = re.exec(text)); ) {
-    const name = m[1] ?? m[2];
+    // `to=functions.write_file`, the recipient as other families name it.
+    const name = (m[1] ?? m[2]).replace(/^(?:functions|tools)\.(?=.)/, "");
     if (!ATEM_TEXT.has(name)) return { at: m.index, name, body: m.index + m[0].length };
   }
   return null;
@@ -187,9 +188,15 @@ export function atemAsCall(text: string): string | null {
       .replace(/<\/?atem:function_calls>\n?/g, "")
       .replace(/<atem:invoke\s+name\s*=\s*"([^"]*)"\s*>/g, "<function=$1>")
       .replace(/<\/atem:invoke>/g, "</function>")
-      .replace(/<atem:parameter\s+name\s*=\s*"([^"]*)"\s*>/g, "<parameter=$1>")
+      .replace(/<atem:parameter\s+name\s*=\s*"([^"]*)"[^>\n]*>/g, "<parameter=$1>")
       .replace(/<\/atem:parameter>/g, "</parameter>");
   }
+  // A wrapper of another family's, a code fence, or the tool's own name as a
+  // tag: what is inside is the call. Taken for an argument, `<function_call>`
+  // held all the others, and the call ran without its path.
+  body = body
+    .replace(new RegExp(`^\\s*(?:(?:<(?:function_calls?|tool_calls|${c.name.replace(/[.]/g, "\\.")})>|\`\`\`(?:json|xml)?[ \\t]*\\n)\\s*)+`), "")
+    .replace(/^\s*\{\s*"(?:arguments|parameters|args)"\s*:\s*(?=\{)/, "");
   // What stands around the arguments may name nothing — `<function>` alone,
   // `<tool_call>` with the arguments right in it: the recipient does. A name
   // is looked for ahead of the arguments only: one inside them is text, and a
@@ -199,7 +206,8 @@ export function atemAsCall(text: string): string | null {
   const args = t.startsWith("{") ? 0 : t.search(/<(?:parameter|param)\b/);
   if (/<function(?:\s*[=:]|\s+name\s*=)/.test(args === -1 ? t : t.slice(0, args))) return body;
   if (t.startsWith("{")) {
-    if (lead) t = t.replace(/\s*<\/tool_call>\s*$/, "");
+    // What closes a wrapper or a fence is not the JSON's.
+    t = t.replace(/\}(?:\s*(?:<\/(?:tool_calls?|function_calls?|function|[a-z]+_[a-z_]+)>|```))+\s*$/, "}");
     if (/^\{\s*"name"\s*:/.test(t)) return `<tool_call>${t}</tool_call>`;
     const closed = end !== -1 || t.trimEnd().endsWith("}");
     return `<tool_call>{"name":${JSON.stringify(c.name)},"arguments":${t}${closed ? "}</tool_call>" : ""}`;
