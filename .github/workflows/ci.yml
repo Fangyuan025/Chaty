@@ -121,7 +121,7 @@ jobs:
       - name: System deps (Tauri v2 webkit + audio)
         run: |
           # apt-get, tried again when the mirror cannot be reached.
-          apt() { for i in 1 2 3 4; do sudo apt-get -o Acquire::Retries=3 "$@" && return 0; echo "apt-get $1 failed (try $i of 4)" >&2; sleep $((i * 20)); sudo apt-get update || true; done; return 1; }
+          apt() { for i in 1 2 3 4; do sudo timeout -k 15 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 "$@" && return 0; echo "apt-get $1 failed or hung (try $i of 4)" >&2; sleep $((i * 20)); sudo dpkg --configure -a || true; sudo timeout -k 15 300 apt-get update || true; done; return 1; }
           apt update
           apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
             librsvg2-dev patchelf libasound2-dev libssl-dev
@@ -227,7 +227,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1 # the staged name carries the target triple
       - name: System deps
         run: |
-          apt() { for i in 1 2 3 4; do sudo apt-get -o Acquire::Retries=3 "$@" && return 0; echo "apt-get $1 failed (try $i of 4)" >&2; sleep $((i * 20)); sudo apt-get update || true; done; return 1; }
+          apt() { for i in 1 2 3 4; do sudo timeout -k 15 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 "$@" && return 0; echo "apt-get $1 failed or hung (try $i of 4)" >&2; sleep $((i * 20)); sudo dpkg --configure -a || true; sudo timeout -k 15 300 apt-get update || true; done; return 1; }
           apt update && apt install -y ninja-build
       - name: Build chaty-sd (CPU)
         run: ./scripts/build-sd-sidecar.sh cpu
@@ -280,7 +280,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1 # the staged name carries the target triple
       - name: System deps
         run: |
-          apt() { for i in 1 2 3 4; do sudo apt-get -o Acquire::Retries=3 "$@" && return 0; echo "apt-get $1 failed (try $i of 4)" >&2; sleep $((i * 20)); sudo apt-get update || true; done; return 1; }
+          apt() { for i in 1 2 3 4; do sudo timeout -k 15 600 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 "$@" && return 0; echo "apt-get $1 failed or hung (try $i of 4)" >&2; sleep $((i * 20)); sudo dpkg --configure -a || true; sudo timeout -k 15 300 apt-get update || true; done; return 1; }
           apt update && apt install -y ninja-build
       - name: Build chaty-audio (CPU)
         run: ./scripts/build-audio-sidecar.sh cpu

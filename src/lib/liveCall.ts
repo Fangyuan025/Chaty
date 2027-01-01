@@ -8,7 +8,7 @@
 // screen, and tolerant of output that ends anywhere — mid-key, mid-escape,
 // mid-marker.
 
-import { atemAsCall, atemCall, callStart, withoutCalls } from "./callFormat";
+import { atemAsCall, atemCall, callStart, mendedHead, withoutCalls } from "./callFormat";
 import { changeCounts, diffLines } from "./diff";
 
 export type LiveTool = "write_file" | "edit_file" | "multi_edit";
@@ -60,6 +60,8 @@ const CONTENT_KEYS = ["content", "text", "contents", "body", "file_text"];
 const OLD_KEYS = ["old_string", "old_str", "old", "search", "from"];
 const NEW_KEYS = ["new_string", "new_str", "new", "replace", "to"];
 const EDITS_KEYS = ["edits", "changes", "replacements"];
+/** What a model calls the one argument it puts all the others in. */
+export const ARG_WRAPPERS = new Set(["args", "arguments", "parameters", "params", "input"]);
 
 /** The call at the end of the model's output, from where it opens; null when
  *  there is none yet or the model is still reasoning. A call quoted inside a
@@ -70,7 +72,7 @@ function callText(raw: string): string | null {
   if (at === -1) return null;
   // An ATEM call is read as the call its span holds (see atemAsCall).
   const s = raw.slice(at);
-  return atemAsCall(s) ?? s;
+  return mendedHead(atemAsCall(s) ?? s);
 }
 
 /** The tool a call being written is for: null while no call has begun, ""
@@ -290,6 +292,8 @@ export function compactValue(v: string): string {
 // and closed either way — read in order, each value consumed whole, so markup
 // inside a value is never taken for an argument.
 function xmlArgs(body: string, whole: boolean, tool: string): Arg[] {
+  // A list with no name on it is the edits.
+  if (LIVE_TOOLS.has(tool)) body = body.replace(/<parameter>(?=\s*\[)/, "<parameter=edits>");
   const args: Arg[] = [];
   const param = new RegExp(xmlOpenTag("parameter"), "g");
   // `</name>` where nothing is open and a value follows opens one too.
@@ -462,6 +466,49 @@ function jsonArgs(src: string): { name?: string; args: Arg[] } {
 }
 
 // ── gemma: call:name{key:<|"|>text<|"|>,n:5} ──
+const GEMMA_END = "<tool_call|>";
+/** The text at `i`, read as the call is when it runs (gemmaCallAt): a quote
+ *  closes it only where a value can end, and text that turns out to have no
+ *  quotes around it — a whole file after `content:`, which may open with
+ *  `"""` — goes on to the brace that closes the call. Ended at the first
+ *  quote, such a file was written to its last line with no line counted. */
+function gemmaText(s: string, i: number): { text: string; done: boolean; next: number } {
+  const unescaped = (t: string) => new Scan(`"${t}`).quoted('"').text;
+  const bare = () => {
+    const close = s.indexOf(GEMMA_END, i);
+    const end = close === -1 ? -1 : s.lastIndexOf("}", close);
+    return end > i
+      ? { text: s.slice(i, end), done: true, next: end }
+      : { text: withoutPartialMarker(s.slice(i), GEMMA_END), done: false, next: s.length };
+  };
+  const q = s[i];
+  if (q === '"') {
+    let j = i + 1;
+    while (j < s.length && s[j] !== '"') j += s[j] === "\\" ? 2 : 1;
+    const after = /^\s*/.exec(s.slice(j + 1, j + 200))![0].length + j + 1;
+    if (j < s.length && after < s.length && !",}]".includes(s[after])) return bare();
+    const sc = new Scan(s);
+    sc.i = i;
+    const v = sc.quoted('"');
+    return { text: v.text, done: v.done && after < s.length, next: sc.i };
+  }
+  if (q === "'") {
+    const plain = (t: string) => (t.includes("\n") ? t.replace(/\\'/g, "'") : unescaped(t.replace(/"/g, '\\"')));
+    for (let j = i + 1; j < s.length; j++) {
+      if (s[j] === "\\") {
+        j++;
+        continue;
+      }
+      if (s[j] !== "'") continue;
+      const rest = s.slice(j + 1, j + 120);
+      // What follows the quote is not all there: it may well be the closing one.
+      if (j + 1 + rest.length === s.length && /^\s*(?:,\s*["'<|\w]*\s*)?$/.test(rest)) return { text: plain(s.slice(i + 1, j)), done: false, next: s.length };
+      if (/^\s*(?:[}\]]|,\s*(?:[A-Za-z_]\w*\s*:|["']\w+["']\s*:|<\|"\|>|[{[]))/.test(rest)) return { text: plain(s.slice(i + 1, j)), done: true, next: j + 1 };
+    }
+    return { text: plain(s.slice(i + 1)), done: false, next: s.length };
+  }
+  return bare();
+}
 function gemmaArgs(src: string): Arg[] {
   const Q = '<|"|>';
   const sc = new Scan(src);
@@ -473,8 +520,9 @@ function gemmaArgs(src: string): Arg[] {
       sc.i++;
       continue;
     }
-    const key = /^([A-Za-z_][\w-]*)\s*:\s*/.exec(sc.s.slice(sc.i, sc.i + 80));
-    if (!key) return args;
+    const at = /^(?:<\|"\|>([^<\n]*)<\|"\|>|"([^"\n]*)"|'([^'\n]*)'|([A-Za-z_][\w-]*))\s*:\s*/.exec(sc.s.slice(sc.i, sc.i + 80));
+    if (!at) return args;
+    const key = [at[0], at[1] ?? at[2] ?? at[3] ?? at[4]];
     sc.i += key[0].length;
     if (sc.end) return args;
     if (sc.s.startsWith(Q, sc.i)) {
@@ -488,17 +536,28 @@ function gemmaArgs(src: string): Arg[] {
     } else if (Q.startsWith(sc.s.slice(sc.i))) {
       return args; // the opening marker itself is still arriving
     } else if (sc.s[sc.i] === '"' || sc.s[sc.i] === "'") {
-      const v = sc.quoted(sc.s[sc.i]);
+      const v = gemmaText(sc.s, sc.i);
       args.push({ key: key[1], text: v.text, done: v.done });
       if (!v.done) return args;
+      sc.i = v.next;
     } else if (sc.s[sc.i] === "{" || sc.s[sc.i] === "[") {
       const from = sc.i;
       const closed = sc.skipNested();
       args.push({ key: key[1], raw: sc.s.slice(from, sc.i), done: closed });
       if (!closed) return args;
     } else {
-      while (!sc.end && !",}".includes(sc.s[sc.i])) sc.i++;
-      args.push({ key: key[1], done: !sc.end });
+      const from = sc.i;
+      while (!sc.end && !",}]".includes(sc.s[sc.i])) sc.i++;
+      const word = sc.s.slice(from, sc.i).trim();
+      if (word.includes("\n")) {
+        const v = gemmaText(sc.s, from);
+        args.push({ key: key[1], text: v.text, done: v.done });
+        if (!v.done) return args;
+        sc.i = v.next;
+      } else {
+        const text = /^(?:true|false|null|-?[\d.]*)$/.test(word) ? undefined : word;
+        args.push({ key: key[1], ...(text === undefined ? {} : { text }), done: !sc.end });
+      }
     }
   }
 }
@@ -746,6 +805,10 @@ function callSoFar(raw: string): { name: string; args: Arg[] } | null {
       const j = jsonArgs(trimmed);
       name = j.name;
       args = j.args;
+      // Its name in a call of its own, and the arguments in the next one.
+      const apart = name && !args.length ? /^\{[^{}]*\}\s*<\/tool_call>\s*<tool_call>\s*(?=\{)/.exec(trimmed) : null;
+      const next = apart && jsonArgs(trimmed.slice(apart[0].length));
+      if (next && !next.name) args = next.args;
     } else if (glm) {
       name = glm[1];
       const end = trimmed.indexOf("</tool_call>");
@@ -758,6 +821,13 @@ function callSoFar(raw: string): { name: string; args: Arg[] } | null {
       args = xmlArgs(body.slice(fn.index + fn[0].length, end === -1 ? undefined : end), end !== -1, fn[1].trim());
     }
     if (!name) return null;
+  }
+  // Everything in one argument more, `args` or `arguments`, as the list of the
+  // tools writes them: what is in it is the call's (unwrappedArgs).
+  const wrapped = args.find((a) => ARG_WRAPPERS.has(a.key));
+  if (wrapped && LIVE_TOOLS.has(name) && args.every((a) => a === wrapped || a.key === "note")) {
+    const inner = jsonArgs(wrapped.raw ?? wrapped.text ?? "").args;
+    args = [...inner, ...args.filter((a) => a !== wrapped && !inner.some((b) => b.key === a.key))];
   }
   return name ? { name, args } : null;
 }
@@ -802,13 +872,14 @@ export function liveFileCall(raw: string): LiveView | null {
   if (path?.done && path.text) view.path = path.text;
   const note = pick(["note"]);
   if (note?.done && note.text?.trim()) view.note = note.text.trim();
+  const content = pick(CONTENT_KEYS);
   const editsArg = pick(EDITS_KEYS);
-  if (editsArg) {
+  // A file written whole is its content, whatever else was given with it.
+  if (editsArg && !(name === "write_file" && content?.text !== undefined)) {
     // XML writes the array as the parameter's text; the others as a value.
     view.edits = partialEdits(editsArg.raw ?? editsArg.text ?? "");
     return view;
   }
-  const content = pick(CONTENT_KEYS);
   if (content?.text !== undefined) {
     view.content = content.text;
     view.contentDone = content.done;

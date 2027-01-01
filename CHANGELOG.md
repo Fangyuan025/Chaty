@@ -158,6 +158,11 @@
 - While a model writes a file in Code, what it says first comes in as it is
   said, and the line names the file from the moment it says it is writing one:
   with a slow model it said "Writing" and nothing else for seconds at a time.
+- The lines of a file being written are counted as they come also where the
+  model writes its call in a way of its own: with a marker wrong, or with no
+  quotes around the file, as Gemma does at times, where the count stood at
+  nothing until the file was done. A change that names its file last is named
+  by the text it replaces, if one file read in the turn has it.
 - A small file attached in Code could be read so fast that it was dropped with
   nothing said.
 - The line over Code's folded steps also names questions asked, skills used and

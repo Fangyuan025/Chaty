@@ -95,6 +95,7 @@ import {
   NAMELESS_CALL,
   oneCall,
   renderCall,
+  repairXmlBleed,
   setCallFormat,
   type CallFormat,
 } from "./callFormat";
@@ -124,6 +125,7 @@ import { saysDone } from "./saysDone";
 import { changeCounts } from "./diff";
 import { liveRate } from "./liveRate";
 import {
+  ARG_WRAPPERS,
   compactValue,
   callAt,
   callRegion,
@@ -1391,45 +1393,6 @@ function parseNeedDirGrant(e: unknown): string | null {
   return msg.split("\t")[1] || null;
 }
 
-/** XML-attribute bleed (Qwen3.6 MoE, quick15 baseline pytest-7571: 15+ rounds
- *  of ONE task): the model fuses `<tool_call name="x">` XML with the JSON
- *  body and emits `{"name="search_code", …}` / `{"name="x">arguments": {…}}`.
- *  The generic "re-issue valid JSON" correction failed to break the attractor
- *  17 rounds straight — so parse the shape instead. Anchored to the object
- *  head; only ever tried AFTER a normal parse failed. */
-export function repairXmlBleed(body: string): string {
-  // Specific before general: {"name=read_file"… (value's opening quote
-  // dropped) must be caught before the plain name= rule eats the equals.
-  let b = body.replace(/^\{"name=([\w.-]+)"/, '{"name":"$1"');
-  b = b.replace(/^\{\s*"name=/, '{"name":');
-  // {"name":"tool">arguments": …  (or >"arguments": …) → ,"arguments": …
-  b = b.replace(/^(\{"name":"[\w.-]+")>\s*"?(\w+"\s*:)/, '$1,"$2');
-  // {"name":"tool">  with nothing usable after → a bare, argument-less call.
-  b = b.replace(/^(\{"name":"[\w.-]+")>\s*$/, "$1}");
-  // {"name":"tool","arguments>{…}  →  ,"arguments":{…}  (sympy-23950 dumps —
-  // the same XML-bracket bleed landing on the arguments key instead).
-  b = b.replace(/^(\{"name":"[\w.-]+"\s*,\s*)"arguments>\s*/, '$1"arguments":');
-  // django-13925 dumps, three more of the family:
-  // {"name{"name":"bash"…            — stuttered opener
-  b = b.replace(/^\{"name\{"name":/, '{"name":');
-  // {"name":"x",arguments":{…}       — opening quote dropped on the key
-  b = b.replace(/^(\{"name":"[\w.-]+"\s*,\s*)arguments"\s*:/, '$1"arguments":');
-  // {"name":"grep">\n{"pattern":…}   — args as a SEPARATE object after the tag
-  b = b.replace(/^(\{"name":"[\w.-]+")>\s*\{/, '$1,"arguments":{');
-  // postfix-round escapees (quick15@3.6 rerun dumps), same family:
-  // {"name{"bash",…                   — stutter fused with the VALUE
-  b = b.replace(/^\{"name\{"([\w.-]+)"\s*,/, '{"name":"$1",');
-  // {"name":"grep", {"pattern":…}}    — the arguments KEY dropped entirely
-  b = b.replace(/^(\{"name":"[\w.-]+"\s*,\s*)\{/, '$1"arguments":{');
-  // {"name":"grep"}\n{"pattern":…}    — name object CLOSED, args as a sibling
-  // object. Without this, balancedSlice "successfully" returns the bare name
-  // object and the arguments are silently dropped — the model then gets
-  // blamed for an empty-args call it never made (owner dev repro: grep/bash
-  // ladder spam while read_file args passed fine).
-  b = b.replace(/^(\{"name":"[\w.-]+")\}\s*\{/, '$1,"arguments":{');
-  return b;
-}
-
 /** Cut a body at the point where its outermost object/array CLOSES —
  *  string-aware. Recovers `{…}}` (extra trailing brace: the update_plan
  *  raw in the 13925 dump ended `]}}`) and valid JSON followed by prose.
@@ -2244,8 +2207,8 @@ export function parseToolCall(text: string): ToolCall | null {
  *  list itself writes them in (`args: { … }`) — taken out of the wrapper.
  *  flint 1.1 sent edit_file so three times, each read as a call with no
  *  arguments, until the tool was switched off. Only Chaty's own tools: none
- *  of them takes an argument by these names, and another server's might. */
-const ARG_WRAPPERS = new Set(["args", "arguments", "parameters", "params", "input"]);
+ *  of them takes an argument by these names (ARG_WRAPPERS), and another
+ *  server's might. */
 function unwrappedArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
   if (!args || typeof args !== "object" || !NATIVE_TOOL_NAMES.includes(name as AgentToolName)) return args;
   const keys = Object.keys(args).filter((k) => k !== "note");
@@ -2442,8 +2405,9 @@ function parseAnyCall(text: string): ToolCall | null {
     // distinct second call and stays untouched.
     if (Object.keys(args as Record<string, unknown>).length === 0) {
       const firstEnd = text.indexOf("</tool_call>", open);
-      const rest = (firstEnd === -1 ? "" : text.slice(firstEnd + "</tool_call>".length)).slice(0, 400);
-      const brace = rest.indexOf("{");
+      const rest = firstEnd === -1 ? "" : text.slice(firstEnd + "</tool_call>".length);
+      // It begins nearby; a file it holds may be of any length.
+      const brace = rest.slice(0, 400).indexOf("{");
       if (brace !== -1) {
         const cand = balancedSlice(rest.slice(brace));
         if (cand) {
@@ -4912,6 +4876,12 @@ export async function runAgentTurn(
     before?: string;
     readPath?: string;
     read?: Promise<void>;
+    /** For a change whose file comes last in the call: the files this turn
+     *  has read or written, and the one of them that holds the text it
+     *  replaces. To be shown — what is asked about and run goes by the path
+     *  the call itself gives. */
+    known?: Map<string, string>;
+    guess?: string;
     /** The step that runs the call has taken the card over. */
     claimed: boolean;
     /** …and reached an end: done, failed or denied. */
@@ -4947,12 +4917,43 @@ export async function runAgentTurn(
     if (cur.claimed || live !== cur) return;
     cb.onLiveStep?.({
       id: cur.id,
-      call: { name: cur.view.name, args: cur.view.path ? { path: cur.view.path } : {} },
+      call: { name: cur.view.name, args: (cur.view.path ?? cur.guess) ? { path: cur.view.path ?? cur.guess } : {} },
       status: "running",
       thinking: cur.thinking || undefined,
       ...(cur.said ? { said: cur.said } : {}),
-      live: { ...cur.view, before: cur.before, pending: true },
+      live: { ...cur.view, before: cur.view.path || !cur.guess ? cur.before : cur.known?.get(cur.guess), pending: true },
     });
+  };
+  const guessFile = (cur: Live) => {
+    const e = cur.view.edits?.find((x) => x.old);
+    const old = (e?.oldDone ? e.old : e?.old?.slice(0, e.old.lastIndexOf("\n") + 1)) ?? "";
+    if (cur.view.path || old.trim().length < 8) return;
+    if (!cur.known) {
+      cur.known = new Map();
+      const known = new Map<string, string>();
+      const paths = new Set(
+        stepsRun
+          .filter((x) => x.status === "done")
+          .reverse()
+          .flatMap(({ call: { name, args } }) =>
+            /^(read_file|multi_read|write_file|edit_file|multi_edit|edit_lines)$/.test(name) ? [args?.path, args?.paths].flat() : [],
+          )
+          .filter((x): x is string => typeof x === "string" && !!x),
+      );
+      void Promise.all(
+        [...paths].slice(0, 12).map((path) => readFull(path).then((text) => void known.set(path, text)).catch(() => {})),
+      ).then(() => {
+        // All of them or none: with one still out, two may hold the text.
+        cur.known = known;
+        guessFile(cur);
+        if (cur.guess) emitLive(cur);
+      });
+      return;
+    }
+    const all = [...cur.known].filter(([, text]) => text.includes(old)).map(([path]) => path);
+    // One file read by two of its names, `/ws/src/a.ts` and `src/a.ts`, is one.
+    const held = all.filter((p) => !all.some((q) => q !== p && p.replace(/\\/g, "/").endsWith(`/${q.replace(/\\/g, "/").replace(/^\.\//, "")}`)));
+    cur.guess = held.length === 1 ? held[0] : undefined;
   };
   const showLive = (raw: string) => {
     if (!cb.onLiveStep) return;
@@ -4969,7 +4970,8 @@ export async function runAgentTurn(
     if (view.path && cur.readPath !== view.path) {
       const path = view.path;
       cur.readPath = path;
-      cur.before = undefined;
+      // The file it was taken for: what it was drawn against stays.
+      cur.before = cur.known?.get(path);
       cur.read = readFull(path)
         .catch(() => "")
         .then((text) => {
@@ -4978,6 +4980,7 @@ export async function runAgentTurn(
           emitLive(cur);
         });
     }
+    guessFile(cur);
     emitLive(cur);
   };
   // A card whose step never reached an end goes: a call that did not run, or

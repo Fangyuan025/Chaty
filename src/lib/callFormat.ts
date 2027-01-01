@@ -538,3 +538,56 @@ export function argsExample(json: string): string {
   }
   return `arguments: ${json}`;
 }
+
+/** XML-attribute bleed (Qwen3.6 MoE, quick15 baseline pytest-7571: 15+ rounds
+ *  of ONE task): the model fuses `<tool_call name="x">` XML with the JSON
+ *  body and emits `{"name="search_code", …}` / `{"name="x">arguments": {…}}`.
+ *  The generic "re-issue valid JSON" correction failed to break the attractor
+ *  17 rounds straight — so parse the shape instead. Anchored to the object
+ *  head; a call is only parsed so AFTER a normal parse failed, and shown so
+ *  while it is written (mendedHead). */
+export function repairXmlBleed(body: string): string {
+  // Specific before general: {"name=read_file"… (value's opening quote
+  // dropped) must be caught before the plain name= rule eats the equals.
+  let b = body.replace(/^\{"name=([\w.-]+)"/, '{"name":"$1"');
+  b = b.replace(/^\{\s*"name=/, '{"name":');
+  // {"name":"tool">arguments": …  (or >"arguments": …) → ,"arguments": …
+  b = b.replace(/^(\{"name":"[\w.-]+")>\s*"?(\w+"\s*:)/, '$1,"$2');
+  // {"name":"tool">  with nothing usable after → a bare, argument-less call.
+  b = b.replace(/^(\{"name":"[\w.-]+")>\s*$/, "$1}");
+  // {"name":"tool","arguments>{…}  →  ,"arguments":{…}  (sympy-23950 dumps —
+  // the same XML-bracket bleed landing on the arguments key instead).
+  b = b.replace(/^(\{"name":"[\w.-]+"\s*,\s*)"arguments>\s*/, '$1"arguments":');
+  // django-13925 dumps, three more of the family:
+  // {"name{"name":"bash"…            — stuttered opener
+  b = b.replace(/^\{"name\{"name":/, '{"name":');
+  // {"name":"x",arguments":{…}       — opening quote dropped on the key
+  b = b.replace(/^(\{"name":"[\w.-]+"\s*,\s*)arguments"\s*:/, '$1"arguments":');
+  // {"name":"grep">\n{"pattern":…}   — args as a SEPARATE object after the tag
+  b = b.replace(/^(\{"name":"[\w.-]+")>\s*\{/, '$1,"arguments":{');
+  // postfix-round escapees (quick15@3.6 rerun dumps), same family:
+  // {"name{"bash",…                   — stutter fused with the VALUE
+  b = b.replace(/^\{"name\{"([\w.-]+)"\s*,/, '{"name":"$1",');
+  // {"name":"grep", {"pattern":…}}    — the arguments KEY dropped entirely
+  b = b.replace(/^(\{"name":"[\w.-]+"\s*,\s*)\{/, '$1"arguments":{');
+  // {"name":"grep"}\n{"pattern":…}    — name object CLOSED, args as a sibling
+  // object. Without this, balancedSlice "successfully" returns the bare name
+  // object and the arguments are silently dropped — the model then gets
+  // blamed for an empty-args call it never made (owner dev repro: grep/bash
+  // ladder spam while read_file args passed fine).
+  b = b.replace(/^(\{"name":"[\w.-]+")\}\s*\{/, '$1,"arguments":{');
+  return b;
+}
+
+/** How much of a call the mending above looks at. */
+const HEAD_CHARS = 240;
+/** A JSON call still being written, its head put right as it will be when it
+ *  is run. Left as it was written, such a call showed neither its file nor a
+ *  line of it: fifteen of 383 recorded ones, all of which ran. */
+export function mendedHead(call: string): string {
+  const at = /^(?:<tool_call>)?\s*(?=\{\s*")/.exec(call)?.[0].length;
+  if (at === undefined) return call;
+  const head = call.slice(at, at + HEAD_CHARS);
+  const mended = repairXmlBleed(head);
+  return mended === head ? call : call.slice(0, at) + mended + call.slice(at + HEAD_CHARS);
+}

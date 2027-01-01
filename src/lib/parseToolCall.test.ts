@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseToolCall, repairUnclosedJson, repairXmlBleed } from "./agentLoop";
+import { parseToolCall, repairUnclosedJson } from "./agentLoop";
+import { repairXmlBleed } from "./callFormat";
 
 describe("repairXmlBleed — Qwen3.6 name= attractor (quick15 baseline, pytest-7571 raw dumps)", () => {
   it('parses {"name="tool","arguments":{…}} — colon written as equals', () => {
