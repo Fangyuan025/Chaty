@@ -56,7 +56,7 @@ A chat that shows its work. Reasoning streams into a panel you can fold away; on
 - **Rendered as it streams** — highlighted code, tables, KaTeX, Mermaid, and HTML you can run in place. Blocks render one by one, so a fast model doesn't make the window stutter.
 - **What's on, at a glance** — the message box itself shows what the next message will use: how hard the model thinks, picked right there, and web search or the knowledge base, each one click from off.
 - **Pictures in** — any vision model: a GGUF with its projector, or an MLX build.
-- **Canvas** — ask for a page and watch it build in a live preview beside its source; later changes land as patches.
+- **Canvas** — ask for a page and watch it build in a live preview beside its source; to change it, say what you want, read the plan in a few lines, and say yes. Every version stays a click away.
 - **Web search without a key**, full-text search across your history, and export to Markdown, JSON, a web page or PDF.
 - **Every answer kept** — regenerate or edit a question and the earlier version stays, ‹ 1 / 2 › to turn between them. Switch to another app and a notification says when a reply, a Code turn, a picture or a download is done — click it to go back there. Click a chat's title for an outline of what you said in it, and search the settings from ⌘K.
 - **Your way** — follows your system's light or dark; warm or cool dark, paper or cream light, four code themes, one text size for chat and code, keyboard shortcuts, English · 简体中文 · Português.

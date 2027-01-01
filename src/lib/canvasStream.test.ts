@@ -1,9 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { buildScanView, parseStreamPatches } from "./canvasStream";
+import { readEdits } from "./canvasEdit";
+import { buildScanView } from "./canvasStream";
 
 const BASE = ["<html>", "<body>", "<h1>Old title</h1>", "<p>keep me</p>", "<button>Go</button>", "</body>", "</html>"].join("\n");
 
-describe("parseStreamPatches", () => {
+describe("readEdits, while it comes in", () => {
   test("completed and in-flight blocks are separated", () => {
     const acc = [
       "<<<<<<< SEARCH",
@@ -16,7 +17,7 @@ describe("parseStreamPatches", () => {
       "=======",
       "<button>Sta",
     ].join("\n");
-    const p = parseStreamPatches(acc);
+    const p = readEdits(acc);
     expect(p.done).toHaveLength(1);
     expect(p.done[0].replace).toBe("<h1>New title</h1>");
     expect(p.active?.search).toBe("<button>Go</button>");
@@ -25,7 +26,7 @@ describe("parseStreamPatches", () => {
 
   test("SEARCH still being copied has replace=null", () => {
     const acc = "<<<<<<< SEARCH\n<h1>Old ti";
-    const p = parseStreamPatches(acc);
+    const p = readEdits(acc);
     expect(p.done).toHaveLength(0);
     expect(p.active?.replace).toBeNull();
   });

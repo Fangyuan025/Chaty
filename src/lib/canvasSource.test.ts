@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from "vitest";
-import { annotate, buildFixPayload, fixInstruction, highlightLines, instrumentHtml, precheckScripts } from "./canvasSource";
+import { annotate, buildFixPayload, elementAt, elementName, elementSource, fixInstruction, highlightLines, instrumentHtml, precheckScripts } from "./canvasSource";
 
 describe("annotate", () => {
   test("tags real elements with data-cv and records their lines", () => {
@@ -162,15 +162,14 @@ describe("fixInstruction", () => {
     expect(zh).toContain("3 个问题");
     expect(zh).toContain("一次性修复全部 3 个问题");
     expect(zh).toContain("不要只修其中一项");
-    expect(zh).toContain("完整修正后的 HTML");
+    // How it is to be written is the canvas's to say, and it says it once.
+    expect(zh).not.toContain("完整修正后的 HTML");
     const en = fixInstruction(p, "en", "(how)");
     expect(en).toContain("ALL 3");
     expect(en).not.toMatch(/[一-鿿]/);
   });
-  it("two items demand both but skip the rewrite nudge", () => {
-    const s = fixInstruction("1. A\n2. B", "zh", "");
-    expect(s).toContain("全部 2 个问题");
-    expect(s).not.toContain("完整修正后的 HTML 更稳妥");
+  it("two items demand both", () => {
+    expect(fixInstruction("1. A\n2. B", "zh", "")).toContain("全部 2 个问题");
   });
 });
 
@@ -217,5 +216,42 @@ describe("instrumentHtml (muzzle-defeating source rewrite)", () => {
   it("empty handlers and empty scripts stay untouched", () => {
     const html = `<button onclick="">x</button><script></script>`;
     expect(instrumentHtml(html)).toBe(html);
+  });
+});
+
+describe("an element picked on the page", () => {
+  const page = `<!doctype html>
+<html>
+<head><style>.a > b { color: red }</style></head>
+<body>
+  <section class="menu" data-x="a > b">
+    <div><div>Espresso &amp; milk</div></div>
+    <img src="x.png">
+    <br/>
+  </section>
+  <p>A longer line of words than fits</p>
+</body>
+</html>`;
+  const a = annotate(page);
+  const id = (tag: string, n = 0) => a.tagOf.map((t, i) => (t === tag ? i : -1)).filter((i) => i >= 0)[n];
+
+  it("comes with its own source, to its own closing tag", () => {
+    const s = elementSource(page, a, id("section"));
+    expect(s.startsWith(`  <section class="menu" data-x="a > b">`)).toBe(true);
+    expect(s.endsWith("</section>")).toBe(true);
+    expect(elementSource(page, a, id("div"))).toBe(`    <div><div>Espresso &amp; milk</div></div>`);
+    expect(elementSource(page, a, id("div", 1))).toBe("<div>Espresso &amp; milk</div>");
+  });
+  it("one that has no closing tag is its tag alone", () => {
+    expect(elementSource(page, a, id("img"))).toBe(`    <img src="x.png">`);
+  });
+  it("is called by its tag and its first words", () => {
+    expect(elementName(page, a, id("section"))).toEqual({ tag: "section", words: "Espresso & milk" });
+    expect(elementName(page, a, id("p")).words.endsWith("…")).toBe(true);
+  });
+  it("a line of the page finds the element on it, and none for the styles", () => {
+    const line = page.split("\n").findIndex((l) => l.includes("<p>"));
+    expect(a.tagOf[elementAt(a, line)]).toBe("p");
+    expect(elementAt(a, 2)).toBe(-1);
   });
 });

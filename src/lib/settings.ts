@@ -114,6 +114,8 @@ export interface GenSettings extends ImageSettings, MusicSettings {
    *  echoes) or full-document rewrite (the system diffs the stream live —
    *  the reliable choice for smaller models). */
   canvasEditMode: "patch" | "rewrite";
+  /** The canvas says what it means to change, and waits for a yes. */
+  canvasPlanFirst: boolean;
   /** UI zoom (0.9–1.2). Applied via the native webview page zoom. */
   uiScale: number;
   /** Composer send key: plain Enter, or ⌘/Ctrl+Enter (Enter = newline). */
@@ -194,6 +196,7 @@ export const defaultSettings: GenSettings = {
   codeTheme: "chaty",
   chatCollapseCode: true,
   canvasEditMode: "patch",
+  canvasPlanFirst: true,
   uiScale: 1,
   sendKey: "enter",
   reduceMotion: false,

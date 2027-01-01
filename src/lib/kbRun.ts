@@ -17,6 +17,10 @@ export interface KbTaking {
   pct: number;
   /** The model that looks at its pictures is answering somebody. */
   waiting: boolean;
+  /** The chat model is looking at pictures in this lot, or is about to go on
+   *  with them: it stays loaded until no file with any is left. Switched or
+   *  ejected meanwhile, a scan that was half read was lost. */
+  looking: boolean;
   stopping: boolean;
 }
 export interface KbTook {
@@ -51,6 +55,8 @@ export function useKbState(): KbState {
   return useSyncExternalStore(subscribe, kbState);
 }
 
+/** Files that can have pictures in them, or are one. */
+const PICTURED = /\.(?:pdf|docx|xlsx|pptx|png|jpe?g|webp|bmp|gif)$/i;
 const base = (path: string) => path.split(/[/\\]/).pop() || path;
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -75,18 +81,22 @@ export async function kbTakeIn(paths: string[], captionImages: boolean, root?: s
   // Long enough, a folder of them, to be left alone with: how far it is on the
   // Dock icon, and the machine kept from sleeping over it.
   const work = startJob();
+  let looked = false;
   for (let i = 0; i < queue.length && !stop; i++) {
     const job = queue[i];
     const name = base(job.path);
-    const at = (frac: number, waiting: boolean) => {
+    const at = (frac: number, phase = "") => {
       const all = (i + frac) / queue.length;
       work.update(all);
-      set({ taking: { name, at: i + 1, of: queue.length, pct: Math.floor(all * 100), waiting, stopping: stop } });
+      if (phase === "wait" || phase === "vision") looked = true;
+      // Kept between two files of a folder, where it would come and go.
+      const looking = looked && queue.slice(i).some((j) => PICTURED.test(j.path));
+      set({ taking: { name, at: i + 1, of: queue.length, pct: Math.floor(all * 100), waiting: phase === "wait", looking, stopping: stop } });
     };
-    at(0, false);
+    at(0);
     const took = () => state.took!;
     try {
-      const fresh = await ragAddDocument(job.path, (p) => at(Math.min(Math.max(p.frac, 0), 1), p.phase === "wait"), job.root, job.captionImages);
+      const fresh = await ragAddDocument(job.path, (p) => at(Math.min(Math.max(p.frac, 0), 1), p.phase), job.root, job.captionImages);
       set({ took: fresh ? { ...took(), added: took().added + 1 } : { ...took(), same: took().same + 1 } });
       // A folder of small files goes by many to the second.
       if (fresh && Date.now() - shown > 1000) {

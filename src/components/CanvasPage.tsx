@@ -3,6 +3,7 @@ import { toComposer, useEsc } from "../lib/focus";
 import { imeEnter } from "../lib/ime";
 import { watchContentHeight } from "../lib/autoGrow";
 import { focusBoxText } from "../lib/composerBox";
+import { localSave } from "../lib/localSave";
 import { MOD } from "../lib/modKey";
 import { useMedia } from "../lib/useMedia";
 import { useI18n } from "../lib/i18n";
@@ -11,18 +12,25 @@ import { Icon } from "./Icon";
 import { STORAGE_SHIM } from "./Markdown";
 import { IconSendUp, IconStop } from "./icons";
 import { BusyNote } from "./BusyNote";
-import { DiffView } from "./DiffView";
+import { ChangeView, CodeEditor, CodeView, LiveView } from "./CanvasCode";
+import { CanvasFrame } from "./CanvasFrame";
+import { CanvasTalk } from "./CanvasTalk";
 import { Exit } from "./Exit";
+import type { Canvas } from "./useCanvas";
 import VersionNav from "./VersionNav";
-import { annotate, buildFixPayload, highlightLines, INSPECT_SHIM, instrumentHtml, precheckScripts } from "../lib/canvasSource";
-import { diffLines } from "../lib/diff";
-import { buildScanView } from "../lib/canvasStream";
-
-export interface CanvasVersion {
-  html: string;
-  /** Short label for the version list (e.g. "初始" / "修改：…" / "修复：…"). */
-  note: string;
-}
+import {
+  annotate,
+  buildFixPayload,
+  elementAt,
+  elementName,
+  elementSource,
+  highlightLines,
+  INSPECT_SHIM,
+  instrumentHtml,
+  precheckScripts,
+} from "../lib/canvasSource";
+import { buildScanView, fullDiffRows } from "../lib/canvasStream";
+import { baseOf, countsOf } from "../lib/canvasTask";
 
 /** A runtime error reported from inside the sandboxed preview. */
 interface CanvasError {
@@ -496,57 +504,42 @@ export function withShims(html: string, nonce: string): string {
   return html.slice(0, at) + shims + html.slice(at);
 }
 
-/** The design canvas: a page written by the model, shown beside its code, and
- *  changed by asking. A page of the app's own where the conversation was. The
- *  page being made has all the height there is: the message box is at the
- *  foot of the code beside it, and never over or under the page. */
+/** What is beside the page. */
+type View = "talk" | "code" | "diff" | "console";
+
+/** The design canvas: a page written by the model, changed by asking. The page
+ *  has all the height there is; beside it are the talk about it, its code,
+ *  what the last change did, and what it prints, with the message box at their
+ *  foot and never over the page. */
 export function CanvasPage({
+  canvas,
   open,
   shown,
-  versions,
-  index,
-  busy,
   held = null,
-  streamText = null,
-  onSelectVersion,
-  onReset,
-  onManualEdit,
-  onIterate,
-  onFix,
-  onStop,
+  planFirst,
+  onPlanFirst,
   onExport,
   onOpenExternal,
   onBack,
   sendKey = "enter",
 }: {
+  canvas: Canvas;
   /** Closed, it keeps what was typed and chosen, and draws nothing. */
   open: boolean;
   /** What the window shows now: another mode's page may be up. */
   shown: boolean;
-  versions: CanvasVersion[];
-  index: number;
-  busy: boolean;
   /** The engine is at work elsewhere — a Code turn, a chat reply, a load —
-   *  and says where: the box takes typing, an iteration waits. */
+   *  and says where: the box takes typing, a change waits. */
   held?: string | null;
-  /** The model's partial output while an iteration streams (null when idle) —
-   *  drives the Cursor-style live scan/diff in the code pane. */
-  streamText?: string | null;
-  onSelectVersion: (i: number) => void;
-  /** Drop all iterations back to v1 (guarded by a confirm dialog here). */
-  onReset: () => void;
-  /** A hand-written source edit — lands as a new version. */
-  onManualEdit: (html: string) => void;
-  onIterate: (instruction: string) => void;
-  onFix: (errorText: string) => void;
-  /** Abort the in-flight iteration (wired to the engine's cancel). */
-  onStop?: () => void;
+  planFirst: boolean;
+  onPlanFirst: (on: boolean) => void;
   onExport: (html: string) => void;
   onOpenExternal: (html: string) => void;
   onBack: () => void;
   sendKey?: "enter" | "modEnter";
 }) {
   const { t, lang } = useI18n();
+  const { versions, index, task, busy, stream } = canvas;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   /** No room in the box for the hint about its key. */
   const narrow = useMedia("(max-width: 1100px)");
@@ -556,58 +549,40 @@ export function CanvasPage({
   // the first, the count keeps the rest visible).
   const [errorCount, setErrorCount] = useState(0);
   const [muted, setMuted] = useState(false);
-  const [view, setView] = useState<"code" | "diff" | "console">("code");
+  const [view, setView] = useState<View>("talk");
   const [consoleLog, setConsoleLog] = useState<ConsoleEntry[]>([]);
-  // DEV-only pipeline diagnostics: how many console messages ARRIVED vs were
-  // kept, and why the last one was dropped — reads the fault location off the
-  // screen instead of guessing (the empty-console hunt).
-  const [conDiag, setConDiag] = useState({ raw: 0, dropped: "" });
   // Inferred scheme of the PREVIEWED page (shim postMessage). Drives the
   // stage backing: WebKit's dark-scheme subframe scrollbar has a transparent
   // track, so a white stage behind a dark page read as a blank white gutter.
   const [previewScheme, setPreviewScheme] = useState<"light" | "dark">("light");
   // Bumping remounts the iframe: scripts re-run from scratch (page refresh).
   const [reloadNonce, setReloadNonce] = useState(0);
-  // Inspect selection: cv ids the user clicked (⌘/Ctrl toggles membership).
+  // Elements picked on the page (⌘/Ctrl toggles membership).
   const [selected, setSelected] = useState<number[]>([]);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  // Caret's current line in the manual editor — drives the backdrop's
-  // active-line stripe (the textarea itself is transparent).
-  const [editLine, setEditLine] = useState(0);
-  const caretLine = (el: HTMLTextAreaElement) =>
-    el.value.slice(0, el.selectionStart ?? 0).split("\n").length - 1;
-  const editHlRef = useRef<HTMLPreElement>(null);
+  const sent = useRef<number[]>([]);
+  const [draft, setDraft] = useState<string | null>(null);
+  const editing = draft !== null;
+  const editorRef = useRef<HTMLTextAreaElement>(null);
   const [inspect, setInspect] = useState(false);
   const [hotLine, setHotLine] = useState<number | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const scrolled = useRef({ x: 0, y: 0 });
   const codeRef = useRef<HTMLDivElement | null>(null);
-  const prevCount = useRef(versions.length);
-  // Resizable layout: version-rail width and code-pane share, persisted.
-  const [railW, setRailW] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("chaty.canvasLayout") ?? "{}").railW ?? 150; } catch { return 150; }
-  });
   const [codePct, setCodePct] = useState(() => {
     try { return JSON.parse(localStorage.getItem("chaty.canvasLayout") ?? "{}").codePct ?? 44; } catch { return 44; }
   });
-  const [dragging, setDragging] = useState<null | "rail" | "split">(null);
+  const [dragging, setDragging] = useState(false);
   const confirmDialog = useConfirm();
   // The whole drag can land inside one JS task (fast hands, automation) —
   // before React commits `dragging`. The ref is the synchronous truth.
-  const dragRef = useRef<null | "rail" | "split">(null);
+  const dragRef = useRef(false);
   useEffect(() => {
-    try { localStorage.setItem("chaty.canvasLayout", JSON.stringify({ railW, codePct })); } catch { /* ignore */ }
-  }, [railW, codePct]);
+    localSave("chaty.canvasLayout", JSON.stringify({ codePct }));
+  }, [codePct]);
 
   const current = versions[index];
-
-  // Live scan while an iteration streams in.
-  // Guarded by `busy`: a scan view must be impossible unless a generation is
-  // actually running (a stray stream value once left the badge stuck on).
-  const scan = useMemo(
-    () => (busy && streamText !== null && streamText !== undefined && current ? buildScanView(current.html, streamText) : null),
-    [busy, streamText, current],
-  );
+  const before = index > 0 ? versions[baseOf(versions, index)] : undefined;
+  const writing = task?.stage === "writing";
 
   // Element↔code correspondence: annotate the source once per version; the
   // preview renders the annotated html, the code pane renders the ORIGINAL
@@ -619,44 +594,52 @@ export function CanvasPage({
   );
   const nonceRef = useRef(frameNonce);
   nonceRef.current = frameNonce;
-  const srcDoc = useMemo(
-    () => (annotated ? withShims(instrumentHtml(annotated.html), frameNonce) : ""),
-    [annotated, frameNonce],
+  const doc = useMemo(
+    () => ({ key: `${frameNonce}-${reloadNonce}`, src: annotated ? withShims(instrumentHtml(annotated.html), frameNonce) : "" }),
+    [annotated, frameNonce, reloadNonce],
   );
   const codeLines = useMemo(() => (current ? highlightLines(current.html) : []), [current]);
+  /** The change as it comes, against the page it is made in. */
+  const base = task ? versions[task.from] : undefined;
+  const scan = useMemo(() => (writing && stream !== null && base ? buildScanView(base.html, stream) : null), [writing, stream, base]);
+  const baseLines = useMemo(() => (base === current || !base ? codeLines : highlightLines(base.html)), [base, current, codeLines]);
   // Parent-context syntax gate: recovers the REAL SyntaxError text WebKit
   // muzzles inside the sandboxed frame ("Script error.").
   const precheckErrs = useMemo(
     () => (current ? precheckScripts(current.html, lang as "zh" | "en") : []),
     [current, lang],
   );
-  const diff = useMemo(
-    () => (index > 0 && current ? diffLines(versions[index - 1].html, current.html) : null),
-    [versions, index, current],
-  );
 
-  // A fresh iteration/fix landing = show WHAT CHANGED first, not a black box.
+  // A change being talked about is seen; one that came in while the code was
+  // read shows what it did there.
+  const stage = task?.stage;
   useEffect(() => {
-    if (versions.length > prevCount.current && versions.length >= 2) {
-      setView("diff");
+    if (stage === "planning" || stage === "failed") setView("talk");
+    else if (stage === "writing") setView((v) => (v === "code" ? v : "talk"));
+  }, [stage]);
+  const had = useRef(versions.length);
+  const flashNext = useRef(false);
+  useEffect(() => {
+    if (versions.length > had.current && versions.length >= 2) {
+      setView((v) => (v === "code" ? "diff" : v));
+      flashNext.current = versions[versions.length - 1].kind !== "hand";
     }
-    prevCount.current = versions.length;
+    had.current = versions.length;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [versions.length]);
 
   // Old error / hot line don't apply across version switches; and a version
-  // with no predecessor has no diff to show — fall back to the code view.
+  // with no predecessor has no change to show.
   useEffect(() => {
     setError(null); setErrorCount(0);
     setHotLine(null);
-    setPreviewScheme("light");
     // Keep entries from the CURRENT document generation: on WKWebView the
     // new srcdoc can post its first errors before this effect runs, and a
     // blind wipe ate them (the reported "console shows nothing" file).
     setConsoleLog((prev) => prev.filter((c) => c.nonce && c.nonce === nonceRef.current));
     setSelected([]);
-    setEditing(false);
-    if (index === 0 && view === "diff") setView("code");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setDraft(null);
+    if (index === 0) setView((v) => (v === "diff" ? "code" : v));
   }, [index, current?.html]);
 
   // The panel stays MOUNTED while closed (open=false renders nothing), so
@@ -667,10 +650,9 @@ export function CanvasPage({
     if (!open) {
       setConsoleLog([]);
       setError(null); setErrorCount(0);
-      setConDiag({ raw: 0, dropped: "" });
       setPreviewScheme("light");
+      setInspect(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   // Messages from the sandboxed (null-origin) preview: runtime errors + the
@@ -678,123 +660,101 @@ export function CanvasPage({
   useEffect(() => {
     if (!open) return;
     const onMsg = (e: MessageEvent) => {
-      const data = e.data as {
-        __chatyCanvasError?: CanvasError;
+      const data = (e.data ?? {}) as {
+        __chatyCanvasError?: CanvasError & { nonce?: string };
+        __chatyCvConsole?: { level: string; text: string; nonce?: string; fault?: boolean };
+        __chatyCvScheme?: "light" | "dark";
+        __chatyCvScroll?: { x: number; y: number };
+        __chatyCvSelect?: { cv: string; multi: boolean };
         __chatyCvHover?: string;
-        __chatyCvPick?: string;
+        __chatyCvEsc?: 1;
+        nonce?: string;
       };
-      const con = (data as { __chatyCvConsole?: { level: string; text: string; nonce?: string; fault?: boolean } })
-        ?.__chatyCvConsole;
-      if (con) {
-        if (import.meta.env.DEV) setConDiag((d) => ({ ...d, raw: d.raw + 1 }));
-        if (!con.nonce || con.nonce === nonceRef.current) {
-          setConsoleLog((prev) => foldConsoleEntry(prev, con));
-        } else if (import.meta.env.DEV) {
-          setConDiag((d) => ({ ...d, dropped: `${con.nonce}≠${nonceRef.current}` }));
-        }
+      const mine = (n?: string) => !n || n === nonceRef.current;
+      const con = data.__chatyCvConsole;
+      if (con && mine(con.nonce)) setConsoleLog((prev) => foldConsoleEntry(prev, con));
+      if (data.__chatyCvScheme && mine(data.nonce)) setPreviewScheme(data.__chatyCvScheme);
+      if (data.__chatyCvScroll && mine(data.nonce)) scrolled.current = data.__chatyCvScroll;
+      const err = data.__chatyCanvasError;
+      if (err && !muted && mine(err.nonce)) {
+        setError((prev) => prev ?? err);
+        setErrorCount((c) => c + 1);
       }
-      const scheme = (data as { __chatyCvScheme?: "light" | "dark"; nonce?: string })?.__chatyCvScheme;
-      if (scheme) {
-        const n = (data as { nonce?: string }).nonce;
-        if (!n || n === nonceRef.current) setPreviewScheme(scheme);
-      }
-      if (data?.__chatyCanvasError && !muted) {
-        const d = data.__chatyCanvasError as CanvasError & { nonce?: string };
-        if (!d.nonce || d.nonce === nonceRef.current) {
-          setError((prev) => prev ?? d);
-          setErrorCount((c) => c + 1);
-        }
-      }
-      const sel = (data as { __chatyCvSelect?: { cv: string; multi: boolean } })?.__chatyCvSelect;
-      if (sel && annotated) {
+      if (data.__chatyCvEsc) setInspect(false);
+      if (!annotated) return;
+      const line = (cv: string) => {
+        const ln = annotated.lineOf[Number(cv)];
+        // Its lines are gone to where they are read, and not otherwise: each
+        // element the pointer went over turned the pane to the code.
+        if (ln !== undefined) setHotLine(ln);
+      };
+      const sel = data.__chatyCvSelect;
+      if (sel) {
         const id = Number(sel.cv);
         setSelected((prev) => {
-          if (sel.multi) {
-            return prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
-          }
+          if (sel.multi) return prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
           return prev.length === 1 && prev[0] === id ? [] : [id];
         });
-        const line = annotated.lineOf[id];
-        if (line !== undefined && !scan) {
-          setView("code");
-          setHotLine(line);
-        }
+        line(sel.cv);
+        // What is to be done with it is typed next.
+        inputRef.current?.focus();
       }
-      const cv = data?.__chatyCvHover;
-      if (cv !== undefined && annotated) {
-        const line = annotated.lineOf[Number(cv)];
-        if (line !== undefined && !scan) {
-          setView("code");
-          setHotLine(line);
-        }
-      }
+      if (data.__chatyCvHover !== undefined) line(data.__chatyCvHover);
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
   }, [open, muted, annotated]);
-
-  // Follow the scan head while the model streams — unless the user scrolled
-  // away to inspect (wheel/touch breaks follow; a pill resumes it). A fresh
-  // generation always re-arms following.
-  const scanRef = useRef<HTMLDivElement | null>(null);
-  const [followScan, setFollowScan] = useState(true);
-  // Rows outside a window around the head render as two spacer blocks, so a
-  // long document doesn't rebuild thousands of DOM rows every stream tick.
-  const [scanWin, setScanWin] = useState(0);
-  const SCAN_ROW_H = 19; // .cvp-code line-height — spacer math relies on it
-  const SCAN_OVERSCAN = 140;
-  useEffect(() => {
-    if (busy) setFollowScan(true);
-  }, [busy]);
-  useEffect(() => {
-    if (!scan) return;
-    if (followScan) {
-      const head = scan.scanIndex ?? scan.rows.length - 1;
-      setScanWin(Math.max(0, head - SCAN_OVERSCAN));
-    }
-  }, [scan, followScan]);
-  useEffect(() => {
-    if (!followScan || !scan || scan.scanIndex === null || !scanRef.current) return;
-    // Row-arithmetic scroll (rows are a fixed 19px): element-based
-    // scrollIntoView chases geometry that the window spacers shift in the
-    // same commit, so its animation lands short.
-    const el = scanRef.current;
-    const target = Math.max(0, scan.scanIndex * SCAN_ROW_H + 8 - el.clientHeight / 2);
-    el.scrollTo({ top: target, behavior: "smooth" });
-  }, [scan, followScan, scanWin]);
-  const onScanUserScroll = () => setFollowScan(false);
-  const onScanScroll = () => {
-    // Off-follow, the render window tracks the viewport instead of the head.
-    if (followScan || !scanRef.current) return;
-    const first = Math.floor(scanRef.current.scrollTop / SCAN_ROW_H);
-    setScanWin((w) => {
-      const next = Math.max(0, first - SCAN_OVERSCAN);
-      return Math.abs(next - w) > SCAN_OVERSCAN / 2 ? next : w;
-    });
-  };
 
   // Keep the hot line in view while inspecting from the preview side.
   useEffect(() => {
     if (hotLine === null || !codeRef.current) return;
     const el = codeRef.current.querySelector(`[data-ln="${hotLine}"]`);
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [hotLine]);
+  }, [hotLine, view]);
 
-  // (Re-)arm the inspect shim on toggle and after every preview reload.
-  const armInspect = (on: boolean) => {
-    frameRef.current?.contentWindow?.postMessage({ __chatyCvArm: on }, "*");
+  const post = (m: object) => frameRef.current?.contentWindow?.postMessage(m, "*");
+  // What is picked stays picked as the picking ends: the page can be used
+  // again, and what is wanted of it typed.
+  useEffect(() => {
+    post({ __chatyCvArm: inspect });
+  }, [inspect]);
+  // Mirror the selection into the preview.
+  useEffect(() => {
+    post({ __chatyCvSetSel: selected.map(String) });
+  }, [selected]);
+  /** A page has come up: what it is to know of, and where it was changed. */
+  const onShown = () => {
+    post({ __chatyCvArm: inspect });
+    post({ __chatyCvSetSel: selected.map(String) });
+    if (!flashNext.current || !before || !annotated) return;
+    flashNext.current = false;
+    for (const r of fullDiffRows(before.html, current.html)) {
+      const cv = r.kind === "add" ? elementAt(annotated, r.b!) : -1;
+      if (cv < 0) continue;
+      post({ __chatyCvFlash: String(cv) });
+      break;
+    }
   };
-  useEffect(() => {
-    armInspect(inspect);
-    if (!inspect) setSelected([]);
-  }, [inspect, srcDoc]);
 
-  // Mirror the selection into the preview (and re-apply after reloads).
-  useEffect(() => {
-    frameRef.current?.contentWindow?.postMessage({ __chatyCvSetSel: selected.map(String) }, "*");
-  }, [selected, srcDoc, reloadNonce]);
+  const leaveEdit = async () => {
+    if (draft !== null && current && draft !== current.html) {
+      const ok = await confirmDialog({ message: t("canvasDropEdit"), confirmLabel: t("canvasDropEditGo"), danger: true });
+      if (!ok) return;
+    }
+    setDraft(null);
+  };
+  const saveEdit = () => {
+    if (draft === null || !draft.trim() || draft === current?.html) return;
+    setDraft(null);
+    canvas.hand(draft);
+  };
 
-  useEsc(onBack, open && shown);
+  // What is on top of the page goes first, and the page last.
+  useEsc(() => {
+    if (inspect) setInspect(false);
+    else if (editing) void leaveEdit();
+    else onBack();
+  }, open && shown);
   const up = open && shown && !!current;
   useEffect(() => {
     if (up) toComposer();
@@ -806,72 +766,60 @@ export function CanvasPage({
     return watchContentHeight(el, row, 160);
   }, [instruction, up]);
 
-  if (!open || !current) return null;
+  if (!open || !current || !annotated) return null;
 
+  const ready = stage === "ready";
+  const names = selected.map((id) => elementName(current.html, annotated, id));
   const submit = () => {
     const text = instruction.trim();
-    if (!text || busy || held) return;
+    if (busy || held || editing || (!text && !ready)) return;
+    const picked = selected.map((id, i) => ({
+      name: `<${names[i].tag}>${names[i].words ? ` ${names[i].words}` : ""}`,
+      html: elementSource(current.html, annotated, id),
+    }));
+    sent.current = selected;
+    if (!canvas.send(text, picked)) return;
     setInstruction("");
-    if (selected.length && annotated && current) {
-      const lines = current.html.split("\n");
-      const items = selected
-        .map((id) => {
-          const ln = annotated.lineOf[id];
-          const snippet = (lines[ln] ?? "").trim().slice(0, 100);
-          return `- L${ln + 1}: ${snippet}`;
-        })
-        .join("\n");
-      setSelected([]);
-      onIterate(`${t("canvasSelPrefix")}\n${items}\n\n${text}`);
-      return;
-    }
-    onIterate(text);
+    setSelected([]);
+    setInspect(false);
+  };
+  const stop = () => {
+    const back = canvas.stop();
+    if (!back) return;
+    setInstruction((cur) => cur || back.text);
+    if (back.picked.length) setSelected(sent.current);
+    inputRef.current?.focus();
   };
 
   // Divider drags (pointer capture; the iframe eats moves otherwise, so the
   // stage carries a .dragging class that turns off frame pointer events).
-  const startDrag = (which: "rail" | "split") => (e: React.PointerEvent) => {
+  const startDrag = (e: React.PointerEvent) => {
     e.preventDefault();
     try {
       (e.target as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
       /* synthetic pointers may lack a capturable id */
     }
-    dragRef.current = which;
-    setDragging(which);
+    dragRef.current = true;
+    setDragging(true);
   };
   const onDragMove = (e: React.PointerEvent) => {
-    const dragging = dragRef.current;
-    if (!dragging) return;
-    const body = e.currentTarget as HTMLElement;
-    if (dragging === "rail") {
-      const r = body.getBoundingClientRect();
-      setRailW(Math.min(340, Math.max(96, e.clientX - r.left)));
-    } else {
-      const stage = body.querySelector(".canvas-stage")?.getBoundingClientRect();
-      if (!stage || stage.width < 1) return;
-      const pct = ((stage.right - e.clientX) / stage.width) * 100;
-      setCodePct(Math.min(85, Math.max(15, pct)));
-    }
+    if (!dragRef.current) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    if (r.width < 1) return;
+    setCodePct(Math.min(85, Math.max(15, ((r.right - e.clientX) / r.width) * 100)));
   };
   const endDrag = () => {
-    dragRef.current = null;
-    setDragging(null);
+    dragRef.current = false;
+    setDragging(false);
   };
 
   // Code line → preview element: flash the first element that starts on (or
   // before) the clicked line.
   const flashLine = (ln: number) => {
-    if (!annotated) return;
     setHotLine(ln);
-    let best = -1;
-    for (let cv = 0; cv < annotated.lineOf.length; cv++) {
-      if (annotated.lineOf[cv] <= ln) best = cv;
-      else break;
-    }
-    if (best >= 0) {
-      frameRef.current?.contentWindow?.postMessage({ __chatyCvFlash: String(best) }, "*");
-    }
+    const cv = elementAt(annotated, ln);
+    if (cv >= 0) post({ __chatyCvFlash: String(cv) });
   };
 
   const reset = async () => {
@@ -881,7 +829,7 @@ export function CanvasPage({
       confirmLabel: t("canvasReset"),
       danger: true,
     });
-    if (ok) onReset();
+    if (ok) canvas.reset();
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter" || imeEnter(e)) return;
@@ -889,6 +837,41 @@ export function CanvasPage({
     e.preventDefault();
     submit();
   };
+  const clearError = () => {
+    setError(null);
+    setErrorCount(0);
+  };
+  /** Lines changed: by the version that is shown, or so far. */
+  const counts =
+    view === "diff"
+      ? countsOf(versions, index)
+      : view === "code" && scan && scan.mode !== "waiting"
+        ? { added: scan.rows.filter((r) => r.kind === "add").length, removed: scan.rows.filter((r) => r.kind === "del").length }
+        : null;
+  // A console.error() PRINT is an error-level log, not a fault — pages that
+  // work fine must not light the red badge (owner call). Nor do warnings: the
+  // badge says the page is broken, nothing softer.
+  const faults = consoleLog.filter((c) => c.fault).length + precheckErrs.length;
+  const tab = (v: View, label: string, more?: { disabled?: boolean; title?: string; badge?: number }) => (
+    <button
+      className={`cvp-tab ${view === v ? "active" : ""}`}
+      aria-pressed={view === v}
+      disabled={more?.disabled || (editing && v !== "code")}
+      title={more?.title}
+      onClick={() => setView(v)}
+    >
+      {label}
+      {more?.badge ? <span className="cvp-conbadge err">{more.badge}</span> : null}
+    </button>
+  );
+  const box = editing
+    ? t("canvasComposerEditing")
+    : t(
+        ready
+          ? narrow ? "canvasReadyShort" : sendKey === "modEnter" ? "canvasReadyBoxMod" : "canvasReadyBox"
+          : narrow ? "canvasIterateShort" : sendKey === "modEnter" ? "canvasIterateMod" : "canvasIterate",
+        { mod: MOD },
+      );
 
   return (
     <div className="main canvas-page" style={shown ? undefined : { display: "none" }}>
@@ -898,46 +881,10 @@ export function CanvasPage({
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
       >
-        <div className="canvas-rail" style={{ width: railW }}>
-          <div className="cvp-head">
-            <span className="cvp-title">{t("canvasVersions")}</span>
-          </div>
-          <div className="canvas-versions">
-            {versions.map((v, i) => (
-              <button
-                key={i}
-                className={`canvas-ver ${i === index ? "active" : ""}`}
-                // Mid-generation the scan diffs the stream against the version
-                // that was current at start — switching now would render the
-                // scan against the wrong base.
-                disabled={busy && i !== index}
-                onClick={() => onSelectVersion(i)}
-                title={v.note}
-              >
-                <span className="cv-num">v{i + 1}</span>
-                <span className="cv-note">{v.note}</span>
-              </button>
-            ))}
-          </div>
-          {versions.length > 1 && (
-            <button className="cvp-btn canvas-reset" title={t("canvasResetHint")} disabled={busy} onClick={() => void reset()}>
-              {t("canvasReset")}
-            </button>
-          )}
-        </div>
-
-        <div
-          className="cv-divider rail"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t("canvasDragHint")}
-          onPointerDown={startDrag("rail")}
-          onDoubleClick={() => setRailW(150)}
-        />
         <div className="canvas-stage split">
           <div className="canvas-pane preview" style={{ flex: `1 1 ${100 - codePct}%` }}>
             <div className="cvp-head">
-              <VersionNav at={index} n={versions.length} disabled={busy} onTurn={onSelectVersion} />
+              <VersionNav at={index} n={versions.length} disabled={busy} onTurn={canvas.select} />
               <span className="cvp-spacer" />
               <button
                 className="cvp-btn"
@@ -945,7 +892,7 @@ export function CanvasPage({
                 aria-label={t("canvasReload")}
                 onClick={() => {
                   setConsoleLog([]);
-                  setError(null); setErrorCount(0);
+                  clearError();
                   setReloadNonce((n) => n + 1);
                 }}
               >
@@ -960,22 +907,7 @@ export function CanvasPage({
                 <span className="cvp-word">{t("canvasExport")}</span>
               </button>
             </div>
-            <div className="canvas-view" style={previewScheme === "dark" ? { background: "#161616" } : undefined}>
-            <iframe
-              key={`${index}-${reloadNonce}`}
-              ref={frameRef}
-              className="canvas-frame"
-              aria-label={t("canvasTitle")}
-              srcDoc={srcDoc}
-              sandbox="allow-scripts allow-modals allow-forms allow-popups allow-pointer-lock"
-              onLoad={() => armInspect(inspect)}
-            />
-            {busy && !scan && (
-              <div className="canvas-busy">
-                <span className="going">{t("canvasGenerating")}</span>
-              </div>
-            )}
-            </div>
+            <CanvasFrame doc={doc} dark={previewScheme === "dark"} frameRef={frameRef} scroll={scrolled} onShown={onShown} />
           </div>
 
           <div
@@ -983,264 +915,147 @@ export function CanvasPage({
             role="separator"
             aria-orientation="vertical"
             aria-label={t("canvasDragHint")}
-            onPointerDown={startDrag("split")}
+            onPointerDown={startDrag}
             onDoubleClick={() => setCodePct(44)}
           />
           <div className="canvas-pane codepane" style={{ flex: `1 1 ${codePct}%` }}>
             <div className="cvp-head">
+              <div className="cvp-tabs" role="group" aria-label={t("canvasView")}>
+                {tab("talk", t("canvasTalk"))}
+                {tab("code", t("canvasCode"))}
+                {tab("diff", t("canvasDiff"), { disabled: !before, title: before ? undefined : t("canvasNoDiff") })}
+                {tab("console", t("canvasConsole"), { badge: faults })}
+              </div>
               <span className="cvp-spacer" />
-              {scan && (
-                <span className="cvp-scanning">
+              {view === "code" && writing && (
+                <span className="cvp-doing">
                   <span className="going">{t("canvasScanning")}</span>
                 </span>
               )}
-              {diff && (
+              {counts && (
                 <span className="cvp-diffstat">
-                  <span className="plus">+{diff.added}</span> <span className="minus">−{diff.removed}</span>
+                  <span className="plus">+{counts.added}</span> <span className="minus">−{counts.removed}</span>
                 </span>
               )}
-              <button
-                className="cvp-btn"
-                disabled={!!scan || busy || editing}
-                title={t("canvasEditCodeHint")}
-                onClick={() => {
-                  setDraft(current.html);
-                  setEditing(true);
-                }}
-              >
-                {t("canvasEditCode")}
-              </button>
-              <div className="cvp-tabs" role="group" aria-label={t("canvasView")}>
-              <button
-                className={`cvp-tab ${view === "code" && !scan ? "active" : ""}`}
-                aria-pressed={view === "code" && !scan}
-                disabled={!!scan}
-                onClick={() => setView("code")}
-              >
-                {t("canvasCode")}
-              </button>
-              <button
-                className={`cvp-tab ${view === "diff" && !scan ? "active" : ""}`}
-                aria-pressed={view === "diff" && !scan}
-                disabled={!diff || !!scan}
-                title={diff ? "" : t("canvasNoDiff")}
-                onClick={() => diff && setView("diff")}
-              >
-                {t("canvasDiff")}
-              </button>
-              <button
-                className={`cvp-tab ${view === "console" && !scan ? "active" : ""}`}
-                aria-pressed={view === "console" && !scan}
-                disabled={!!scan}
-                onClick={() => setView("console")}
-              >
-                {t("canvasConsole")}
-                {(() => {
-                  // A console.error() PRINT is an error-level log, not a fault — pages that
-                  // work fine must not light the red badge (owner call).
-                  const errs = consoleLog.filter((c) => c.fault).length + precheckErrs.length;
-                  // Warnings never badge either (owner call): the badge is a
-                  // "the page is broken" signal, nothing softer.
-                  return errs > 0 ? <span className="cvp-conbadge err">{errs}</span> : null;
-                })()}
-              </button>
-              </div>
+              {view === "code" &&
+                (editing ? (
+                  <>
+                    <button className="cvp-btn" onClick={() => void leaveEdit()}>
+                      {t("cancel")}
+                    </button>
+                    <button className="cvp-btn primary" disabled={!draft.trim() || draft === current.html} title={t("canvasSaveEdit")} onClick={saveEdit}>
+                      {t("canvasSave")}
+                    </button>
+                  </>
+                ) : writing ? null : (
+                  <button
+                    className="cvp-btn"
+                    disabled={busy}
+                    title={t("canvasEditCodeHint")}
+                    onClick={() => setDraft(current.html)}
+                  >
+                    {t("canvasEditCode")}
+                  </button>
+                ))}
             </div>
 
-            {editing ? (
-              <div className="cvp-editwrap">
-                {/* Highlight lives in a backdrop <pre>; the textarea floats
-                    transparent on top (text invisible, caret kept) so hand
-                    edits stay syntax-colored. Oversized docs fall back to
-                    the plain editor rather than re-highlighting per keystroke. */}
-                {draft.length <= 60000 ? (
-                  <div className="cvp-editstack">
-                    <pre className="cvp-edit-hl hljs" ref={editHlRef} aria-hidden="true">
-                      {highlightLines(draft).map((h, i) => (
-                        <div
-                          key={i}
-                          className={i === editLine ? "cvp-edit-line active" : "cvp-edit-line"}
-                          dangerouslySetInnerHTML={{ __html: h || "&nbsp;" }}
-                        />
-                      ))}
-                    </pre>
-                    {/* wrap="off": WKWebView soft-wraps textareas regardless
-                        of white-space:pre — one wrapped long line shifts
-                        every later line off its highlight (the reported
-                        selection drift). */}
-                    <textarea
-                      className="cvp-editor overlay"
-                      value={draft}
-                      wrap="off"
-                      spellCheck={false}
-                      onChange={(e) => {
-                        setDraft(e.target.value);
-                        setEditLine(caretLine(e.currentTarget));
-                      }}
-                      onSelect={(e) => setEditLine(caretLine(e.currentTarget))}
-                      onKeyUp={(e) => setEditLine(caretLine(e.currentTarget))}
-                      onClick={(e) => setEditLine(caretLine(e.currentTarget))}
-                      onScroll={(e) => {
-                        const el = editHlRef.current;
-                        if (el) {
-                          el.scrollTop = e.currentTarget.scrollTop;
-                          el.scrollLeft = e.currentTarget.scrollLeft;
-                        }
-                      }}
-                    />
-                  </div>
-                ) : (
-                  <textarea
-                    className="cvp-editor"
-                    value={draft}
-                    wrap="off"
-                    spellCheck={false}
-                    onChange={(e) => setDraft(e.target.value)}
-                  />
-                )}
-                <div className="cvp-editbar">
-                  <button className="cvp-tab" onClick={() => setEditing(false)}>
-                    {t("cancel")}
-                  </button>
-                  <button
-                    className="cvp-tab primary"
-                    disabled={!draft.trim() || draft === current.html}
-                    onClick={() => {
-                      setEditing(false);
-                      onManualEdit(draft);
-                    }}
-                  >
-                    {t("canvasSaveEdit")}
-                  </button>
-                </div>
-              </div>
-            ) : scan ? (
-              <div
-                className="cvp-code cvp-scanview"
-                ref={scanRef}
-                onWheel={onScanUserScroll}
-                onTouchMove={onScanUserScroll}
-                onScroll={onScanScroll}
-              >
-                {scan.mode === "waiting" && (
-                  <div className="cvp-scan-note">{t("canvasScanWaiting")}</div>
-                )}
-                <div className="cm-rows">
-                  {scanWin > 0 && <div style={{ height: scanWin * SCAN_ROW_H }} aria-hidden="true" />}
-                  {scan.rows.slice(scanWin, scanWin + SCAN_OVERSCAN * 2).map((r, k) => {
-                    const i = scanWin + k;
-                    return (
-                      <div
-                        key={i}
-                        data-scan={i}
-                        className={`cm-dl ${r.kind === "pending" ? "ctx cvp-pending" : r.kind} ${i === scan.scanIndex ? "cvp-scanhead" : ""}`}
-                      >
-                        <span className="cm-dl-mark">
-                          {r.kind === "add" ? "+" : r.kind === "del" ? "-" : " "}
-                        </span>
-                        {r.text}
-                      </div>
-                    );
-                  })}
-                  {scan.rows.length > scanWin + SCAN_OVERSCAN * 2 && (
-                    <div
-                      style={{ height: (scan.rows.length - scanWin - SCAN_OVERSCAN * 2) * SCAN_ROW_H }}
-                      aria-hidden="true"
-                    />
-                  )}
-                  {!followScan && (
-                    <button className="cvp-follow" onClick={() => setFollowScan(true)}>
-                      {t("canvasFollow")}
-                    </button>
-                  )}
-                </div>
-              </div>
+            {view === "talk" ? (
+              <CanvasTalk
+                versions={versions}
+                index={index}
+                task={task}
+                scan={scan}
+                base={baseLines}
+                busy={busy}
+                held={!!held}
+                onSelect={canvas.select}
+                onChanges={(i) => {
+                  canvas.select(i);
+                  // After what turning to another version does to the view.
+                  window.setTimeout(() => setView("diff"));
+                }}
+                onLive={() => setView("code")}
+                onGo={canvas.go}
+                onDrop={() => {
+                  canvas.drop();
+                  toComposer();
+                }}
+                onRetry={canvas.retry}
+                onReset={() => void reset()}
+                onIdea={(text) => {
+                  setInstruction(text);
+                  inputRef.current?.focus();
+                }}
+              />
             ) : view === "console" ? (
               <div className="cvp-code cvp-console">
-                {import.meta.env.DEV && (
-                  <div className="cvp-scan-note">
-                    [diag] gen={frameNonce} raw={conDiag.raw} kept={consoleLog.length}
-                    {conDiag.dropped ? ` lastDrop=${conDiag.dropped}` : ""}
-                  </div>
-                )}
                 {precheckErrs.map((p, i) => (
                   <div key={`pc${i}`} className="cvp-con-row error">
                     <span className="cvp-con-lv">error</span>
-                    {p}
+                    <span className="cvp-con-text">{p}</span>
                   </div>
                 ))}
                 {consoleLog.length === 0 && precheckErrs.length === 0 ? (
                   <div className="cvp-scan-note">{t("canvasConsoleEmpty")}</div>
-                ) : consoleLog.length === 0 ? null : (
+                ) : (
                   consoleLog.map((c, i) => (
                     <div key={i} className={`cvp-con-row ${c.level}`}>
                       <span className="cvp-con-lv">{c.level}</span>
                       {(c.count ?? 1) > 1 && <span className="cvp-con-count">×{c.count}</span>}
-                      {c.text}
+                      <span className="cvp-con-text">{c.text}</span>
                     </div>
                   ))
                 )}
               </div>
-            ) : view === "code" ? (
-              <div className="cvp-code hljs" ref={codeRef}>
-                {codeLines.map((h, ln) => (
-                  <div
-                    key={ln}
-                    data-ln={ln}
-                    className={`cvp-line ${ln === hotLine ? "hot" : ""}`}
-                    onClick={() => flashLine(ln)}
-                  >
-                    <span className="cvp-ln">{ln + 1}</span>
-                    <span className="cvp-src" dangerouslySetInnerHTML={{ __html: h || " " }} />
-                  </div>
-                ))}
-              </div>
+            ) : view === "diff" && before ? (
+              <ChangeView key={index} before={before.html} after={current.html} />
+            ) : editing ? (
+              <CodeEditor value={draft} onChange={setDraft} onSave={saveEdit} boxRef={editorRef} at={hotLine} />
+            ) : scan ? (
+              <LiveView scan={scan} base={baseLines} />
             ) : (
-              <div className="cvp-code cvp-diffview">
-                {diff && current && (
-                  <DiffView key={index} before={versions[index - 1].html} after={current.html} total={diff.added + diff.removed} />
-                )}
-              </div>
+              <CodeView lines={codeLines} hot={hotLine} onLine={flashLine} boxRef={codeRef} />
             )}
 
             <footer className="composer">
               <div className="cm-above">
                 <div className="cm-above-in">
-                  {error && !muted && (
+                  {error && !muted && (!task || stage === "failed") && (
                     <div className="canvas-heal">
-                      <span className="canvas-heal-msg">
-                        {t("canvasHealMsg")}
-                        <code>{error.message}</code>
-                        {errorCount > 1 && <span className="canvas-heal-more">{t("canvasErrMore", { n: errorCount })}</span>}
-                      </span>
+                      <div className="canvas-heal-msg">
+                        <span>
+                          {t("canvasHealMsg")}
+                          {errorCount > 1 && <span className="canvas-heal-more">{t("canvasErrMore", { n: errorCount })}</span>}
+                        </span>
+                        <code title={error.message}>{error.message}</code>
+                      </div>
                       <div className="canvas-heal-actions">
                         <button
                           className="canvas-heal-fix"
-                          disabled={busy || !!held}
+                          disabled={busy || !!held || editing}
                           onClick={() => {
                             // One click hands the model EVERY current error, not just
                             // the banner's — fixing them one round-trip at a time was
                             // the reported multi-error grind.
-                            onFix(
+                            canvas.fix(
                               buildFixPayload(
                                 `${error.message}${error.detail ? ` (${error.detail})` : ""}`,
                                 [...precheckErrs, ...consoleLog.filter((c) => c.fault).map((c) => c.text)],
                                 lang as "zh" | "en",
                               ),
                             );
-                            setError(null); setErrorCount(0);
                           }}
                         >
                           {t("canvasFixBtn")}
                         </button>
-                        <button className="canvas-heal-ghost" onClick={() => { setError(null); setErrorCount(0); }}>
+                        <button className="canvas-heal-ghost" onClick={clearError}>
                           {t("canvasIgnore")}
                         </button>
                         <button
                           className="canvas-heal-ghost"
                           onClick={() => {
                             setMuted(true);
-                            setError(null); setErrorCount(0);
+                            clearError();
                           }}
                         >
                           {t("canvasMute")}
@@ -1252,31 +1067,28 @@ export function CanvasPage({
                 </div>
               </div>
               <div className="input-row cbox" onMouseDown={focusBoxText}>
-                {selected.length > 0 && annotated && (
+                {selected.length > 0 && (
                   <div className="canvas-selbar">
-                    <span className="canvas-selhint">
-                      {t("canvasSelHint").replace("{n}", String(selected.length))}
-                    </span>
-                    {selected.map((id) => (
-                      <button
-                        key={id}
-                        className="canvas-selchip"
-                        onClick={() => setSelected((prev) => prev.filter((x) => x !== id))}
-                      >
-                        {"<" + (annotated.tagOf[id] ?? "?") + ">"} · L{(annotated.lineOf[id] ?? 0) + 1}
+                    <span className="canvas-selhint">{t("canvasSelHint")}</span>
+                    {selected.map((id, i) => (
+                      <button key={id} className="canvas-selchip" onClick={() => setSelected((prev) => prev.filter((x) => x !== id))}>
+                        <span className="canvas-seltag">{names[i].tag}</span>
+                        {names[i].words}
                         <span className="canvas-selx"><Icon name="x" size={9} strokeWidth={2.4} /></span>
                       </button>
                     ))}
-                    <button className="canvas-selclear" onClick={() => setSelected([])}>
-                      {t("canvasSelClear")}
-                    </button>
+                    {selected.length > 1 && (
+                      <button className="canvas-selclear" onClick={() => setSelected([])}>
+                        {t("canvasSelClear")}
+                      </button>
+                    )}
                   </div>
                 )}
                 <textarea
                   ref={inputRef}
                   data-composer
                   rows={1}
-                  placeholder={editing ? t("canvasComposerEditing") : t(narrow ? "canvasIterateShort" : sendKey === "modEnter" ? "canvasIterateMod" : "canvasIterate", { mod: MOD })}
+                  placeholder={box}
                   value={instruction}
                   disabled={editing}
                   onChange={(e) => setInstruction(e.target.value)}
@@ -1286,22 +1098,43 @@ export function CanvasPage({
                   <button
                     type="button"
                     className={`is-bar-btn${inspect ? " on" : ""}`}
-                    title={t("canvasInspectHint")}
+                    title={t("canvasInspectHint", { mod: MOD })}
+                    aria-label={t("canvasInspect")}
                     aria-pressed={inspect}
+                    disabled={editing}
                     onClick={() => setInspect(!inspect)}
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
                       <path d="M4 4l7 17 2.5-7.5L21 11z" strokeLinejoin="round" />
                     </svg>
-                    {t("canvasInspect")}
+                    <span className="cvp-pick-word">{t("canvasInspect")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`is-bar-btn${planFirst ? " on" : ""}`}
+                    title={t("canvasPlanFirstHint")}
+                    aria-label={t("canvasPlanFirst")}
+                    aria-pressed={planFirst}
+                    onClick={() => onPlanFirst(!planFirst)}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                      <path d="M5 6h14M5 12h14M5 18h8" />
+                    </svg>
+                    <span className="cvp-plan-word">{t("canvasPlanFirst")}</span>
                   </button>
                   <span className="cbar-gap" />
-                  {busy && onStop ? (
-                    <button className="send-btn stop" onClick={onStop} title={t("stopTitle")} aria-label={t("stopTitle")}>
+                  {busy ? (
+                    <button className="send-btn stop" onClick={stop} title={t("stopTitle")} aria-label={t("stopTitle")}>
                       <IconStop size={20} />
                     </button>
                   ) : (
-                    <button className="send-btn" disabled={busy || editing || !instruction.trim() || !!held} onClick={submit} title={t("canvasSend")} aria-label={t("canvasSend")}>
+                    <button
+                      className="send-btn"
+                      disabled={editing || (!instruction.trim() && !ready) || !!held}
+                      onClick={submit}
+                      title={t(ready && !instruction.trim() ? "canvasGo" : "canvasSend")}
+                      aria-label={t(ready && !instruction.trim() ? "canvasGo" : "canvasSend")}
+                    >
                       <IconSendUp size={20} />
                     </button>
                   )}

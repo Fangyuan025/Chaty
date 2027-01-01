@@ -139,3 +139,44 @@ const EVENING: [string, string][] = [
 
 /** The change as the model streams it. */
 export const CAFE_EVENING = EVENING.map(([was, is]) => `<<<<<<< SEARCH\n${was}\n=======\n${is}\n>>>>>>> REPLACE\n`).join("");
+
+export const CAFE_PLAN = {
+  en: "- The whole page turns to night: dark brown ground, cream text, and the accent goes from brick to the amber of a lamp\n- The headline becomes “Evenings glow longer under the aurora.”, and the line under it says the lamps come on at six\n- A section with what the regulars say, two cards side by side above the footer, one under the other on a phone",
+  zh: "- 整页换成夜色：深棕底、米白字，强调色从砖红改成灯光的琥珀色\n- 主标题改成“极光之下，夜晚更长一些。”，副标题改说六点亮灯\n- 页脚上方加一块“熟客怎么说”，两张评价卡片并排，手机上改成上下排列",
+};
+
+// The same page for the Chinese pictures: a page is in the language it was
+// asked for in.
+const ZH: [string, string][] = [
+  ['<html lang="en">', '<html lang="zh-CN">'],
+  ["Aurora Roasters", "极光咖啡"],
+  ["Open late · until 11 pm", "夜间营业 · 到 23:00"],
+  ["Open · until 6 pm", "营业中 · 到 18:00"],
+  [">Menu<", ">菜单<"],
+  [">Visit<", ">到店<"],
+  ["Small-batch coffee, roasted on site", "小批量咖啡，店内现烘"],
+  ["Mornings taste better under the aurora.", "极光之下，清晨更有滋味。"],
+  ["Evenings glow longer under the aurora.", "极光之下，夜晚更长一些。"],
+  ["We roast twelve kilos at a time, pull shots on a lever machine, and bake the cardamom buns before sunrise. ", "每炉只烘十二公斤，用拉杆机萃取，日出之前烤好豆蔻面包。"],
+  ["Come early — the window seats go first.", "趁早来，靠窗的位子最先坐满。"],
+  ["Come late — the lamps come on at six.", "晚点来也好，六点一到就亮灯。"],
+  ["See the menu", "看看菜单"],
+  ["Find the shop", "怎么走"],
+  ["On the bar this week", "本周供应"],
+  ["Polar Espresso", "极地浓缩"],
+  ["Honey-processed Huila, pulled ristretto. Cherry &amp; cocoa.", "蜜处理慧兰，短萃。樱桃与可可的味道。"],
+  ["Blueberry Cortado", "蓝莓可塔朵"],
+  ["Single-origin Sidamo under silky oat milk.", "单一产地西达摩，配绵密的燕麦奶。"],
+  ["Cardamom Bun", "豆蔻面包"],
+  ["Laminated overnight, glazed while warm.", "隔夜开酥，趁热刷糖浆。"],
+  ["14 Harbor Lane, Tromsø", "特罗姆瑟 港口巷 14 号"],
+  ["Mon–Sun · 7:30–18:00", "每天 7:30–18:00"],
+  ["What the regulars say", "熟客怎么说"],
+  ["“The cortado converted me. I don't even like oat milk.”", "“喝了可塔朵我才改主意，以前根本不喝燕麦奶。”"],
+  ["— Mari, every morning", "— 小满，每天早上来"],
+  ["“Half my thesis was written at the window seat.”", "“我的论文有一半是在靠窗那个位子写的。”"],
+  ["— Jonas, table four", "— 阿哲，四号桌"],
+  ["Georgia, ", 'Georgia, "Songti SC", '],
+];
+/** The demo's page, or the change to it, in Chinese. */
+export const inChinese = (text: string): string => ZH.reduce((t, [en, zh]) => t.split(en).join(zh), text);

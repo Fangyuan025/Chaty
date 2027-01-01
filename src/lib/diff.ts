@@ -147,13 +147,13 @@ export function changeCounts(before: string, after: string): { added: number; re
 /** A diff's rows with the long stretches of unchanged lines between two
  *  changes folded: a few lines on each side of a change stay, and what is
  *  between is a `gap` that says how many lines it holds. */
-export type FoldedRow = DiffRow | { kind: "gap"; rows: DiffRow[] };
+export type FoldedRow<T extends { kind: string } = DiffRow> = T | { kind: "gap"; rows: T[] };
 
 /** Unchanged lines kept next to a change. */
 const NEAR = 3;
 
-export function foldUnchanged(rows: DiffRow[], near = NEAR): FoldedRow[] {
-  const out: FoldedRow[] = [];
+export function foldUnchanged<T extends { kind: string } = DiffRow>(rows: T[], near = NEAR): FoldedRow<T>[] {
+  const out: FoldedRow<T>[] = [];
   for (let i = 0; i < rows.length; ) {
     if (rows[i].kind !== "ctx") {
       out.push(rows[i++]);

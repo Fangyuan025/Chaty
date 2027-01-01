@@ -49,6 +49,31 @@ describe("taking documents in", () => {
     expect(kbState().took).toBeNull();
   });
 
+  it("has the model stay while it looks at pictures, up to the last file that can have any", async () => {
+    const run = kbTakeIn(["/a/notes.md", "/a/scan.PDF", "/a/plan.txt", "/a/photo.jpg", "/a/end.md"], true);
+    asked[0].say({ phase: "embed", frac: 0.5 });
+    expect(kbState().taking?.looking).toBe(false);
+    asked[0].end(true);
+    await tick();
+    asked[1].say({ phase: "extract", frac: 0 });
+    expect(kbState().taking?.looking).toBe(false);
+    asked[1].say({ phase: "wait", frac: 0 });
+    expect(kbState().taking?.looking).toBe(true);
+    asked[1].say({ phase: "vision", frac: 0.4 });
+    asked[1].say({ phase: "embed", frac: 0.9 });
+    asked[1].end(true);
+    await tick();
+    expect(kbState().taking).toMatchObject({ name: "plan.txt", looking: true });
+    asked[2].end(true);
+    await tick();
+    asked[3].end(true);
+    await tick();
+    expect(kbState().taking).toMatchObject({ name: "end.md", looking: false });
+    asked[4].end(true);
+    await run;
+    expect(kbState().taking).toBeNull();
+  });
+
   it("stops at the file in hand, and blames nothing on it", async () => {
     const run = kbTakeIn(["/a/one.md", "/a/two.md", "/a/three.md"], false);
     asked[0].end(true);

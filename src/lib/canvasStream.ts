@@ -1,73 +1,29 @@
-// Cursor-style live "apply" view for Canvas iterations: while the model
-// streams SEARCH/REPLACE patches (or a full document), turn the partial
-// output into a dynamic diff against the current version — resolved changes
-// show as add/del rows, the region currently being rewritten carries the
-// scan head, and (full-document mode) the not-yet-reached tail of the old
-// code renders dimmed as "pending" instead of falsely deleted.
+// The live view of a change being written in the canvas: what has come of the
+// model's blocks (or of a whole page), as a diff against the page it changes.
+// Changes that are in show as added and removed lines, the place being
+// written carries the scan head, and in a page written whole the part of the
+// old one that is not reached yet is drawn dim instead of as removed.
+//
+// It reads and places the blocks with the same code that makes the change
+// (canvasEdit): what is seen going in is what goes in.
+import { applyOne, readEdits, type Edit } from "./canvasEdit";
 import { diffLines, type DiffRow } from "./diff";
 
 export type ScanRowKind = "ctx" | "add" | "del" | "pending";
 export interface ScanRow {
   kind: ScanRowKind;
   text: string;
+  /** Its line in the old page and in the new one, from 0. */
+  a?: number;
+  b?: number;
 }
 export interface ScanView {
   rows: ScanRow[];
   /** Row index the scan head sits on (animated), or null while waiting. */
   scanIndex: number | null;
   mode: "patch" | "full" | "waiting";
-}
-
-interface StreamPatch {
-  done: { search: string; replace: string }[];
-  active: { search: string; replace: string | null } | null;
-}
-
-const norm = (s: string) => s.replace(/\r/g, "").replace(/[ \t]+$/gm, "");
-
-/** The end of a side still being written, where the marker that closes it has
- *  begun: `>>>>>` is no line of the page, and stood in it as one until the
- *  rest of the marker had come. Nor is a line that has only been begun. */
-const MARK_BEGUN = /(?:^|\r?\n)(?:>+[ \t]*(?:R(?:E(?:P(?:L(?:A(?:CE?)?)?)?)?)?)?|={1,2})?$/;
-
-/** Parse completed SEARCH/REPLACE blocks plus the one still streaming in. */
-export function parseStreamPatches(text: string): StreamPatch {
-  const done: StreamPatch["done"] = [];
-  const re =
-    /<{5,}\s*SEARCH[^\n]*\r?\n([\s\S]*?)\r?\n={3,}[^\n]*\r?\n([\s\S]*?)\r?\n>{5,}\s*REPLACE/g;
-  let m: RegExpExecArray | null;
-  let lastEnd = 0;
-  while ((m = re.exec(text))) {
-    done.push({ search: m[1], replace: m[2] });
-    lastEnd = m.index + m[0].length;
-  }
-  const rest = text.slice(lastEnd);
-  const start = /<{5,}\s*SEARCH[^\n]*\r?\n/.exec(rest);
-  if (!start || start.index === undefined) return { done, active: null };
-  const body = rest.slice(start.index + start[0].length);
-  const sep = /\r?\n={3,}[^\n]*(?:\r?\n|$)/.exec(body);
-  if (!sep || sep.index === undefined) {
-    return { done, active: { search: body.replace(MARK_BEGUN, ""), replace: null } };
-  }
-  const search = body.slice(0, sep.index);
-  const replace = body.slice(sep.index + sep[0].length).replace(MARK_BEGUN, "");
-  return { done, active: { search, replace } };
-}
-
-/** Replace `search` in `html` leniently (CR/trailing-space tolerant). */
-function replaceOnce(html: string, search: string, replace: string): string | null {
-  if (!search) return null;
-  // The replacement goes in as written: passed as a string, `String.replace`
-  // reads `$&`, `$$`, ``$` `` and `$'` in it as instructions, so a patch that
-  // inserted any of those showed something the model never wrote.
-  if (html.includes(search)) return html.replace(search, () => replace);
-  const nHtml = norm(html);
-  const nSearch = norm(search);
-  if (nSearch && nHtml.includes(nSearch)) {
-    const nReplace = norm(replace);
-    return nHtml.replace(nSearch, () => nReplace);
-  }
-  return null;
+  /** The page as far as it has come: what the rows' `b` counts in. */
+  text: string;
 }
 
 /** Partial full-document extraction: the content of an (unclosed) ```html
@@ -83,13 +39,18 @@ function partialFullHtml(text: string): string | null {
   return body.slice(start);
 }
 
-function toScanRows(rows: DiffRow[]): ScanRow[] {
-  return rows.map((r) => ({ kind: r.kind, text: r.text }));
+/** Rows with the line each stands on in either page. */
+export function numbered(rows: Pick<DiffRow, "kind" | "text">[], a = 0, b = 0): ScanRow[] {
+  return rows.map((r) => {
+    if (r.kind === "add") return { kind: r.kind, text: r.text, b: b++ };
+    if (r.kind === "del") return { kind: r.kind, text: r.text, a: a++ };
+    return { kind: r.kind, text: r.text, a: a++, b: b++ };
+  });
 }
 
 /** Full-document diff rows: the whole file as ctx with the changed hunk
  *  inline (diffLines itself trims to hunk±3 — a scan wants the full scroll). */
-function fullDiffRows(base: string, next: string): ScanRow[] {
+export function fullDiffRows(base: string, next: string): ScanRow[] {
   const a = base.length ? base.split("\n") : [];
   const b = next.length ? next.split("\n") : [];
   let s = 0;
@@ -100,13 +61,12 @@ function fullDiffRows(base: string, next: string): ScanRow[] {
     ea--;
     eb--;
   }
-  const rows: ScanRow[] = a.slice(0, s).map((text) => ({ kind: "ctx" as const, text }));
+  const rows: Pick<DiffRow, "kind" | "text">[] = a.slice(0, s).map((text) => ({ kind: "ctx" as const, text }));
   if (ea > s || eb > s) {
-    const mid = diffLines(a.slice(s, ea).join("\n"), b.slice(s, eb).join("\n"), Number.MAX_SAFE_INTEGER);
-    rows.push(...toScanRows(mid.rows));
+    rows.push(...diffLines(a.slice(s, ea).join("\n"), b.slice(s, eb).join("\n"), Number.MAX_SAFE_INTEGER).rows);
   }
   rows.push(...a.slice(ea).map((text) => ({ kind: "ctx" as const, text })));
-  return rows;
+  return numbered(rows);
 }
 
 // Applying the done patches re-walks the whole document on every stream tick,
@@ -119,7 +79,7 @@ function fullDiffRows(base: string, next: string): ScanRow[] {
 let applyCache: { base: string; key: string; virtual: string } | null = null;
 
 /** Cheap identity for a set of completed patches. */
-const patchKey = (done: StreamPatch["done"]): string =>
+const patchKey = (done: Edit[]): string =>
   done
     .map((e) => `${e.search.length}:${e.replace.length}:${e.search.slice(0, 24)}→${e.replace.slice(0, 24)}`)
     .join("|");
@@ -139,25 +99,21 @@ export function buildScanView(base: string, acc: string): ScanView {
     const resolved: ScanRow[] = [];
     const pending: ScanRow[] = [];
     raw.forEach((r, k) => {
-      if (r.kind === "del" && k > lastCtx) pending.push({ kind: "pending", text: r.text });
+      if (r.kind === "del" && k > lastCtx) pending.push({ ...r, kind: "pending" });
       else resolved.push(r);
     });
     const rows = [...resolved, ...pending];
     let scan = -1;
     for (let k = 0; k < resolved.length; k++) if (rows[k].kind !== "ctx") scan = k;
     if (scan < 0 && resolved.length) scan = resolved.length - 1;
-    return { rows, scanIndex: scan >= 0 ? scan : null, mode: "full" };
+    return { rows, scanIndex: scan >= 0 ? scan : null, mode: "full", text: full };
   }
 
-  const { done, active } = parseStreamPatches(acc);
+  const { done, active } = readEdits(acc);
   if (!done.length && !active) {
     // Nothing parseable yet (reasoning/prose still streaming) — show the
     // current code untouched, scan head parked at the top.
-    return {
-      rows: base.split("\n").map((text) => ({ kind: "ctx" as const, text })),
-      scanIndex: null,
-      mode: "waiting",
-    };
+    return { rows: numbered(base.split("\n").map((text) => ({ kind: "ctx", text }))), scanIndex: null, mode: "waiting", text: base };
   }
 
   let virtual: string;
@@ -166,17 +122,14 @@ export function buildScanView(base: string, acc: string): ScanView {
     virtual = applyCache.virtual;
   } else {
     virtual = base;
-    for (const e of done) {
-      const next = replaceOnce(virtual, e.search, e.replace);
-      if (next !== null) virtual = next;
-    }
+    for (const e of done) virtual = applyOne(virtual, e) ?? virtual;
     applyCache = { base, key, virtual };
   }
   let working = virtual;
   let searchAnchor: string | null = null;
   if (active) {
     if (active.replace !== null) {
-      const next = replaceOnce(working, active.search, active.replace);
+      const next = applyOne(working, { search: active.search, replace: active.replace }, true);
       if (next !== null) working = next;
       else searchAnchor = active.search.split("\n")[0] || null;
     } else {
@@ -201,5 +154,5 @@ export function buildScanView(base: string, acc: string): ScanView {
     }
   }
   const scan = anchorIdx >= 0 ? anchorIdx : lastChanged;
-  return { rows, scanIndex: scan >= 0 ? scan : null, mode: "patch" };
+  return { rows, scanIndex: scan >= 0 ? scan : null, mode: "patch", text: working };
 }

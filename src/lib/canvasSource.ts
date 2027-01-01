@@ -23,6 +23,8 @@ export interface AnnotatedHtml {
   lineOf: number[];
   /** cv index → tag name (for the hover chip). */
   tagOf: string[];
+  /** cv index → where its opening tag starts in the source. */
+  atOf: number[];
 }
 
 const VOIDISH = /^(!doctype|!--)/i;
@@ -30,6 +32,7 @@ const VOIDISH = /^(!doctype|!--)/i;
 export function annotate(source: string): AnnotatedHtml {
   const lineOf: number[] = [];
   const tagOf: string[] = [];
+  const atOf: number[] = [];
   let out = "";
   let i = 0;
   let line = 0;
@@ -77,6 +80,7 @@ export function annotate(source: string): AnnotatedHtml {
         const cv = lineOf.length;
         lineOf.push(line);
         tagOf.push(tag);
+        atOf.push(i);
         const selfClose = attrs.endsWith("/");
         const body = (selfClose ? attrs.slice(0, -1) : attrs).trimEnd();
         out += `<${m[1]}${body} data-cv="${cv}"${selfClose ? " /" : ""}>`;
@@ -91,7 +95,51 @@ export function annotate(source: string): AnnotatedHtml {
     out += ch;
     i++;
   }
-  return { html: out, lineOf, tagOf };
+  return { html: out, lineOf, tagOf, atOf };
+}
+
+const VOID_TAG = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/;
+
+/** An element's own source, from its opening tag to the one that closes it: a
+ *  line's number and its first words were all the model had of what was picked
+ *  on the page. A long one is given by its beginning. */
+export function elementSource(source: string, a: AnnotatedHtml, id: number, max = 1600): string {
+  const at = a.atOf[id];
+  const tag = a.tagOf[id];
+  if (at === undefined) return "";
+  const re = new RegExp(`<(/?)${tag}(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>`, "gi");
+  re.lastIndex = at;
+  let depth = 0;
+  let end = at;
+  for (let m = re.exec(source); m; m = re.exec(source)) {
+    end = m.index + m[0].length;
+    if (m[1]) depth--;
+    else if (!VOID_TAG.test(tag) && !m[0].endsWith("/>")) depth++;
+    if (depth <= 0) break;
+  }
+  const indent = /[^\n]*$/.exec(source.slice(0, at))![0];
+  const text = (/^\s*$/.test(indent) ? indent : "") + source.slice(at, end);
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** What an element is called: its tag, and the words in it. */
+export function elementName(source: string, a: AnnotatedHtml, id: number): { tag: string; words: string } {
+  const words = elementSource(source, a, id)
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<(?:"[^"]*"|'[^']*'|[^"'>])*>?/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+  return { tag: a.tagOf[id] ?? "?", words: words.length > 16 ? `${words.slice(0, 15)}…` : words };
+}
+
+/** The element that starts on a line of the page, or the last before it: one
+ *  that can be seen, for a change in the styles has none of its own. */
+export function elementAt(a: AnnotatedHtml, line: number): number {
+  let best = -1;
+  for (let cv = 0; cv < a.lineOf.length && a.lineOf[cv] <= line; cv++) best = cv;
+  return best >= 0 && !/^(?:html|head|body|title|style|script|meta|link|base)$/.test(a.tagOf[best]) ? best : -1;
 }
 
 /** Highlight a full HTML document and split into per-line markup, re-opening
@@ -200,17 +248,48 @@ export const INSPECT_SHIM = `<script>(function(){
       try { parent.postMessage({ __chatyCvSelect: { cv: cv, multi: !!(e.metaKey || e.ctrlKey) } }, '*'); } catch(_){}
     }
   }, true);
+  // Where the page is scrolled to, for its next version to be shown there.
+  var told = 0;
+  window.addEventListener('scroll', function(){
+    if (told) return;
+    told = setTimeout(function(){
+      told = 0;
+      try { parent.postMessage({ __chatyCvScroll: { x: window.scrollX, y: window.scrollY }, nonce: window.__CV_NONCE }, '*'); } catch(_){}
+    }, 120);
+  }, { passive: true });
+  document.addEventListener('keydown', function(e){
+    if (!armed || e.key !== 'Escape') return;
+    e.preventDefault(); e.stopPropagation();
+    try { parent.postMessage({ __chatyCvEsc: 1 }, '*'); } catch(_){}
+  }, true);
   window.addEventListener('message', function(e){
     var d = e.data || {};
     if (d.__chatyCvArm !== undefined) {
       armed = !!d.__chatyCvArm;
+      document.documentElement.style.cursor = armed ? 'crosshair' : '';
       if (!armed && box) box.style.display = 'none';
     }
     if (d.__chatyCvSetSel !== undefined) applySel(d.__chatyCvSetSel);
     if (d.__chatyCvFlash !== undefined) {
       var el = document.querySelector('[data-cv="' + d.__chatyCvFlash + '"]');
-      if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); showBox(el);
-        setTimeout(function(){ if (!armed && box) box.style.display = 'none'; }, 1600); }
+      if (el) {
+        var r = el.getBoundingClientRect();
+        // One that is seen already stays where it is.
+        var off = r.bottom < 40 || r.top > window.innerHeight - 40;
+        if (off) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        showBox(el);
+        var until = Date.now() + 1400;
+        // With the page as it scrolls there.
+        (function follow(){
+          if (armed || !box) return;
+          if (Date.now() > until) { box.style.display = 'none'; return; }
+          showBox(el); setTimeout(follow, 50);
+        })();
+      }
+    }
+    if (d.__chatyCvScrollTo) {
+      var at = d.__chatyCvScrollTo;
+      try { window.scrollTo({ left: at.x, top: at.y, behavior: 'instant' }); } catch(_){ window.scrollTo(at.x, at.y); }
     }
     // e2e hook: drive the exact hover/pick pipeline by selector — automation
     // drivers can't inject pointer events into a sandboxed srcdoc frame.
@@ -376,8 +455,7 @@ export function precheckScripts(html: string, lang: "zh" | "en" = "zh"): string[
  *  singular — while buildFixPayload was handing over a NUMBERED LIST; small
  *  models obeyed the verb, patched one item and stopped (the "Fix didn't fix
  *  everything" report). Plural payloads now get an explicit all-N contract
- *  with a self-check clause; big lists nudge toward a full rewrite (legal in
- *  both edit modes).
+ *  with a self-check clause.
  */
 export function fixInstruction(payload: string, lang: "zh" | "en", how: string): string {
   const n = (payload.match(/^\d+\. /gm) || []).length;
@@ -386,13 +464,7 @@ export function fixInstruction(payload: string, lang: "zh" | "en", how: string):
       ? `它在浏览器中运行时报错：${payload}\n请修复这个错误${how}。`
       : `It throws this runtime error: ${payload}\nFix this error ${how}.`;
   }
-  const rewriteNudge =
-    n >= 3
-      ? lang === "zh"
-        ? "问题较多时,直接返回完整修正后的 HTML 更稳妥。"
-        : "With this many issues, returning the complete corrected HTML is the safer route."
-      : "";
   return lang === "zh"
-    ? `它在浏览器中运行时报出以下 ${n} 个问题：\n${payload}\n请一次性修复全部 ${n} 个问题${how}——逐项对照编号处理,输出前自查每一项都已解决,不要只修其中一项。${rewriteNudge}`
-    : `It reports the following ${n} problems at runtime:\n${payload}\nFix ALL ${n} of them in this single pass ${how} — work through the numbered list item by item, and before answering verify each one is resolved; do not fix just one. ${rewriteNudge}`;
+    ? `它在浏览器中运行时报出以下 ${n} 个问题：\n${payload}\n请一次性修复全部 ${n} 个问题${how}——逐项对照编号处理,输出前自查每一项都已解决,不要只修其中一项。`
+    : `It reports the following ${n} problems at runtime:\n${payload}\nFix ALL ${n} of them in this single pass ${how} — work through the numbered list item by item, and before answering verify each one is resolved; do not fix just one.`;
 }

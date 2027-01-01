@@ -6,7 +6,7 @@
 // (markdown showcase, thinking, code-agent steps with diffs/plan, models,
 // hardware) so screenshots represent real-world density.
 
-import { CAFE_EVENING, CAFE_PAGE } from "./canvasDemo";
+import { CAFE_EVENING, CAFE_PAGE, CAFE_PLAN, inChinese } from "./canvasDemo";
 import { handleResearch, researchReply } from "./devMockResearch";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -1711,8 +1711,19 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
       const scripted = (globalThis as { __chatyReplies?: string[] }).__chatyReplies;
       // The design canvas: a café's page asked for, and moved to the evening.
       const cafe = /咖啡馆|café page/i.test(last);
-      if (/正在修改一个单文件 HTML|editing a single-file HTML/.test(sysAll) && last.includes("Aurora Roasters")) reply = CAFE_EVENING;
-      else if (cafe && !isTitleReq) reply = `${zhAsk ? "一个单文件页面，配色取自烘焙的暖调：" : "One file, in the warm tones of a roast:"}\n\n${"```"}html\n${CAFE_PAGE}\n${"```"}\n\n${zhAsk ? "在画布里可以边看边改。" : "Open it in the canvas to change it as you look at it."}`;
+      // What is meant to be changed is said first, and then written.
+      const page = /一起修改一个单文件网页|changing a single-file web page/.test(sysAll) ? msgs.filter((m) => m.role === "user").map((m) => m.content).join("\n") : "";
+      const h1 = /<h1[^>]*>([^<]*)<\/h1>/.exec(page) ?? /<title>([^<]*)<\/title>/.exec(page);
+      if (page && /不要写代码|不写代码|not write code|no code/i.test(last)) {
+        const more = /还是先不写代码|Still no code/.test(last);
+        if (!more && /Aurora Roasters|极光咖啡/.test(page)) reply = CAFE_PLAN[zhAsk ? "zh" : "en"];
+        else
+        reply = zhAsk
+          ? `- 整页换成夜色：深棕底、米白字，强调色改成灯光的琥珀色${more ? "，底色比刚才浅一些" : ""}\n- 主标题改短，副标题改说傍晚六点亮灯\n- 页脚上方加一块“熟客怎么说”，${more ? "三" : "两"}张评价卡片并排，手机上改成上下排列`
+          : `- The whole page turns to night: dark brown ground, cream text, and an amber accent${more ? ", a shade lighter than before" : ""}\n- A shorter headline, and the line under it says the lamps come on at six\n- What the regulars say above the footer, ${more ? "three" : "two"} cards side by side, one under the other on a phone`;
+      } else if (/Aurora Roasters|极光咖啡/.test(page)) reply = page.includes("极光咖啡") ? inChinese(CAFE_EVENING) : CAFE_EVENING;
+      else if (page && h1) reply = `<<<<<<< SEARCH\n${h1[0]}\n=======\n${h1[0].replace(h1[1], zhAsk ? "短标题" : "Short title")}\n>>>>>>> REPLACE`;
+      else if (cafe && !isTitleReq) reply = `${zhAsk ? "一个单文件页面，配色取自烘焙的暖调：" : "One file, in the warm tones of a roast:"}\n\n${"```"}html\n${zhAsk ? inChinese(CAFE_PAGE) : CAFE_PAGE}\n${"```"}\n\n${zhAsk ? "在画布里可以边看边改。" : "Open it in the canvas to change it as you look at it."}`;
       else if (researched !== null) reply = researched;
       else if (scripted && !isTitleReq) reply = scripted[Math.min(demoStep, scripted.length - 1)];
       else if (wantsDemo && !isTitleReq) reply = longThink ? thinkLong(DEMO[Math.min(demoStep, DEMO.length - 1)]) : DEMO[Math.min(demoStep, DEMO.length - 1)];
@@ -1928,6 +1939,8 @@ function handle(cmd: string, args: Record<string, unknown> | undefined): unknown
     case "open_external":
     case "browser_set_headless":
       return null;
+    case "browser_render_html":
+      return { image: "", console: "" };
     case "cancel_generation":
       mockGenStop = true;
       return null;

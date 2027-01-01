@@ -72,14 +72,16 @@ import { defaultSettings, parseStops, type GenSettings } from "./lib/settings";
 import { followSharedSettings } from "./lib/shareSettings";
 import { SetupModal } from "./components/SetupModal";
 import { KnowledgePanel } from "./components/KnowledgePanel";
+import { kbState, useKbState } from "./lib/kbRun";
 import { CommandPalette, type Command } from "./components/CommandPalette";
 import { Icon } from "./components/Icon";
 import { SelectBar, SelectToggle, selectClick, useMultiSelect } from "./components/MultiSelect";
 import { keepRows } from "./lib/keepRows";
 import { ConvRow, useLive, type RowActions } from "./components/SideRow";
 import { isVoiceDownloadCancelled } from "./lib/voiceError";
-import { CanvasPage, type CanvasVersion } from "./components/CanvasPage";
-import { fixInstruction } from "./lib/canvasSource";
+import { CanvasPage } from "./components/CanvasPage";
+import { useCanvas } from "./components/useCanvas";
+import { requestLang, webDesignPrompt } from "./lib/webDesignPrompt";
 import { CanvasOpenContext, CodeCollapseContext } from "./components/Markdown";
 import { useConfirm } from "./components/ConfirmModal";
 import { PodcastPanel } from "./components/PodcastPanel";
@@ -141,7 +143,6 @@ import {
   pickAttachmentFile,
   pickModelFolder,
   readAttachment,
-  browserRenderHtml,
 
   isVisionImagePath,
   renameConversation,
@@ -160,8 +161,6 @@ import {
   exportHtmlFile,
   exportPdfFile,
   openHtmlReport,
-  canvasSessionSave,
-  canvasSessionLoad,
   saveConversation,
   messageModelContentSet,
   saveMessage,
@@ -316,22 +315,6 @@ const SEARCH_STOPPED = Symbol("search stopped");
  *  generations run in — a pasted document no longer fails its title. */
 const SIDE_INPUT_CHARS = 1200;
 
-
-/** System prompt for `/webdesign` mode — pushes the model to produce a single,
- *  polished, self-contained HTML UI (pairs with the in-app HTML preview). */
-const WEBDESIGN_PROMPT = `You are an elite front-end designer and developer. The user will describe a UI or web page; you deliver ONE complete, self-contained HTML file that renders it beautifully.
-
-Hard requirements:
-- Output ONLY a single \`\`\`html code block containing a full document (<!doctype html> … </html>), with ALL CSS in a <style> tag and ALL JavaScript in a <script> tag. No external files and no build step (a Google Fonts <link> is allowed). It must run as-is when saved as one .html file.
-- No placeholders, no "TODO", no lorem ipsum — write real, specific, relevant content and copy.
-
-Design bar (make it look like a senior product designer built it, not a template):
-- Clear visual hierarchy, generous whitespace, a deliberate type scale, and a cohesive, restrained color palette. Avoid the generic purple-gradient "AI" look.
-- Polished details: consistent spacing, tasteful rounded corners, subtle shadows or hairline borders, and hover/focus states with smooth transitions.
-- Responsive (mobile-first) and accessible: semantic HTML, labels, strong contrast, keyboard-focusable controls.
-- Use a tasteful Google Font or clean system fonts, and inline SVG for icons.
-
-Put at most one short sentence before the code block; let the design speak for itself.`;
 
 function greetingKey(): TKey {
   const h = new Date().getHours();
@@ -497,6 +480,11 @@ export default function App() {
   }, [offering]);
   /** The engine is at work — a reply, a Code turn, a load: the model stays as it is. */
   const engineBusy = busy || loadingModel || elsewhere;
+  /** The knowledge base looks at the pictures of what is being added with the
+   *  model. What is asked goes first and it waits, but the model is not taken
+   *  from it: a scan half read was lost with it. */
+  const kbLooking = useKbState().taking?.looking ?? false;
+  const modelHeld = engineBusy || kbLooking;
   /** What waits on the Code turn, or the report, says, wherever it waits. */
   const heldText = codeAct.run
     ? t(codeAct.run.waiting ? "busyCodeWaiting" : "busyCode", { title: codeAct.run.title || t("cmUntitled") })
@@ -830,12 +818,6 @@ export default function App() {
 
   const [showSettings, setShowSettings] = useState(false);
   const [showCmdk, setShowCmdk] = useState(false);
-  const [canvasVersions, setCanvasVersions] = useState<CanvasVersion[]>([]);
-  const [canvasIndex, setCanvasIndex] = useState(0);
-  // Canvas iterations survive closing: sessions are keyed by the reply's
-  // ORIGINAL html block, so reopening the same reply resumes its versions
-  // while a different reply starts fresh. In-memory, app-session scoped.
-  const canvasSessions = useRef(new Map<string, { versions: CanvasVersion[]; index: number }>());
   /** What compaction already wrote for a conversation: the summary, how many
    *  leading messages it stands in for, and a fingerprint of those messages so
    *  editing one invalidates it. Kept because re-deriving the summary every
@@ -851,9 +833,21 @@ export default function App() {
    *  of the prompt from then on: sent again, they failed every turn after the
    *  first (issue #25). The picture sent with the current message still goes. */
   const pictureShed = useRef(new Set<string>());
-  const [canvasKey, setCanvasKey] = useState("");
-  const [canvasBusy, setCanvasBusy] = useState(false);
-  /** The canvas's iterations wait on the same: a Code turn, a report, a chat
+  const canvasWork = useCanvas({
+    model,
+    lang: agentLang(lang),
+    t,
+    mode: settings.canvasEditMode,
+    planFirst: settings.canvasPlanFirst,
+    think: model?.supportsThinking && !model.thinkSwitch ? false : undefined,
+    busy,
+    hold: setBusy,
+    held: () => (elsewhereRef.current ? heldText : loadingModel ? t("busyLoad") : null),
+    say: showNotice,
+    wrong: loadErrorText,
+  });
+  const canvasBusy = canvasWork.busy;
+  /** Changes in the canvas wait on the same: a Code turn, a report, a chat
    *  reply (not its own), a load. */
   const canvasHeld = elsewhere
     ? heldText
@@ -862,9 +856,6 @@ export default function App() {
       : busy && !canvasBusy && !panelRun
         ? t("busyChat")
         : null;
-  // Set by the canvas Stop button; the generation flow then discards the
-  // partial output instead of reporting a "no HTML" error.
-  const canvasCancelRef = useRef(false);
   // Chat history writes fail SILENTLY otherwise — the message sits in the UI,
   // the user closes the app, the transcript is gone (same invisible-loss
   // class the code-session audit already fixed). Log to the error log, and
@@ -879,8 +870,6 @@ export default function App() {
       void confirm({ message: t("chatSaveFailed"), confirmLabel: t("confirm"), hideCancel: true });
     }
   };
-  const [canvasStream, setCanvasStream] = useState<string | null>(null);
-  const canvasStreamRef = useRef<{ acc: string; timer: number | null }>({ acc: "", timer: null });
   const [showHardware, setShowHardware] = useState(false);
   const [showModelInfo, setShowModelInfo] = useState(false);
   const [showExport, setShowExport] = useState(false);
@@ -2102,19 +2091,6 @@ export default function App() {
     }
   }, [openTitle]);
 
-  // Keep each reply's canvas session current (cheap: refs into state), and
-  // mirror it to disk — the in-memory map alone lost every iteration on app
-  // restart (the chat message only carries v1). Fire-and-forget: persistence
-  // failing must never break the canvas itself.
-  useEffect(() => {
-    if (canvasKey && canvasVersions.length) {
-      canvasSessions.current.set(canvasKey, { versions: canvasVersions, index: canvasIndex });
-      void canvasKeyHash(canvasKey).then((h) =>
-        canvasSessionSave(h, JSON.stringify({ versions: canvasVersions, index: canvasIndex })),
-      ).catch(() => {});
-    }
-  }, [canvasKey, canvasVersions, canvasIndex]);
-
   // Chat code-block highlight palette. Palettes with a light sibling follow
   // the app appearance (incl. live OS switches under the system theme).
   useEffect(() => {
@@ -2259,10 +2235,12 @@ export default function App() {
 
   /** What a chat's system message begins with, the same for every new one:
    *  Chaty's own words, web design's while it is on, the user's own. A
-   *  document attached, or a summary of older turns, comes after. */
-  async function chatOpening(earlier: string[] = []): Promise<string> {
+   *  document attached, or a summary of older turns, comes after. `asked` is
+   *  what the user said in the conversation: a page is designed in the
+   *  language of the first request. */
+  async function chatOpening(earlier: string[] = [], asked: string[] = []): Promise<string> {
     const own = settings.chatyPrompt && model ? chatyPrompt(await chatyFacts(model, agentLang(lang), earlier)) : "";
-    return [own, webDesign ? WEBDESIGN_PROMPT : "", settings.systemPrompt.trim()].filter(Boolean).join("\n\n");
+    return [own, webDesign ? webDesignPrompt(requestLang(asked, agentLang(lang))) : "", settings.systemPrompt.trim()].filter(Boolean).join("\n\n");
   }
 
   // Read by the engine ahead of the next chat, once per model load and way of
@@ -2270,7 +2248,7 @@ export default function App() {
   // alone. Code does the same for its sessions.
   const primedChat = useRef<{ model: ModelInfo; keys: Set<string> } | null>(null);
   useEffect(() => {
-    if (!model || studioMode || engineBusy || appMode !== "chat") return;
+    if (!model || studioMode || modelHeld || appMode !== "chat") return;
     if (primedChat.current?.model !== model) primedChat.current = { model, keys: new Set() };
     const { keys } = primedChat.current;
     // After a pause: the user's own prompt is typed a letter at a time.
@@ -2286,7 +2264,7 @@ export default function App() {
       void primeOpening(text, askThinking);
     }, 400);
     return () => clearTimeout(wait);
-  }, [model, studioMode, engineBusy, appMode, askThinking, webDesign, settings.chatyPrompt, settings.systemPrompt, lang, chatDoc, conversationId]);
+  }, [model, studioMode, modelHeld, appMode, askThinking, webDesign, settings.chatyPrompt, settings.systemPrompt, lang, chatDoc, conversationId]);
 
   /** Ask the model for a concise title for a freshly created conversation. */
   async function makeTitle(convId: string, firstMsg: string, pictures = 0) {
@@ -2335,55 +2313,9 @@ export default function App() {
 
   // ----- Canvas (design studio) -----
 
-  /** Pull a single-file HTML document out of model output (fenced or raw). */
-  function extractHtml(text: string): string {
-    const fences = [...text.matchAll(/```(?:html|htm)?\s*\n?([\s\S]*?)```/gi)].map((m) => m[1]);
-    const fromFence = fences.find((c) => /<!doctype|<html/i.test(c)) ?? fences[0];
-    let html = (fromFence ?? text).trim();
-    const start = html.search(/<!doctype html|<html/i);
-    if (start >= 0) {
-      const end = html.toLowerCase().lastIndexOf("</html>");
-      html = end >= 0 ? html.slice(start, end + 7) : html.slice(start);
-    }
-    return html.trim();
-  }
-
-  /** Stable disk key for a canvas session: SHA-256 of the ORIGINAL html the
-   *  canvas was opened with (same key the in-memory map uses). */
-  async function canvasKeyHash(html: string): Promise<string> {
-    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
-    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  }
-
   /** Open an HTML snippet (e.g. from a chat message) in the Canvas studio. */
   function openInCanvas(raw: string) {
-    const html = extractHtml(raw) || raw.trim();
-    if (!html) return;
-    // What is being written goes to the canvas it was asked for in.
-    if (canvasBusy && html !== canvasKey) return showNotice("warn", t("canvasBusyOther"));
-    const prior = canvasSessions.current.get(html);
-    if (prior) {
-      setCanvasVersions(prior.versions);
-      setCanvasIndex(prior.index);
-    } else {
-      setCanvasVersions([{ html, note: t("canvasInitial") }]);
-      setCanvasIndex(0);
-      // Memory miss ⇒ maybe a restart wiped the map: hydrate from disk. Only
-      // apply if the user hasn't already iterated past the fresh v1 (their
-      // new work wins over history).
-      void canvasKeyHash(html)
-        .then((h) => canvasSessionLoad(h))
-        .then((s) => {
-          if (!s) return;
-          const saved = JSON.parse(s) as { versions: CanvasVersion[]; index: number };
-          if (!saved.versions?.length || saved.versions.length < 2) return;
-          canvasSessions.current.set(html, saved);
-          setCanvasVersions((cur) => (cur.length <= 1 ? saved.versions : cur));
-          setCanvasIndex((cur) => (cur === 0 ? Math.min(saved.index, saved.versions.length - 1) : cur));
-        })
-        .catch(() => {});
-    }
-    setCanvasKey(html);
+    if (!canvasWork.open(raw)) return;
     setCanvasAt(appMode);
     setCanvasOpen(true);
   }
@@ -2395,176 +2327,6 @@ export default function App() {
   // model round-trip (the console-pipeline hunt needed exactly this).
   if (import.meta.env.DEV) {
     (window as unknown as { __openCanvas?: (raw: string) => void }).__openCanvas = openInCanvas;
-  }
-
-  /** Parse `<<<<<<< SEARCH / ======= / >>>>>>> REPLACE` edit blocks. */
-  function parseEdits(text: string): { search: string; replace: string }[] {
-    const re =
-      /<{5,}\s*SEARCH[^\n]*\r?\n([\s\S]*?)\r?\n={3,}[^\n]*\r?\n([\s\S]*?)\r?\n>{5,}\s*REPLACE/g;
-    const out: { search: string; replace: string }[] = [];
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text))) out.push({ search: m[1], replace: m[2] });
-    return out;
-  }
-
-  /** Apply search/replace edits to `base`. Returns null if any search misses. */
-  function applyEdits(base: string, edits: { search: string; replace: string }[]): string | null {
-    let html = base;
-    const norm = (s: string) => s.replace(/\r/g, "").replace(/[ \t]+$/gm, "");
-    for (const e of edits) {
-      if (!e.search) continue;
-      if (html.includes(e.search)) {
-        html = html.replace(e.search, e.replace);
-        continue;
-      }
-      // Lenient: ignore CRs and trailing whitespace.
-      const nHtml = norm(html);
-      const nSearch = norm(e.search);
-      if (nSearch && nHtml.includes(nSearch)) {
-        html = nHtml.replace(nSearch, norm(e.replace));
-        continue;
-      }
-      return null;
-    }
-    return html;
-  }
-
-  /** Generate a new Canvas version from the current one (an edit or a fix). */
-  async function generateCanvasVersion(kind: "edit" | "fix", payload: string) {
-    if (busy || canvasBusy) return;
-    if (elsewhereRef.current) {
-      showNotice("warn", heldText);
-      return;
-    }
-    if (!model) {
-      showNotice("error", t("canvasNeedsModel"));
-      return;
-    }
-    const base = canvasVersions[canvasIndex]?.html ?? "";
-    const newIndex = canvasVersions.length;
-    // Prefer a minimal search/replace patch (small output = fast), but allow the
-    // model to return the full file instead — small local models rarely echo an
-    // exact SEARCH block, so the full-HTML path is the reliable fallback.
-    // Rewrite mode: the model streams the whole corrected document and the
-    // system computes the live diff (buildScanView's full mode). No verbatim
-    // SEARCH echoes required — the reliable path for smaller models.
-    const sys =
-      settings.canvasEditMode === "rewrite"
-        ? lang === "zh"
-          ? "你是一个网页设计助手，正在修改一个单文件 HTML 文档。\n请在一个 ```html 代码块里返回**完整修正后**的单文件 HTML(从 <!doctype html> 到 </html>,包含所有未改动的部分)。\n所有资源必须内联（禁止外部 CDN、字体或图片链接）；不要输出任何解释或思考。"
-          : "You are a web-design assistant editing a single-file HTML document.\nReturn the COMPLETE corrected single-file HTML in one ```html code block (from <!doctype html> to </html>, including every unchanged part).\nKeep everything inline (no external CDNs, fonts or image URLs); output no explanation or reasoning."
-        : lang === "zh"
-          ? "你是一个网页设计助手，正在修改一个单文件 HTML 文档。\n优先用「查找/替换」补丁做最小改动（更快）：\n<<<<<<< SEARCH\n（从当前 HTML 原样复制、要被替换的片段）\n=======\n（替换后的新片段）\n>>>>>>> REPLACE\n可以输出多个这样的块，每个 SEARCH 必须与当前 HTML 完全一致。\n如果不方便用补丁，就直接在一个 ```html 代码块里返回**完整修正后**的单文件 HTML。\n所有资源必须内联（禁止外部 CDN、字体或图片链接）；不要输出任何解释或思考。"
-          : "You are a web-design assistant editing a single-file HTML document.\nPrefer minimal search/replace patches for speed:\n<<<<<<< SEARCH\n(exact snippet copied verbatim from the current HTML)\n=======\n(the new snippet)\n>>>>>>> REPLACE\nYou may output several blocks; each SEARCH must match the current HTML exactly.\nIf a patch is awkward, instead return the COMPLETE corrected single-file HTML in one ```html code block.\nKeep everything inline (no external CDNs, fonts or image URLs); output no explanation or reasoning.";
-    const how =
-      settings.canvasEditMode === "rewrite"
-        ? lang === "zh" ? "（返回完整修正后的 HTML）" : "(return the complete corrected HTML)"
-        : lang === "zh" ? "（用查找/替换补丁，或返回完整 HTML）" : "(as a search/replace patch, or return the full HTML)";
-    const user =
-      kind === "edit"
-        ? lang === "zh"
-          ? `当前页面的完整 HTML：\n\`\`\`html\n${base}\n\`\`\`\n请实现以下修改${how}：${payload}`
-          : `Current full HTML:\n\`\`\`html\n${base}\n\`\`\`\nApply this change ${how}: ${payload}`
-        : lang === "zh"
-          ? `当前页面的完整 HTML：\n\`\`\`html\n${base}\n\`\`\`\n${fixInstruction(payload, "zh", how)}`
-          : `Current full HTML:\n\`\`\`html\n${base}\n\`\`\`\n${fixInstruction(payload, "en", how)}`;
-    const note =
-      `${t(kind === "edit" ? "canvasEdit" : "canvasFix")}${lang === "zh" ? "：" : ": "}${payload}`.slice(
-        0,
-        48,
-      );
-    setCanvasBusy(true);
-    setBusy(true);
-    canvasCancelRef.current = false;
-    canvasStreamRef.current = { acc: "", timer: null };
-    setCanvasStream("");
-    // Visual context: a vision model also SEES the current page (a real
-    // headless-browser screenshot) and its live console errors, so an edit
-    // request isn't judged from the HTML source alone. Best-effort — a browser
-    // failure degrades to the text-only path.
-    let shotImages: string[] | undefined;
-    let visualNote = "";
-    if (model.visionReady && base.trim()) {
-      try {
-        const cap = await browserRenderHtml(base);
-        shotImages = [cap.image];
-        const con = cap.console;
-        if (con && !/console is empty|控制台无输出/.test(con)) {
-          visualNote =
-            lang === "zh"
-              ? `\n\n当前页面的浏览器控制台输出/报错:\n${con.slice(0, 1500)}`
-              : `\n\nCurrent browser console output/errors:\n${con.slice(0, 1500)}`;
-        }
-      } catch (e) {
-        console.error("canvas visual capture failed", e);
-      }
-    }
-    const userText =
-      `${user}${visualNote}` +
-      (shotImages
-        ? lang === "zh"
-          ? "\n\n(上方附有当前页面的实际渲染截图,请据此判断视觉效果后再修改。)"
-          : "\n\n(A screenshot of how the page currently renders is attached — judge the visual result from it before editing.)"
-        : "") +
-      (model?.thinkSwitch ? "\n/no_think" : "");
-    try {
-      let acc = "";
-      await generate(
-        {
-          messages: [
-            { role: "system", content: sys },
-            { role: "user", content: userText, images: shotImages },
-          ],
-          params: { temperature: 0.4, topP: 0.9, maxTokens: 8192, think: noThinkFlag() },
-        },
-        (ev) => {
-          if (ev.type === "token") {
-            acc += ev.text;
-            // Live-scan feed, throttled: the panel re-diffs on every update.
-            const st = canvasStreamRef.current;
-            st.acc = acc;
-            if (st.timer === null) {
-              st.timer = window.setTimeout(() => {
-                st.timer = null;
-                // A stale timer from a finished generation must never
-                // resurrect the stream (the ref object is replaced per run).
-                if (canvasStreamRef.current === st) setCanvasStream(st.acc);
-              }, 150);
-            }
-          }
-        },
-      );
-      // A deliberate stop discards the partial output quietly — no error
-      // notice, no version.
-      if (canvasCancelRef.current) return;
-      // Prefer applying the patch; fall back to a full document if the model
-      // returned one instead (or the patch didn't apply cleanly).
-      const edits = parseEdits(acc);
-      let html = edits.length ? applyEdits(base, edits) : null;
-      if (!html) {
-        // The model returned a full document (or the patch didn't apply) —
-        // accept any complete single-file HTML.
-        const full = extractHtml(acc);
-        if (full && /<!doctype|<html/i.test(full)) html = full;
-      }
-      if (!html) {
-        showNotice("error", t("canvasNoHtml"));
-        return;
-      }
-      setCanvasVersions((vs) => [...vs, { html, note }]);
-      setCanvasIndex(newIndex);
-    } catch (e) {
-      if (canvasCancelRef.current) return;
-      console.error(e);
-      showLoadError(e);
-    } finally {
-      const st = canvasStreamRef.current;
-      if (st.timer !== null) window.clearTimeout(st.timer);
-      st.timer = null;
-      setCanvasStream(null);
-      setCanvasBusy(false);
-      setBusy(false);
-    }
   }
 
   /** Rewrite the latest question into a standalone search query using context. */
@@ -2667,14 +2429,15 @@ export default function App() {
   function showLoadError(e: unknown) {
     const msg = typeof e === "string" ? e : ((e as Error)?.message ?? String(e));
     // Stopped by the user: nothing went wrong.
-    if (msg === LOAD_CANCELLED) return;
-    if (/out of memory|内存不足|allocate|insufficient memory/i.test(msg)) {
-      showNotice("error", t("oomFail"));
-    } else {
-      // 220 characters cut the reason off: a Windows path alone is half of
-      // that, and the reason — what to do about it — comes after the path.
-      showNotice("error", msg.slice(0, 600));
-    }
+    if (msg !== LOAD_CANCELLED) showNotice("error", loadErrorText(msg));
+  }
+
+  /** An engine's error, in the words it is told in. */
+  function loadErrorText(e: unknown): string {
+    const msg = typeof e === "string" ? e : ((e as Error)?.message ?? String(e));
+    // 220 characters cut the reason off: a Windows path alone is half of
+    // that, and the reason — what to do about it — comes after the path.
+    return /out of memory|内存不足|allocate|insufficient memory/i.test(msg) ? t("oomFail") : msg.slice(0, 600);
   }
 
   async function applyUpdate() {
@@ -2708,6 +2471,10 @@ export default function App() {
     if (loadingModel) return false;
     if (busy || elsewhereRef.current) {
       showNotice("warn", t("busyModel"));
+      return false;
+    }
+    if (kbState().taking?.looking) {
+      showNotice("warn", t("busyModelKb"));
       return false;
     }
     return true;
@@ -2812,7 +2579,7 @@ export default function App() {
 
   /** Permanently delete a model file from disk (after a confirm). */
   async function handleDeleteModel(m: ModelEntry) {
-    if (busy || loadingModel) return;
+    if (busy || loadingModel || (model?.path === m.path && !modelFree())) return;
     if (
       !(await confirm({
         message: t("confirmDeleteModel", { name: m.name }),
@@ -3726,7 +3493,7 @@ export default function App() {
     // A conversation can pass through several models: the one answering now
     // is told which others wrote replies above its own.
     const earlier = earlierModels(prior, writer ?? "");
-    const opening = await chatOpening(earlier);
+    const opening = await chatOpening(earlier, history.filter((m) => m.role === "user").map((m) => m.content));
     // ONE system message, always. Qwen3.5/3.6 chat templates assert the
     // system turn is single and first — stacking fragments as separate
     // system messages threw TemplateException("System message must be at
@@ -4667,7 +4434,7 @@ export default function App() {
   const picks = !offering ? null : (
       <ModelPicks
         {...begin}
-        disabled={engineBusy}
+        disabled={modelHeld}
         sizeOf={fmtGbFromMb}
         onPick={switchModel}
         onAll={
@@ -4683,29 +4450,13 @@ export default function App() {
     );
 
   // Kept once opened, as it was left; drawn where it was opened from.
-  const canvas = canvasKey && (
+  const canvas = canvasWork.key && (
     <CanvasPage
-      versions={canvasVersions}
-      index={canvasIndex}
-      busy={canvasBusy}
+      key={canvasWork.session}
+      canvas={canvasWork}
       held={canvasHeld}
-      streamText={canvasStream}
-      onSelectVersion={setCanvasIndex}
-      onIterate={(instr) => void generateCanvasVersion("edit", instr)}
-      onReset={() => {
-        setCanvasVersions((vs) => (vs.length ? [vs[0]] : vs));
-        setCanvasIndex(0);
-      }}
-      onManualEdit={(html) => {
-        const at = canvasVersions.length;
-        setCanvasVersions((vs) => [...vs, { html, note: t("canvasManualNote") }]);
-        setCanvasIndex(at);
-      }}
-      onFix={(err) => void generateCanvasVersion("fix", err)}
-      onStop={() => {
-        canvasCancelRef.current = true;
-        void cancelGeneration().catch(console.error);
-      }}
+      planFirst={settings.canvasPlanFirst}
+      onPlanFirst={(on) => setSettings((cur) => ({ ...cur, canvasPlanFirst: on }))}
       onExport={(html) => void exportHtmlFile("design.html", html).catch(console.error)}
       onOpenExternal={(html) => void openHtmlReport(html, "canvas").catch(console.error)}
       onBack={() => setCanvasOpen(false)}
@@ -5732,7 +5483,7 @@ export default function App() {
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !imeEnter(e)) {
                         const hit = menuGroups.flatMap(([, l]) => l).find((m) => m.path !== model?.path);
-                        if (hit && modelFilter.trim() && !engineBusy) switchModel(hit.path);
+                        if (hit && modelFilter.trim() && !modelHeld) switchModel(hit.path);
                       } else if (e.key === "Escape") {
                         e.stopPropagation();
                         if (modelFilter) setModelFilter("");
@@ -5753,9 +5504,9 @@ export default function App() {
                 </button>
               </div>
               <Exit ms={220} collapse>
-                {(busy || elsewhere) && !loadingModel ? (
-                  <div className="model-menu-busy" title={t("busyModel")}>
-                    <span>{t("busyModelMenu")}</span>
+                {modelHeld && !loadingModel ? (
+                  <div className="model-menu-busy" title={t(busy || elsewhere ? "busyModel" : "busyModelKb")}>
+                    <span>{t(busy || elsewhere ? "busyModelMenu" : "busyModelMenuKb")}</span>
                   </div>
                 ) : null}
               </Exit>
@@ -5780,7 +5531,7 @@ export default function App() {
                             <button
                               className="mm-pick"
                               onClick={() => switchModel(m.path)}
-                              disabled={engineBusy}
+                              disabled={modelHeld}
                               title={m.path}
                             >
                               {/* As the chip names it: the file's extension says nothing the list doesn't. */}
@@ -5846,7 +5597,7 @@ export default function App() {
                 )}
               </div>
               <div className="model-menu-actions">
-                <button className="model-menu-file" onClick={handleLoadFolder} disabled={engineBusy}>
+                <button className="model-menu-file" onClick={handleLoadFolder} disabled={modelHeld}>
                   <Icon name="plus" size={14} />
                   {t("loadFromFolder")}
                 </button>
@@ -5875,7 +5626,7 @@ export default function App() {
                   <button
                     className="model-menu-file model-menu-eject"
                     onClick={handleEject}
-                    disabled={engineBusy}
+                    disabled={modelHeld}
                     title={t("ejectModel")}
                   >
                     <Icon name="eject" size={14} />
@@ -6063,7 +5814,7 @@ export default function App() {
             }
             onModelsChanged={() => void refreshModels()}
             reloading={loadingModel}
-            reloadHeld={busy || elsewhere}
+            reloadHeld={busy || elsewhere || kbLooking}
             onDataCleared={() => {
               handleNewChat();
               setChatUnseen(null);

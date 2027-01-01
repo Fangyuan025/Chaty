@@ -41,17 +41,45 @@
 - **Deep Research begins as a conversation does**, with the box in the middle of
   the page and what to begin with below it, and its report comes in as a reply
   does. It is in the + menu, under Web.
-- **The page you design has the whole height of the window.** Its code is beside
-  it with the message box at the foot of the code, the elements you picked in
-  it, and the versions are in a column of their own. Code, Changes and Console
-  are one switch, and in a small window every button can be reached. Full screen
-  is gone: the canvas fills the window, and more so with the sidebar folded.
+- **The page you design has the whole height of the window.** Beside it is the
+  talk about it, its code, what changed and the console, one switch for all
+  four, with the message box below. In a small window every button can be
+  reached. Full screen is gone: the canvas fills the window, and more so with
+  the sidebar folded.
 - **They take less work.** With a long conversation open, a report took 0.9
   seconds of the window's time from start to end, where it took 2, and typing
   its topic a quarter of what it did: the conversation is no longer kept up
   behind them.
 - **Nothing acts behind them.** Searching in the conversation, stepping through
   your questions, and Enter and Esc for what Code asks went to what was covered.
+
+### The canvas: said first, then done
+
+- **A change is a plan before it is code.** Say what you want of the page, and
+  the model answers in a few lines what it is going to change. Press Enter to
+  have it done, say what should be different, or leave it. "Plan first" in the
+  message box turns this off, and a change is made at once.
+- **The talk stays beside the page**: what you asked, the plan you agreed to and
+  the version that came of it, each a click away, with how many lines it
+  changed. Go on from any of them. What you asked for before is told to the
+  model, so that one change does not take back another.
+- **Changes land.** A part the model copied a little differently from the page,
+  with other spaces or quotes, was not found, and the whole change was thrown
+  away with it. Such parts are found now; one that is not is asked for once
+  more, and what still could not be done is said. A section the model wrote
+  out again with its change no longer stands on the page twice, and a model that
+  makes the same change over and over is stopped. A page that was cut short, or
+  that leaves parts out with "the rest as before", no longer takes the place of
+  yours, and a script the change broke is put right before you see it.
+- **The code looks one way**, whether you read it, look at what changed, watch it
+  being written or edit it yourself: the same size, colours and line numbers in
+  the same place. ⌘S (Ctrl+S) saves what you edited.
+- **The page does not blink.** A new version comes up where you had scrolled to,
+  and shows the place that changed.
+- **Elements you pick are named by their words**, stay picked while you type, and
+  the model is given their source.
+- A long error on the page is shown by its beginning, over two lines; it ran out
+  of the window. All of it is in the console.
 
 ### Deep Research, made anew
 
@@ -140,6 +168,14 @@
 
 ### Smaller things
 
+- A page asked for in Chinese comes out in Chinese in web design mode, and so in
+  any language, whichever one the app is in; many models wrote it in English.
+  What the mode tells the model is written anew: pages use nothing from outside,
+  such as fonts that do not load everywhere, and a plain question is answered in
+  words.
+- While the knowledge base has the model read pictures and scanned pages, the
+  model cannot be switched or ejected, which made the reading fail. You can
+  still write to it meanwhile.
 - Notices stand over the conversation, one under another, with a cross to close
   them. One stays while the pointer is on it, and what went wrong can be
   selected and copied; a click on it closed it.
@@ -175,8 +211,6 @@
 - In the settings, the numbers of the sliders are in one column at the right,
   and in a narrow window a row's control goes under its words where it squeezed
   them.
-- A change being written on the canvas showed the marks that end it as lines of
-  the page.
 - A changed line keeps its colour to its end when a diff is scrolled sideways.
 - The microphone turns red while it records and does not pulse any more.
 - A model that lacks a file says "Incomplete", where it had an orange "!".

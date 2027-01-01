@@ -436,9 +436,17 @@ jobs:
             ## Pages of their own
 
             Deep Research, the report on a knowledge base and the design canvas are pages in the
-            conversation's place, where they lay over it. On the canvas, the page you design has the
-            whole height of the window, with its code beside it and the message box at the foot of the
-            code. The arrow in the top row goes back to the conversation, to the line it was read to.
+            conversation's place, where they lay over it. The arrow in the top row goes back to the
+            conversation, to the line it was read to.
+
+            ## The canvas: said first, then done
+
+            Say what you want changed on a page, and the model first answers in a few lines what it is
+            going to do. Press Enter to have it done, or say what should be different. What you asked,
+            the plan and the version that came of it stay beside the page, each a click away. Changes
+            that were thrown away over a space or a quote land now, and the code looks the same whether
+            you read it, compare it or edit it. In web design mode, a page is in the language you ask
+            for it in.
 
             ## Deep Research, made anew
 

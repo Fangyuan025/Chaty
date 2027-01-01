@@ -56,7 +56,7 @@ Um chat que mostra o raciocínio. O pensamento aparece num painel que você pode
 - **Renderizado enquanto chega** — código destacado, tabelas, KaTeX, Mermaid e HTML que roda ali mesmo. Os blocos são renderizados um a um, então um modelo rápido não faz a janela travar.
 - **O que está ligado, num relance** — a própria caixa de mensagem mostra o que a próxima mensagem vai usar: o quanto o modelo pensa, escolhido ali mesmo, e a busca na web ou a base de conhecimento, cada uma a um clique de desligar.
 - **Imagens também** — qualquer modelo com visão: um GGUF com seu projetor, ou uma versão MLX.
-- **Canvas** — peça uma página e veja-a ganhar forma numa prévia ao vivo ao lado do código; as mudanças seguintes entram como patches.
+- **Canvas** — peça uma página e veja-a ganhar forma numa prévia ao vivo ao lado do código; para mudar algo, diga o que quer, leia o plano em poucas linhas e diga sim. Toda versão fica a um clique.
 - **Busca na web sem chave**, busca em texto completo no histórico e exportação para Markdown, JSON, página web ou PDF.
 - **Toda resposta guardada** — gere de novo ou edite uma pergunta e a versão anterior continua lá, ‹ 1 / 2 › para alternar entre elas. Vá para outro app e uma notificação avisa quando uma resposta, um turno do Code, uma imagem ou um download termina — clique para voltar lá. Clique no título de uma conversa para ver o roteiro do que você disse nela, e busque as configurações pelo ⌘K.
 - **Do seu jeito** — segue o claro ou escuro do sistema; escuro quente ou frio, claro papel ou creme, quatro temas de código, um tamanho de texto para o chat e o código, atalhos de teclado, English · 简体中文 · Português.

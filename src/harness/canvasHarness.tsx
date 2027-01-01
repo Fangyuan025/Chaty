@@ -1,274 +1,144 @@
-// Visual/e2e harness for the rewritten Canvas: split preview|code, element↔
-// line correspondence (Inspect), and the diff view on version iterations.
+// The canvas in each of its states, without an app or a model round it.
 // Served by plain vite at /canvas-harness.html — no Tauri needed.
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "../App.css";
 import { LangProvider } from "../lib/i18n";
 import { ConfirmProvider } from "../components/ConfirmModal";
-import { CanvasPage, type CanvasVersion } from "../components/CanvasPage";
+import { CanvasPage } from "../components/CanvasPage";
+import type { Canvas } from "../components/useCanvas";
+import type { CanvasTask, CanvasVersion } from "../lib/canvasTask";
+import { applyEdits, editsOf } from "../lib/canvasEdit";
 import { applyCodeTheme } from "../lib/codeTheme";
+import { CAFE_EVENING, CAFE_PAGE, CAFE_PLAN, inChinese } from "../lib/canvasDemo";
 
-// A page the model could plausibly have generated — the same demo drives the
-// interactive harness and the release screenshots, so it has to look real.
-const V1 = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Aurora Roasters</title>
-<style>
-  :root {
-    --bg: #faf6ef;
-    --ink: #2b2119;
-    --muted: #8a7a68;
-    --card: #ffffff;
-    --accent: #b4552d;
-    --accent-ink: #fff7f0;
-    --line: rgba(43, 33, 25, 0.1);
-  }
-  * { box-sizing: border-box; margin: 0; }
-  body { font-family: "Avenir Next", "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
-  nav {
-    position: sticky; top: 0;
-    display: flex; align-items: center; gap: 22px;
-    padding: 16px 36px;
-    background: color-mix(in srgb, var(--bg) 90%, transparent);
-    backdrop-filter: blur(8px);
-    border-bottom: 1px solid var(--line);
-  }
-  .logo { font-weight: 700; letter-spacing: 0.04em; }
-  .logo::before { content: "●"; color: var(--accent); margin-right: 8px; }
-  nav a { color: var(--muted); text-decoration: none; font-size: 14px; }
-  nav a:hover { color: var(--ink); }
-  .spacer { flex: 1; }
-  .pill { background: var(--accent); color: var(--accent-ink); padding: 7px 14px; border-radius: 999px; font-size: 13px; }
-  header { padding: 76px 36px 56px; max-width: 680px; }
-  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; }
-  h1 { font-family: Georgia, "Times New Roman", serif; font-size: 46px; line-height: 1.1; margin: 14px 0 16px; }
-  .sub { color: var(--muted); font-size: 16px; line-height: 1.65; max-width: 52ch; }
-  .cta-row { display: flex; gap: 12px; margin-top: 26px; }
-  .btn { padding: 11px 20px; border-radius: 10px; font-size: 14px; border: 1px solid transparent; cursor: pointer; }
-  .btn.primary { background: var(--ink); color: var(--bg); }
-  .btn.ghost { border-color: var(--line); background: transparent; color: var(--ink); }
-  .menu { padding: 0 36px 60px; }
-  .menu h2 { font-family: Georgia, serif; font-size: 26px; margin-bottom: 18px; }
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-  .card { background: var(--card); border-radius: 14px; padding: 20px; box-shadow: 0 2px 12px rgba(20, 12, 6, 0.07); }
-  .card .icon { font-size: 24px; }
-  .card h3 { margin: 10px 0 6px; font-size: 16px; }
-  .card p { color: var(--muted); font-size: 13.5px; line-height: 1.5; }
-  .card .price { display: block; margin-top: 12px; font-weight: 700; color: var(--accent); }
-  footer { padding: 26px 36px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; display: flex; gap: 22px; }
-</style>
-</head>
-<body>
-  <nav>
-    <span class="logo">Aurora Roasters</span>
-    <a href="#menu">Menu</a>
-    <a href="#visit">Visit</a>
-    <span class="spacer"></span>
-    <span class="pill">Open · until 6 pm</span>
-  </nav>
-  <header>
-    <p class="eyebrow">Small-batch coffee, roasted on site</p>
-    <h1>Mornings taste better under the aurora.</h1>
-    <p class="sub">We roast twelve kilos at a time, pull shots on a lever machine, and bake the cardamom buns before sunrise. Come early — the window seats go first.</p>
-    <div class="cta-row">
-      <button class="btn primary">See the menu</button>
-      <button class="btn ghost">Find the shop</button>
-    </div>
-  </header>
-  <section class="menu" id="menu">
-    <h2>On the bar this week</h2>
-    <div class="grid">
-      <div class="card"><span class="icon">☕️</span><h3>Polar Espresso</h3><p>Honey-processed Huila, pulled ristretto. Cherry &amp; cocoa.</p><span class="price">$4</span></div>
-      <div class="card"><span class="icon">🫐</span><h3>Blueberry Cortado</h3><p>Single-origin Sidamo under silky oat milk.</p><span class="price">$5.5</span></div>
-      <div class="card"><span class="icon">🥐</span><h3>Cardamom Bun</h3><p>Laminated overnight, glazed while warm.</p><span class="price">$4.5</span></div>
-    </div>
-  </section>
-  <footer id="visit">
-    <span>14 Harbor Lane, Tromsø</span>
-    <span>Mon–Sun · 7:30–18:00</span>
-    <span>hello@auroraroasters.no</span>
-  </footer>
-</body>
-</html>`;
-
-// The "evening" iteration the demo model produces: palette swap, later hours,
-// reworked hero copy, and a testimonials section before the footer.
-const V2 = V1.replace(
-  `    --bg: #faf6ef;
-    --ink: #2b2119;
-    --muted: #8a7a68;
-    --card: #ffffff;
-    --accent: #b4552d;
-    --accent-ink: #fff7f0;
-    --line: rgba(43, 33, 25, 0.1);`,
-  `    color-scheme: dark;
-    --bg: #171210;
-    --ink: #f3ece2;
-    --muted: #a3927f;
-    --card: #211a15;
-    --accent: #e0a458;
-    --accent-ink: #171210;
-    --line: rgba(243, 236, 226, 0.12);`,
-)
-  .replace("Open · until 6 pm", "Open late · until 11 pm")
-  .replace(
-    "Mornings taste better under the aurora.</h1>",
-    "Evenings glow longer under the aurora.</h1>",
-  )
-  .replace(
-    "Come early — the window seats go first.",
-    "Come late — the lamps come on at six.",
-  )
-  .replace(
-    "  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }",
-    "  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }\n  .grid.two { grid-template-columns: repeat(2, 1fr); }",
-  )
-  .replace(
-    "  <footer id=\"visit\">",
-    `  <section class="menu" id="voices">
-    <h2>What the regulars say</h2>
-    <div class="grid two">
-      <div class="card"><p>“The cortado converted me. I don't even like oat milk.”</p><span class="price">— Mari, every morning</span></div>
-      <div class="card"><p>“Half my thesis was written at the window seat.”</p><span class="price">— Jonas, table four</span></div>
-    </div>
-  </section>
-  <footer id="visit">`,
-  );
-
-const zhShot = new URLSearchParams(location.search).get("lang") === "zh";
-const NOTE_V1 = zhShot ? "初始版本" : "Initial";
-const NOTE_V2 = zhShot ? "修改：夜间风格 + 顾客评价" : "Edit: an evening look + what the regulars say";
-
-// A patch stream like the model emits: prose → SEARCH copy → REPLACE growth.
-// The hero copy lands first, then the palette — the freeze point for the
-// "scan" screenshot sits mid-REPLACE of the second block.
-const PATCH_STREAM = [
-  "Shifting the page into an evening mood: warmer copy first, then the palette, and a small section of regulars' quotes before the footer.\n\n",
-  "<<<<<<< SEARCH\n    <h1>Mornings taste better under the aurora.</h1>\n",
-  "=======\n    <h1>Evenings glow longer",
-  " under the aurora.</h1>\n>>>>>>> REPLACE\n",
-  "<<<<<<< SEARCH\n    <p class=\"sub\">We roast twelve kilos at a time, pull shots on a lever machine, and bake the cardamom buns before sunrise. Come early — the window seats go first.</p>\n",
-  "=======\n    <p class=\"sub\">We roast twelve kilos at a time, pull shots on a lever machine, and bake the cardamom buns before sunrise. Come late — the lamps",
-  " come on at six.</p>\n>>>>>>> REPLACE\n",
-  "<<<<<<< SEARCH\n    --bg: #faf6ef;\n    --ink: #2b2119;\n",
-  "=======\n    --bg: #171210;\n    --ink: #f3ece2;\n>>>>>>> REPLACE\n",
-].join("");
-const SCAN_FREEZE = PATCH_STREAM.indexOf("Come late — the lamps") + "Come late — the lamps".length;
-
-// Screenshot automation: ?shot=hero|diff|scan&theme=light&chrome=hide boots a
-// deterministic state (used by the release screenshot pipeline). Shots force
-// English UI and the fullscreen layout so captures match the in-app look.
 const params = new URLSearchParams(location.search);
-const shotMode = params.get("shot");
-if (shotMode) {
-  localStorage.setItem("chaty.lang", params.get("lang") ?? "en");
-  localStorage.setItem("chaty.canvasLayout", JSON.stringify({ railW: 200, codePct: 46 }));
-  document.documentElement.dataset.os = "macos";
+const zh = params.get("lang") === "zh";
+
+const ASK = zh ? "改成夜间的氛围，再加几句熟客的评价" : "Give it an evening mood, and add a few words from the regulars";
+const PLAN = CAFE_PLAN[zh ? "zh" : "en"];
+const PICKED = zh ? ["<h1> 极光之下，清晨更有滋味。"] : ["<h1> Mornings taste…"];
+
+const said = (text: string) => (zh ? inChinese(text) : text);
+// ?big=40: a page that many shelves longer, to measure how it goes as it is
+// changed.
+const card = (n: number, k: number) => `      <div class="card"><h3>Bean ${n}.${k}</h3><p>Washed, ${k + 8} days rested.</p><span class="price">${k + 9} kr</span></div>`;
+const shelf = (n: number) =>
+  `  <section class="menu">\n    <h2>Shelf ${n}</h2>\n    <div class="grid">\n${Array.from({ length: 24 }, (_, k) => card(n, k)).join("\n")}\n    </div>\n  </section>\n`;
+const FOOT = '  <footer id="visit">';
+const SHELVES = Array.from({ length: Number(params.get("big") ?? 0) }, (_, n) => shelf(n + 1)).join("");
+const V1 = said(CAFE_PAGE.replace(FOOT, SHELVES + FOOT));
+const PATCH_STREAM = said(CAFE_EVENING);
+const V2 = applyEdits(V1, editsOf(PATCH_STREAM, true)).html;
+// Half way through the second of its blocks.
+const HALF = zh ? "晚点来也好，六点" : "Come late — the lamps";
+const SCAN_FREEZE = PATCH_STREAM.indexOf(HALF) + HALF.length;
+
+// Each state of the page by its address, for pictures and for looking at:
+// ?stage=start|planning|ready|adjust|writing|again|done|hand|missed|failed|error
+// &view=code|diff|console|edit &theme=light &lang=zh &chrome=hide
+const stage = params.get("stage") ?? "start";
+localStorage.setItem("chaty.lang", params.get("lang") ?? "en");
+if (params.get("split")) localStorage.setItem("chaty.canvasLayout", JSON.stringify({ codePct: Number(params.get("split")) }));
+document.documentElement.dataset.os = "macos";
+
+const LONG_ERROR =
+  "TypeError: undefined is not an object (evaluating 'document.querySelector(\"#newsletter-signup-form-with-a-rather-long-identifier\").addEventListener') while running https://aurora.example/static/js/reservation-widget-7f5d680c0ffee.chunk.js?version=2027-01-01T00:00:00.000Z&integrity=sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K";
+const BROKEN = V1.replace("</body>", `<script>\n  setTimeout(function () { throw new Error(${JSON.stringify(LONG_ERROR)}); }, 50);\n</script>\n</body>`);
+
+function boot(): { versions: CanvasVersion[]; task: CanvasTask | null; stream: string | null } {
+  const first: CanvasVersion = { html: stage === "error" ? BROKEN : V1, note: "v1", kind: "first" };
+  const edited: CanvasVersion = { html: V2, note: ASK, kind: "edit", ask: ASK, plan: PLAN, from: 0 };
+  const task: CanvasTask = { kind: "edit", from: 0, ask: ASK, picked: [], talk: [], stage: "planning", draft: "" };
+  const plan = { role: "assistant" as const, text: PLAN };
+  const more = { role: "user" as const, text: zh ? "底色别太深，评价放三条" : "Not too dark, and three quotes" };
+  switch (stage) {
+    case "planning": return { versions: [first], task: { ...task, draft: params.get("draft") === "0" ? "" : PLAN.slice(0, 90) }, stream: null };
+    case "ready": return { versions: [first], task: { ...task, talk: [plan], stage: "ready", picked: params.get("picked") ? [{ name: PICKED[0], html: "" }] : [] }, stream: null };
+    case "adjust": return { versions: [first], task: { ...task, talk: [plan, more, plan], stage: "ready" }, stream: null };
+    case "writing":
+    case "again": return { versions: [first], task: { ...task, talk: [plan], stage: "writing", step: stage === "again" ? "again" : undefined }, stream: PATCH_STREAM.slice(0, SCAN_FREEZE) };
+    case "done": return { versions: [first, edited], task: null, stream: null };
+    case "hand": return { versions: [first, edited, { html: V2.replace("Evenings", "Late evenings"), note: "", kind: "hand", from: 1 }, { html: V1.replace("Mornings", "Sundays"), note: "", kind: "fix", ask: LONG_ERROR, from: 0 }], task: null, stream: null };
+    case "missed": return { versions: [first, { ...edited, missed: 2 }], task: null, stream: null };
+    case "failed": return { versions: [first], task: { ...task, talk: [plan], stage: "failed", failed: { at: "write", why: zh ? "模型交回的页面和原来一样。说得具体一点再试试。" : "The page came back as it was. Try saying it more specifically." } }, stream: null };
+    default: return { versions: [first], task: null, stream: null };
+  }
 }
 
 function Harness() {
-  const [versions, setVersions] = useState<CanvasVersion[]>(() =>
-    shotMode === "hero" || shotMode === "diff"
-      ? [{ html: V1, note: NOTE_V1 }, { html: V2, note: NOTE_V2 }]
-      : [{ html: V1, note: shotMode ? NOTE_V1 : "初始" }],
-  );
-  const [index, setIndex] = useState(shotMode === "hero" || shotMode === "diff" ? 1 : 0);
+  const start = useMemo(boot, []);
+  const [versions, setVersions] = useState(start.versions);
+  const [index, setIndex] = useState(start.versions.length - 1);
+  const [task, setTask] = useState(start.task);
+  const [stream, setStream] = useState(start.stream);
   const [open, setOpen] = useState(true);
-  const [stream, setStream] = useState<string | null>(() =>
-    shotMode === "scan" ? PATCH_STREAM.slice(0, SCAN_FREEZE) : null,
-  );
-  const [busy, setBusy] = useState(shotMode === "scan");
-
-  // Deterministic stepper — browser-pane tabs throttle timers, so the sim is
-  // driven from outside: __simTo(chars) renders the stream at that offset,
-  // __simFinish() lands the version like the real completion path.
-  const startScanSim = () => {
-    setBusy(true);
-    setStream("");
-  };
-  (window as unknown as Record<string, unknown>).__simTo = (chars: number) => {
-    setStream(PATCH_STREAM.slice(0, Math.min(PATCH_STREAM.length, chars)));
-  };
-  (window as unknown as Record<string, unknown>).__simLen = PATCH_STREAM.length;
-  (window as unknown as Record<string, unknown>).__simFinish = () => {
+  const [planFirst, setPlanFirst] = useState(true);
+  const busy = task?.stage === "planning" || task?.stage === "writing";
+  const w = window as unknown as Record<string, unknown>;
+  // A browser pane holds back the timers of a tab in the background: the
+  // writing is stepped from outside.
+  w.__simTo = (n: number) => setStream(PATCH_STREAM.slice(0, n));
+  w.__simLen = PATCH_STREAM.length;
+  w.__land = () => {
     setStream(null);
-    setBusy(false);
-    setVersions((vs) => [...vs, { html: V2, note: shotMode ? NOTE_V2 : "修改:扫描模拟" }]);
-    setIndex(1);
+    setTask(null);
+    setVersions((vs) => [...vs, { html: V2, note: ASK, kind: "edit", ask: ASK, plan: PLAN, from: index }]);
+    setIndex(versions.length);
   };
-
-  // The diff shot mounts with v2 already landed (a second srcdoc load never
-  // paints under headless Chrome's virtual time) and then takes the user
-  // path into the diff view: clicking the Changes tab.
-  const bootShot = useRef(false);
+  const canvas: Canvas = {
+    key: "demo", session: 1, versions, index, task, stream, busy,
+    open: () => true,
+    select: setIndex,
+    send: (text, picked) => {
+      const cur = task;
+      if (cur?.stage === "ready" && !text) return setTask({ ...cur, stage: "writing" }), setStream(""), true;
+      if (cur?.stage === "ready") return setTask({ ...cur, talk: [...cur.talk, { role: "user", text }], stage: "planning" }), true;
+      setTask({ kind: "edit", from: index, ask: text, picked, talk: [], stage: planFirst ? "planning" : "writing", draft: "" });
+      return true;
+    },
+    go: () => (setTask((c) => c && { ...c, stage: "writing" }), setStream("")),
+    drop: () => setTask(null),
+    retry: () => setTask((c) => c && { ...c, stage: "writing" }),
+    fix: (ask) => setTask({ kind: "fix", from: index, ask, picked: [], talk: [], stage: "writing", draft: "" }),
+    stop: () => {
+      const cur = task;
+      setTask(cur?.talk.length ? { ...cur, stage: "ready" } : null);
+      return cur && !cur.talk.length ? { text: cur.ask, picked: cur.picked } : null;
+    },
+    hand: (html) => (setVersions((vs) => [...vs, { html, note: "", kind: "hand", from: index }]), setIndex(versions.length)),
+    reset: () => (setVersions((vs) => vs.slice(0, 1)), setIndex(0)),
+  };
+  // The views other than the talk, by the buttons that open them.
   useEffect(() => {
-    if (bootShot.current) return;
-    bootShot.current = true;
-    if (shotMode === "diff") {
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          const tab = [...document.querySelectorAll("button")].find(
-            (b) => b.textContent?.trim() === "Changes" || b.textContent?.trim() === "变更",
-          );
-          tab?.click();
-        }),
-      );
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const view = params.get("view");
+    const names: Record<string, RegExp> = { code: /^(Code|代码)$/, edit: /^(Code|代码)$/, diff: /^(Changes|变更)$/, console: /^(Console|控制台)/ };
+    const press = (re: RegExp) => [...document.querySelectorAll<HTMLButtonElement>(".codepane .cvp-head button")].find((b) => re.test(b.textContent?.trim() ?? ""))?.click();
+    if (view && names[view]) setTimeout(() => press(names[view]), 50);
+    if (view === "edit") setTimeout(() => press(/^(Edit|编辑)$/), 150);
   }, []);
 
   return (
-    <>
-      <div id="controls" style={{ position: "fixed", top: 4, left: 4, zIndex: 99999, display: "flex", gap: 6 }}>
-        <button id="add-v2" onClick={() => { setVersions([...versions, { html: V2, note: "修改:黄昏主题+口碑区" }]); setIndex(versions.length); }}>
-          模拟迭代→v2
-        </button>
-        <button id="reopen" onClick={() => setOpen(true)}>重开</button>
-        <button id="scan-sim" onClick={startScanSim}>模拟扫描</button>
-        <button
-          id="toggle-appearance"
-          onClick={() => {
-            const light = document.documentElement.dataset.theme !== "light";
-            document.documentElement.dataset.theme = light ? "light" : "dark";
-            applyCodeTheme("chaty", light);
-          }}
-        >
-          明暗切换
-        </button>
-      </div>
+    <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
+      {open ? null : <button onClick={() => setOpen(true)}>reopen</button>}
       <CanvasPage
+        canvas={canvas}
         open={open}
         shown
-        versions={versions}
-        index={index}
-        busy={busy}
-        streamText={stream}
-        onSelectVersion={setIndex}
-        onReset={() => { setVersions((vs) => (vs.length ? [vs[0]] : vs)); setIndex(0); }}
-        onManualEdit={(html) => { setVersions((vs) => [...vs, { html, note: "手动编辑" }]); setIndex(versions.length); }}
-        onIterate={(ins) => { setVersions([...versions, { html: V2, note: `修改:${ins}` }]); setIndex(versions.length); }}
-        onFix={() => {}}
-        onStop={() => { setBusy(false); setStream(null); }}
+        held={params.get("held")}
+        planFirst={planFirst}
+        onPlanFirst={setPlanFirst}
         onExport={() => {}}
         onOpenExternal={() => {}}
         onBack={() => setOpen(false)}
       />
-    </>
+    </div>
   );
 }
 
 const bootLight = params.get("theme") === "light";
 document.documentElement.dataset.theme = bootLight ? "light" : "dark";
 applyCodeTheme("chaty", bootLight);
-if (params.get("chrome") === "hide") {
-  const style = document.createElement("style");
-  style.textContent = "#controls { display: none !important; }";
-  document.head.appendChild(style);
-}
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <LangProvider>
